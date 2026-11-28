@@ -1647,7 +1647,7 @@ status(){
 # ---------------------------------------------------------------- speed
 # The request field that turns a model's thinking off: Qwen's and the others' templates read enable_thinking; Inkling's reads
 # reasoning_effort (none, minimal, low, medium, high, xhigh, max; its default is 0.9, high), and its card says the minimum
-# "does not fully disable reasoning": speedtest.py flags a run that still produced some.
+# "does not fully disable reasoning": speedtest.py then counts the reasoning it streams as generated tokens (see speed).
 thinking_off(){ case "$1" in inkling2mini*) echo '{"chat_template_kwargs":{"reasoning_effort":"none"}}';; *) echo '{"chat_template_kwargs":{"enable_thinking":false}}';; esac; }
 
 speed(){   # $1 mode: speed | parity; $2 cases
@@ -1656,7 +1656,9 @@ speed(){   # $1 mode: speed | parity; $2 cases
   url="http://$(probe_host "$ACTIVE_B"):$PORT/v1"; out="$BASE/speed/$m-$e-$(date +%Y%m%d-%H%M%S)"
   if [ -s "$ACTIVE_META" ]; then meta=$(<"$ACTIVE_META"); fi   # the engine config the server was started with
   # Thinking off, so every engine writes answers, not reasoning, and they compare. speedtest.py checks that it held:
-  # a run that produced reasoning (streamed or hidden) is flagged and left out of the medians.
+  # reasoning a model streams anyway counts as generated tokens (the run is kept and marked reasoning_counted, with a
+  # warning; --reasoning exclude would leave it out), and a run whose reasoning was generated but not streamed is left
+  # out of the medians, since it cannot be timed.
   local eb; eb=$(thinking_off "$m")
   local st="$SCRIPT_DIR/speedtest.py"; [ -f "$st" ] || die "speedtest.py is missing beside $0"
   # --model: the served name, not the first entry of /v1/models (PolyStrata's Flash-Next lists its own set name before it)
