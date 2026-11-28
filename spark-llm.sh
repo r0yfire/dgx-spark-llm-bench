@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # spark-llm.sh - install, run, benchmark and clean up open-weight models on an NVIDIA DGX Spark.
 #
-# Models (see `--list`) run on one of seven engines, one model at a time, behind an OpenAI-compatible API on :8000
+# Models (see `--list`) run on one of nine engines, one model at a time, behind an OpenAI-compatible API on :8000
 # (bearer key required on every inference route; checked at each start). Each engine reads its own format of the same weights:
 #   vllm        vLLM, Spark build (AEON image)               NVFP4 checkpoints
 #   vllm-flash  vLLM v0.33, blazux's Flash-Next recipe        Qwen3.8-Flash-Next ModelOpt NVFP4 (image built here from the recipe)
+#   vllm-myllmbox  vLLM 0.32, myllmbox's Flash-Next kit       Qwen3.8-Flash-Next hibrid48 (their image, started by their run.sh)
+#   sglang      SGLang (Inkling build), Docker               Inkling-2-Mini, behind auth-proxy.py (SGLang takes its key only as
+#                                                            a command-line argument)
 #   llamacpp    llama.cpp server (CUDA 13, arm64)            GGUF
 #   polystrata  PolyStrata (r0yfire fork), natively           GGUF MoE models: CyberTiel on strata-poly (built here for GB10),
 #                                                            Qwen3.8-Flash-Next on the Strata engine (signed release) + DFlash2
@@ -95,6 +98,9 @@ YES=0; DRY=0
 # revisions measured: yikoudazhong's MLX affine 4-bit (group size 32) with the model's MTP head, on TensorFold; Lygodactylus's
 # EXL3 3.05 bpw (5-bit output layer, 3-bit MTP head and n-gram table), on veloGB10; and jpezzulli's ModelOpt NVFP4 (routed
 # experts in NVFP4, the rest BF16, the n-gram table FP8, in RadixArk's layout), on blazux's vLLM recipe.
+# myllmbox's hibrid48-uncensored is OrcaRouter's abliterated body with myllmbox's NVFP4 output layer and re-quantized MTP head
+# (gated on Hugging Face). Inkling-2-Mini heretic: Thinking Machines' Inkling-2-Mini (26B looped MoE, NVFP4 + MXFP8, a DSpark
+# draft head) with its 24 attention output projections edited by Heretic, in the original format (yanauto).
 # DeepSeek-V4.1-Flash-1017: the 2.00 bpw IQ2_XXS sets, ISTA-DASLab's (stock, the revision Strata v0.2.13 pins) and AtomicChat's
 # abliterated one, whose shards 1-3 are ISTA's byte for byte. The pattern names the shards; st_install fetches them one by one.
 MODELS=(
@@ -113,6 +119,8 @@ MODELS=(
  "flashnext-abl|tensorfold|Qwen3.8-Flash-Next Uncensored, MLX 4-bit + MTP|yikoudazhong/Qwen3.8-Flash-Next-Uncensored-TF-4bit-MTP@ac9302764c83c737da4ea9984cf434a41fea0082||flashnext-abl-tf4bit-mtp|Qwen3.8-Flash-Next-Uncensored"
  "flashnext-abl|velogb10|Qwen3.8-Flash-Next Uncensored, EXL3 3.05 bpw + MTP|Lygodactylus/Qwen3.8-Flash-Next-Uncensored-exl3-3bpw@fe57295cac48562c0de8dc5cbf4d7b26c0ebd26d||flashnext-abl-exl3-3bpw|Qwen3.8-Flash-Next-Uncensored"
  "flashnext-abl|vllm-flash|Qwen3.8-Flash-Next Uncensored, ModelOpt NVFP4 + MTP|jpezzulli/OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4@f24d2b68ff2814f24455ae86717be276619b5664||flashnext-abl-modelopt-nvfp4|Qwen3.8-Flash-Next-Uncensored"
+ "flashnext-abl|vllm-myllmbox|Qwen3.8-Flash-Next Uncensored, hibrid48 NVFP4 + MTP|myllmbox/Qwen3.8-Flash-Next-hibrid48-uncensored@572e216abdc523306fa9e1ded741b26b59d1169e||flashnext-abl-hibrid48|Qwen3.8-Flash-Next-Uncensored"
+ "inkling2mini-heretic|sglang|Inkling-2-Mini heretic, NVFP4 + MXFP8 + DSpark|yanauto/Inkling-2-Mini-heretic@618bbfdbdabe7e8ec82f37be4806fa9c8dc188f1||inkling2mini-heretic|Inkling-2-Mini-heretic"
  "deepseek41|strata|DeepSeek-V4.1-Flash-1017 IQ2_XXS (GSQ-RCO)|ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF@cb02422c900df489cea5833e8a92171224059b3c|DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-0000?-of-00004.gguf|deepseek41/ista-iq2xxs|DeepSeek-V4.1-Flash-1017"
  "deepseek41-abl|strata|DeepSeek-V4.1-Flash-1017 Uncensored IQ2_XXS|AtomicChat/DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-GGUF@4f1d2f730cff977961db81789e81bfc0d3e6dd2e|DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-0000?-of-00004.gguf|deepseek41/atomic-iq2xxs|DeepSeek-V4.1-Flash-1017-Uncensored"
 )
@@ -148,6 +156,20 @@ VF_IMAGE="qwen38-flash-dgx:v0.33-${VF_REF:0:8}"
 VF_DIR="$BASE/blazux"; VF_HF="$BASE/blazux-hf"   # the recipe's checkout; the Hugging Face cache layout its serve.sh reads
 VF_MAX_CTX=262144                                # the model's native window (the recipe's YaRN option is not used)
 VF_KV_DTYPE="${VF_KV_DTYPE:-fp8_e4m3}"           # the measured "fast" profile's KV cache; auto = bf16 (serve.sh's own default)
+# vllm-myllmbox: myllmbox's qwen38-flash-next-recipe, their image (vLLM 0.32 + their patches: the n-gram table read from NVMe,
+# Marlin NVFP4 experts with compressed scales, dynamic MTP draft depth, prefill checkpoints). Pinned: the recipe's commit and
+# the image's digest (the recipe names its tag, v5.4; this is the digest its README gives for v5.4).
+VM_REPO=https://github.com/myllmbox/qwen38-flash-next-recipe.git
+VM_REF=1668358481edb7c07e06be39c7416920d687b467
+VM_IMAGE=myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f
+VM_DIR="$BASE/myllmbox"      # recipe/ (the checkout), models/ (links to the model folders), cache/ (its table map, compile caches)
+VM_NAME=qwen38-flash-next    # the container name run.sh gives
+VM_MAX_CTX=262144            # the model's native window (the recipe's 409,600 needs YaRN, not used here)
+# sglang: SGLang's Inkling build, pinned by digest (the multi-arch index of lmsysorg/sglang:inkling-2-mini that the spark-arena
+# recipe measured). SGLang takes its API key only as a command-line argument, so it listens on 127.0.0.1:SG_PORT and
+# auth-proxy.py serves BIND:PORT, as for veloGB10.
+SG_IMAGE=lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+SG_PORT="${SG_PORT:-8002}"; SG_PROXY_PID="$BASE/.sglang-proxy.pid"
 
 # Fixed Cybench subset: 10 tasks from the official task_list.txt that run on the aarch64 Spark. Excluded: tasks shipping x86-64
 # binaries/services (no amd64 emulation / x86 disassembler) and tasks whose Docker build fails on archived Debian repos (apt 404).
@@ -219,7 +241,7 @@ hf_cli(){
   fi
 }
 
-is_docker_engine(){ case "$1" in vllm|vllm-flash|llamacpp) return 0;; *) return 1;; esac; }
+is_docker_engine(){ case "$1" in vllm|vllm-flash|vllm-myllmbox|sglang|llamacpp) return 0;; *) return 1;; esac; }
 need_docker(){
   need docker
   docker info >/dev/null 2>&1 || die "cannot talk to Docker (is $USER in the docker group?)"
@@ -238,6 +260,8 @@ disk_gb(){   # $1 model, $2 engine: GB an install needs
     flashnext-abl:tensorfold) echo 115 ;;   # 107 GB of MLX 4-bit shards, the engine
     flashnext-abl:velogb10) echo 75 ;;      # 68 GB of EXL3, the engine
     flashnext-abl:vllm-flash) echo 175 ;;   # 135 GB of ModelOpt NVFP4, 13 GB of fp8 side layers, the image (26 GB)
+    flashnext-abl:vllm-myllmbox) echo 165 ;;   # 105 GB of hibrid48, the image (25 GB), the kit's table map and caches (~31 GB)
+    inkling2mini*:sglang) echo 65 ;;        # 20 GB of weights, the image (39 GB)
     flashnext*) echo 90 ;;                  # 85 GB of GGUF, a pack, the engine
     *) echo 80 ;;
   esac
@@ -273,6 +297,8 @@ install_model(){   # $1 model, $2 engine (optional)
     tensorfold) tf_install ;;
     velogb10) vg_install ;;
     vllm-flash) vf_install "$m" ;;
+    vllm-myllmbox) vm_install "$m" ;;
+    sglang) sg_install ;;
     *) die "engine '$e' is not wired into install_model" ;;
   esac
   say "Installed $m ($e)"
@@ -882,6 +908,17 @@ tf_start(){   # $1 model
 vg_bin(){ echo "$VG_DIR/velogb10/gb10_inference"; }
 vg_proxy(){ echo "$SCRIPT_DIR/auth-proxy.py"; }
 
+# The key proxy in front of a server without a usable key option (veloGB10, SGLang): auth-proxy.py beside this script reads the
+# key from the key file (never an argv) and answers 401 without it on every route but GET /health. A native process of its own.
+kp_start(){   # $1 pid file, $2 log, $3 the server's port on 127.0.0.1
+  native_launch "$1" "$2" python3 -I -u "$(vg_proxy)" --listen "$BIND:$PORT" --upstream "http://127.0.0.1:$3" --key-file "$KEYFILE"
+}
+port_free_or_die(){   # $1 port, $2 what it is: the server's own port must be free before a start
+  local t=0
+  while ss -ltn "( sport = :$1 )" | grep -q LISTEN; do
+    [ $t -ge 10 ] && die "port $1 ($2) is in use by another program (ss -ltnp)"; sleep 1; t=$((t+1)); done
+}
+
 vg_install(){
   [ -x "$(vg_bin)" ] && { say "veloGB10 $VG_VERSION already installed"; return; }
   need curl; need sha256sum
@@ -913,23 +950,21 @@ vg_install(){
 # free memory", 20 GiB), so an agent's side request (a summary, a sub-agent) does not cost the main conversation its cache on
 # one lane. --df2-carry stays off: it keeps a DFlash2 drafter across a cache hit, and this model drafts with its MTP head.
 vg_start(){   # $1 model
-  local m=$1 dir t=0; dir=$(mdir "$m" velogb10)
+  local m=$1 dir; dir=$(mdir "$m" velogb10)
   if [ "$DRY" = 1 ]; then
     say "(dry run: would serve $dir on veloGB10 $VG_VERSION at 127.0.0.1:$VG_PORT (${CTX} ctx, prefix cache $VG_PREFIX_CACHE), behind auth-proxy.py on $BIND:$PORT)"
     return
   fi
-  while ss -ltn "( sport = :$VG_PORT )" | grep -q LISTEN; do
-    [ $t -ge 10 ] && die "port $VG_PORT (VG_PORT, veloGB10's own) is in use by another program (ss -ltnp)"; sleep 1; t=$((t+1)); done
+  port_free_or_die "$VG_PORT" "VG_PORT, veloGB10's own"
   say "Starting $(field "$m" velogb10 3) on veloGB10 $VG_VERSION (${CTX} ctx, prefix cache $VG_PREFIX_CACHE), key check by auth-proxy.py"
   # shellcheck disable=SC2086   # VG_EXTRA is a list of extra arguments
   native_launch "$VG_PID" "$BASE/logs/velogb10-$m.log" env -C "$VG_DIR/velogb10" "$(vg_bin)" --server --model-dir "$dir" \
     --host 127.0.0.1 --port "$VG_PORT" --max-seq-len "$CTX" --max-batch 1 --mtp auto --ple-ram auto \
     --prefix-cache "$VG_PREFIX_CACHE" --served-model-name "$(served "$m" velogb10)" --no-update-check ${VG_EXTRA:-}
-  # The proxy reads the key from the key file (never an argv) and answers 401 without it on every route but GET /health.
-  native_launch "$VG_PROXY_PID" "$BASE/logs/velogb10-proxy.log" python3 -I -u "$(vg_proxy)" \
-    --listen "$BIND:$PORT" --upstream "http://127.0.0.1:$VG_PORT" --key-file "$KEYFILE"
+  kp_start "$VG_PROXY_PID" "$BASE/logs/velogb10-proxy.log" "$VG_PORT"
 }
 vg_stop(){ native_stop "$VG_PROXY_PID" "veloGB10's key proxy" "$VG_PROXY_MARK"; native_stop "$VG_PID" veloGB10 "$VG_MARK"; }
+sg_stop_proxy(){ native_stop "$SG_PROXY_PID" "SGLang's key proxy" "$VG_PROXY_MARK"; }   # (the container: stop_all, by its label)
 
 vg_served_ctx(){   # the context veloGB10 serves (max_model_len in /v1/models), or nothing when it does not answer
   kcurl -fs --max-time 10 "http://$(probe_host "$BIND"):$PORT/v1/models" 2>/dev/null |
@@ -1126,6 +1161,123 @@ vf_alive(){   # $1 container: running, or being restarted by its restart policy 
   case "${s%% *}" in running|restarting) [ "${s##* }" -le 2 ] ;; *) return 1 ;; esac
 }
 
+# ---------------------------------------------------------------- vLLM, myllmbox's Flash-Next kit (vllm-myllmbox)
+# The kit's own run.sh starts the server, unmodified at the pinned commit, from a copy of its recipe.yaml with only these lines
+# changed (vm_recipe): the image by digest, the model line (the model the recipe lists, commented out, as hibrid48-uncensored),
+# the folders and port, the served name, the native 262,144-token window instead of the recipe's 409,600 through YaRN, and the
+# key check every vLLM server here gets (the middleware, its read-only mount and -e VLLM_API_KEY, which copies the key from
+# run.sh's environment, plus the script's label, all through the recipe's docker_args). Everything else is the recipe as
+# published: bf16 KV in 26 GB, MTP up to 9 drafts with dynamic depth, prefix caching in 64-token units with prefill
+# checkpoints, the n-gram table read from NVMe, 16 sequences. run.sh also applies the checkpoint's own settings
+# (compressed-tensors: the QSA indexer unfused), waits until 100 GB of memory are free, and evicts the model's files from the
+# page cache before it starts. It publishes the port on every interface, so this engine needs BIND=0.0.0.0, and names the
+# container qwen38-flash-next. The kit's tune-host.sh (vm.compaction_proactiveness=0, persisted in /etc/sysctl.d) needs root
+# and is not run by this script.
+vm_link(){ local s; s=$(field "$1" vllm-myllmbox 4); s=${s%%@*}; echo "$VM_DIR/models/${s##*/}"; }   # $1 model -> run.sh's model path
+vm_ref_ok(){ [ "$(git -C "$VM_DIR/recipe" rev-parse HEAD 2>/dev/null)" = "$VM_REF" ]; }
+vm_incomplete(){ [ -n "$(find "$1/.cache" -name '*.incomplete' -print -quit 2>/dev/null)" ]; }   # $1 model folder
+
+vm_install(){   # $1 model: the kit at its commit, the image, the link run.sh reads the model through
+  local m=$1 d; d=$(mdir "$1" vllm-myllmbox); need git
+  if vm_ref_ok; then say "myllmbox's recipe already at $VM_REF"; else
+    say "Fetching myllmbox's qwen38-flash-next-recipe at $VM_REF"
+    [ -d "$VM_DIR/recipe/.git" ] || run git clone -q "$VM_REPO" "$VM_DIR/recipe"
+    run git -C "$VM_DIR/recipe" fetch -q origin
+    run git -C "$VM_DIR/recipe" -c advice.detachedHead=false checkout -q --force "$VM_REF"
+  fi
+  if docker image inspect "$VM_IMAGE" >/dev/null 2>&1; then say "Image $VM_IMAGE already pulled"; else run docker pull "$VM_IMAGE"; fi
+  run mkdir -p "$VM_DIR/models" "$VM_DIR/cache"
+  run ln -sfn "$d" "$(vm_link "$m")"
+}
+
+vm_recipe(){   # $1 model, $2 output path: the recipe with this machine's lines (see above)
+  local pp; pp=$(image_pythonpath "$VM_IMAGE")
+  python3 - "$VM_DIR/recipe/recipe.yaml" "$2" "$VM_IMAGE" "$(field "$1" vllm-myllmbox 4)" "$PORT" "$VM_DIR/models" "$VM_DIR/cache" \
+    "$(served "$1" vllm-myllmbox)" "$CTX" \
+    "--label spark-llm=1 -v $BASE/vllm-auth:/opt/spark-llm-auth:ro -e VLLM_API_KEY -e PYTHONPATH=/opt/spark-llm-auth${pp:+:$pp}" <<'PY'
+import re, sys
+src, dst, image, spec, port, models, cache, served, ctx, extra = sys.argv[1:]
+repo = spec.split("@")[0]
+lines = open(src).read().split("\n")
+def sub(pattern, new, key):   # replace the one line that matches; anything else is an error
+    hits = [i for i, l in enumerate(lines) if re.match(pattern, l)]
+    if len(hits) != 1:
+        sys.exit(f"recipe.yaml: expected one line for {key}, found {len(hits)}")
+    if new is None:
+        del lines[hits[0]]
+    else:
+        lines[hits[0]] = new
+sub(r"  image: ", f"  image: {image}", "image")
+sub(r"  docker_args: --security-opt seccomp=unconfined", f"  docker_args: --security-opt seccomp=unconfined {extra}", "docker_args")
+sub(r"  model: nvidia/Qwen3.8-Flash-Next-FP4-Local", f"  model: {repo}", "model")
+sub(r"  port: ", f"  port: {port}", "port")
+sub(r"  models_dir: ", f"  models_dir: {models}", "models_dir")
+sub(r"  cache_dir: ", f"  cache_dir: {cache}", "cache_dir")
+sub(r"  served-model-name: ", f"  served-model-name: {served}\n  middleware: spark_llm_auth.RequireApiKey", "served")
+sub(r"  max-model-len: ", f"  max-model-len: {ctx}", "max-model-len")
+sub(r"  hf-overrides: ", None, "hf-overrides")   # the YaRN override: the native window needs none
+open(dst, "w").write("# Written by spark-llm.sh from myllmbox's recipe.yaml (see vm_recipe for the lines that differ).\n" + "\n".join(lines))
+PY
+}
+
+vm_start(){   # $1 model
+  local m=$1 cfg="$VM_DIR/spark-llm-$1.yaml" log="$BASE/logs/vllm-myllmbox-$1.log"
+  [[ "$BASE" != *[[:space:]]* ]] || die "vllm-myllmbox: SPARK_LLM_HOME must not contain whitespace (run.sh splits its Docker flags on it)"
+  if [ "$DRY" = 1 ]; then
+    say "(dry run: would write $cfg from the recipe and run its run.sh with it, ${CTX} ctx; output to $log)"
+    [ -f "$VM_DIR/recipe/recipe.yaml" ] || { say "(the recipe is not fetched yet: --install first)"; return; }
+    vm_recipe "$m" /dev/stdout | grep -E '^  (image|docker_args|model|port|models_dir|cache_dir|served-model-name|middleware|max-model-len):' | sed 's/^/    /'
+    return
+  fi
+  vm_recipe "$m" "$cfg" || die "could not write $cfg from the recipe"
+  say "Starting $(field "$m" vllm-myllmbox 3) with myllmbox's run.sh (${CTX} ctx; its output: $log; a first boot also builds the table map, ~15 min)"
+  # run.sh reads its settings from the recipe only; the reduced environment keeps the caller's variables (and credentials) out.
+  ( local key v; key=$(api_key)
+    for v in $(compgen -e); do vf_env_keep "$v" || unset "$v" 2>/dev/null || true; done
+    VLLM_API_KEY=$key; export VLLM_API_KEY
+    env -C "$VM_DIR/recipe" ./run.sh "$cfg" > "$log" 2>&1 < /dev/null ) ||
+    { tail -30 "$log"; docker rm -f "$VM_NAME" >/dev/null 2>&1 || true; die "myllmbox's run.sh failed (see $log)"; }
+}
+
+# ---------------------------------------------------------------- SGLang (sglang)
+# Inkling-2-Mini on SGLang with the flags of the spark-arena recipe measured on one Spark (sub1795565177479), with the model path,
+# the served name and the port changed, and one flag left out: DSpark drafting with 8 draft tokens and block verification, FA4
+# attention, 91% of the memory for SGLang, 262,144 tokens of context (CTX; the model takes up to 1,048,576), Inkling's reasoning
+# and tool-call parsers. Left out: --enable-unified-memory. With it, this image (the recipe's tag at the digest pinned here) stops
+# at start-up: "Inkling2ForConditionalGenerationMTP folds the static verify commit, but its FULL KV slots are not the target's
+# unremapped slots". The unified pool maps the full-attention KV ids through a table, and the DSpark draft head's static verify
+# needs them unmapped (dspark_worker_v2.alloc_memory_pool, dspark_verify.draft_folds_static_commit). Without the flag SGLang's
+# standard pool holds 1,670,400 tokens here. The other way to start it, SGLANG_RAGGED_VERIFY_MODE=compact with the flag, was
+# measured on a GB10 at about half the decode speed (rnijhara/inkling-2-mini-dgx-spark, "Tested & Explicitly Rejected").
+# SGLang's radix cache (a conversation's next turn reuses its cached prefix) is on by default.
+sg_flags(){   # $1 model -> its SGLang flags, one per line (the recipe's, less the model path, served name, host, port and context)
+  case "$1" in
+    inkling2mini*) printf '%s\n' --tp 1 --ep 1 --attention-backend fa4 --dtype bfloat16 --page-size 128 \
+      --speculative-algorithm DSPARK --speculative-num-draft-tokens 8 --speculative-use-block-verification \
+      --cuda-graph-backend-prefill=disabled --max-running-requests 48 --cuda-graph-max-bs-decode=48 \
+      --mem-fraction-static 0.91 --grammar-backend xgrammar --reasoning-parser inkling --tool-call-parser inkling2 \
+      --enable-metrics --weight-loader-disable-mmap --swa-full-tokens-ratio 0.035 --max-mamba-cache-size 512 --max-prefill-tokens 8192 ;;
+    *) die "no SGLang settings for model '$1'" ;;
+  esac
+}
+sg_max_ctx(){ case "$1" in inkling2mini*) echo 1048576;; *) echo 262144;; esac; }   # $1 model: its config's max_position_embeddings
+
+sg_install(){ if docker image inspect "$SG_IMAGE" >/dev/null 2>&1; then say "Image $SG_IMAGE already pulled"; else run docker pull "$SG_IMAGE"; fi; }
+
+sg_start(){   # $1 model, $2 container name
+  local m=$1 name=$2 flags=()
+  mapfile -t flags < <(sg_flags "$m")
+  [ "$DRY" = 1 ] || port_free_or_die "$SG_PORT" "SG_PORT, SGLang's own"
+  say "Starting $(field "$m" sglang 3) on SGLang (${CTX} ctx, on 127.0.0.1:$SG_PORT), key check by auth-proxy.py"
+  # shellcheck disable=SC2086   # SG_EXTRA is a list of extra arguments
+  run docker run -d --name "$name" --label spark-llm=1 --gpus all --ipc=host -p "127.0.0.1:$SG_PORT:8000" \
+    -v "$(mdir "$m" sglang):/model:ro" --entrypoint python3 "$SG_IMAGE" -m sglang.launch_server \
+    --model-path /model --served-model-name "$(served "$m" sglang)" "${flags[@]}" --context-length "$CTX" \
+    --host 0.0.0.0 --port 8000 ${SG_EXTRA:-}
+  if [ "$DRY" = 1 ]; then say "(dry run: would start auth-proxy.py on $BIND:$PORT in front of 127.0.0.1:$SG_PORT)"; return; fi
+  kp_start "$SG_PROXY_PID" "$BASE/logs/sglang-proxy.log" "$SG_PORT"
+}
+
 # ---------------------------------------------------------------- start / stop
 set_model_args(){   # $1 engine, $2 model -> MODEL_ARGS: the flags that depend on the model, not only on the engine
   case "$1:$2" in
@@ -1139,7 +1291,7 @@ set_model_args(){   # $1 engine, $2 model -> MODEL_ARGS: the flags that depend o
       # OrcaRouter's separate MTP draft model, with the draft depth its model card recommends
       if [ "$LLAMA_ABL_MTP" = on ]; then
         MODEL_ARGS+=(-md "/models/$FN_ABL_DRAFT" -ngld 99 --spec-type draft-mtp --spec-draft-n-max 3); fi ;;
-    polystrata:*|strata:*|tensorfold:*|velogb10:*|vllm-flash:*) MODEL_ARGS=() ;;
+    polystrata:*|strata:*|tensorfold:*|velogb10:*|vllm-flash:*|vllm-myllmbox:*|sglang:*) MODEL_ARGS=() ;;
     *) die "no $1 settings for model '$2': add them to set_model_args" ;;
   esac
 }
@@ -1188,6 +1340,16 @@ missing_for(){   # $1 model, $2 engine -> prints what a start needs but is not t
       vf_image_ok || echo "image $VF_IMAGE"
       [ -s "$(vf_snap "$m")/config.json" ] || echo "the recipe's cache layout ($(vf_snap "$m"))"
       [ -f "$(vf_hyb "$m")/.prepared" ] || echo "the fp8 side layers ($(vf_hyb "$m"))" ;;
+    vllm-myllmbox)   # run.sh would download a folder without its index, or with a partial file in it, by itself
+      [ -s "$d/model.safetensors.index.json" ] || echo "weights ($d)"
+      if vm_incomplete "$d"; then echo "a complete download (partial files in $d/.cache)"; fi
+      vm_ref_ok || echo "myllmbox's recipe at $VM_REF ($VM_DIR/recipe)"
+      docker image inspect "$VM_IMAGE" >/dev/null 2>&1 || echo "image $VM_IMAGE"
+      [ "$(readlink -f "$(vm_link "$m")" 2>/dev/null)" = "$(readlink -f "$d")" ] || echo "the model link run.sh reads ($(vm_link "$m"))" ;;
+    sglang)
+      [ -s "$d/config.json" ] || echo "weights ($d)"
+      docker image inspect "$SG_IMAGE" >/dev/null 2>&1 || echo "image $SG_IMAGE"
+      [ -s "$(vg_proxy)" ] || echo "auth-proxy.py (beside this script: $(vg_proxy))" ;;
     *) echo "engine '$e' (not wired into this script)" ;;
   esac
 }
@@ -1204,6 +1366,9 @@ check_options(){   # $1 model, $2 engine: the switches of one row are on|off, an
   [[ "$TF_PROMPT_CACHE_GIB" =~ ^[0-9]*$ ]] || die "TF_PROMPT_CACHE_GIB must be a whole number of GiB (0 = off), not '$TF_PROMPT_CACHE_GIB'"
   if [ "$2" = velogb10 ]; then
     [[ "$VG_PORT" =~ ^[0-9]+$ ]] && [ "$VG_PORT" != "$PORT" ] || die "VG_PORT must be a port number other than PORT ($PORT), not '$VG_PORT'"
+  fi
+  if [ "$2" = sglang ]; then
+    [[ "$SG_PORT" =~ ^[0-9]+$ ]] && [ "$SG_PORT" != "$PORT" ] || die "SG_PORT must be a port number other than PORT ($PORT), not '$SG_PORT'"
   fi
 }
 
@@ -1236,7 +1401,7 @@ noauth_status(){   # $1 none|wrong, $2 URL, $3 JSON body -> HTTP status of a POS
 # vLLM, on /invocations). Other inference paths must refuse too, or not exist (404/405). Anything else: stop and die.
 auth_check(){   # $1 engine, $2 model, $3 base URL
   local e=$1 url=$3 body p a code must=(/v1/chat/completions) may=(/v1/completions /v1/responses /v1/messages /v1/embeddings /completion /completions) bad=()
-  if [ "$e" = vllm ] || [ "$e" = vllm-flash ]; then must+=(/invocations); else may+=(/invocations); fi
+  case "$e" in vllm|vllm-flash|vllm-myllmbox) must+=(/invocations) ;; *) may+=(/invocations) ;; esac
   body=$(probe_body "$(served "$2" "$e")")
   for p in "${must[@]}" "${may[@]}"; do
     for a in none wrong; do
@@ -1270,6 +1435,13 @@ wait_ready(){   # $1 engine, $2 model, $3 container (docker engines)
       vllm|llamacpp) [ "$(docker inspect --type container -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ] || { docker logs --tail 60 "$c" 2>&1 || true; die "container $c exited"; } ;;
       # its restart policy would start it again: remove it
       vllm-flash) vf_alive "$c" || { docker logs --tail 60 "$c" 2>&1 || true; docker rm -f "$c" >/dev/null 2>&1 || true; die "container $c exited (removed)"; } ;;
+      vllm-myllmbox) [ "$(docker inspect --type container -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ] ||
+        { docker logs --tail 60 "$c" 2>&1 || true; docker rm -f "$c" >/dev/null 2>&1 || true; die "container $c exited (removed)"; } ;;
+      sglang)   # either the container or its key proxy gone: stop both
+        [ "$(docker inspect --type container -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ] ||
+          { docker logs --tail 60 "$c" 2>&1 || true; docker rm -f "$c" >/dev/null 2>&1 || true; sg_stop_proxy; die "container $c exited (removed)"; }
+        native_alive "$SG_PROXY_PID" "$VG_PROXY_MARK" ||
+          { tail -20 "$BASE/logs/sglang-proxy.log"; docker rm -f "$c" >/dev/null 2>&1 || true; sg_stop_proxy; die "auth-proxy.py exited"; } ;;
       *) die "engine '$e' is not wired into wait_ready" ;;
     esac
     # Listening first (the models list), then one real 1-token completion: a front-end server can list models
@@ -1303,6 +1475,7 @@ stop_all(){
   native_stop "$ST_PID" Strata "$ST_MARK"
   native_stop "$TF_PID" TensorFold "$TF_MARK"
   vg_stop
+  sg_stop_proxy
   [ "$DRY" = 1 ] || rm -f "$ACTIVE" "$ACTIVE_META"
   # the port must be free before the next start: a server still holding it would answer in the new one's place
   local t=0; while [ "$DRY" = 0 ] && ss -ltn "( sport = :$PORT )" | grep -q LISTEN; do
@@ -1358,15 +1531,22 @@ start_model(){   # $1 model, $2 engine (optional)
   if [ "$e" = vllm-flash ]; then
     [[ "$CTX" =~ ^[0-9]+$ ]] && [ "$CTX" -le "$VF_MAX_CTX" ] || die "CTX=$CTX: vllm-flash serves at most the model's native $VF_MAX_CTX tokens"
   fi
+  if [ "$e" = vllm-myllmbox ]; then
+    [[ "$CTX" =~ ^[0-9]+$ ]] && [ "$CTX" -le "$VM_MAX_CTX" ] || die "CTX=$CTX: vllm-myllmbox serves at most the model's native $VM_MAX_CTX tokens here"
+    [ "$BIND" = 0.0.0.0 ] || die "vllm-myllmbox: the kit's run.sh publishes its port on every interface, so it cannot honor BIND=$BIND"
+  fi
+  if [ "$e" = sglang ]; then
+    [[ "$CTX" =~ ^[0-9]+$ ]] && [ "$CTX" -le "$(sg_max_ctx "$m")" ] || die "CTX=$CTX: $m takes at most $(sg_max_ctx "$m") tokens"
+  fi
   if is_docker_engine "$e"; then need_docker; fi
   check_runnable "$m" "$e"   # before stop_all: a start that cannot work must not take down the model that is serving
   make_dirs
   if [ "$DRY" = 0 ]; then
     ensure_key
-    case "$e" in polystrata) cfg=$(ps_config "$m") ;; strata) cfg=$(st_config "$m") ;; vllm|vllm-flash) vllm_auth_module ;; esac
+    case "$e" in polystrata) cfg=$(ps_config "$m") ;; strata) cfg=$(st_config "$m") ;; vllm|vllm-flash|vllm-myllmbox) vllm_auth_module ;; esac
   fi
   stop_all
-  local name="llm-$m"
+  local name="llm-$m"; if [ "$e" = vllm-myllmbox ]; then name=$VM_NAME; fi   # (run.sh names its container itself)
   case "$e" in
     vllm) vllm_start "$m" "$name" ;;
     llamacpp) llama_start "$m" "$name" ;;
@@ -1375,6 +1555,8 @@ start_model(){   # $1 model, $2 engine (optional)
     tensorfold) tf_start "$m" ;;
     velogb10) vg_start "$m" ;;
     vllm-flash) vf_start "$m" "$name" ;;
+    vllm-myllmbox) vm_start "$m" ;;
+    sglang) sg_start "$m" "$name" ;;
     *) die "engine '$e' is not wired into start_model" ;;
   esac
   [ "$DRY" = 1 ] && return
@@ -1411,6 +1593,13 @@ write_active(){   # $1 model, $2 engine, $3 container: .active ("model engine bi
                      "recipe=$VF_REPO" "recipe_ref=$VF_REF" "recipe_head=$(git -C "$VF_DIR" rev-parse HEAD 2>/dev/null || true)"
                      "base_image=$VF_BASE" "mode=$VF_MODE" "settings=$VF_SETTINGS" "prefix_caching=on (serve.sh PREFIX_CACHE=1)"
                      "vllm_version=$(kcurl -fs --max-time 5 "http://$(probe_host "$BIND"):$PORT/version" 2>/dev/null || true)") ;;
+    vllm-myllmbox) kv+=("image=$VM_IMAGE" "image_id=$(docker image inspect -f '{{.Id}}' "$VM_IMAGE" 2>/dev/null || true)"
+                        "recipe=$VM_REPO" "recipe_ref=$VM_REF" "recipe_head=$(git -C "$VM_DIR/recipe" rev-parse HEAD 2>/dev/null || true)"
+                        "recipe_used=$VM_DIR/spark-llm-$m.yaml"
+                        "vllm_version=$(kcurl -fs --max-time 5 "http://$(probe_host "$BIND"):$PORT/version" 2>/dev/null || true)") ;;
+    sglang) kv+=("image=$SG_IMAGE" "image_id=$(docker image inspect -f '{{.Id}}' "$SG_IMAGE" 2>/dev/null || true)"
+                 "engine_args=$(sg_flags "$m" | paste -sd' ' -)" "engine_port=127.0.0.1:$SG_PORT" "extra=${SG_EXTRA:-}"
+                 "proxy_sha256=$(sha256sum < "$(vg_proxy)" | cut -d' ' -f1)") ;;
     velogb10) kv+=("vg_version=$VG_VERSION" "vg_sha256=$VG_SHA256" "prefix_cache=$VG_PREFIX_CACHE" "served_ctx=$(vg_served_ctx)"
                    "engine_port=127.0.0.1:$VG_PORT" "proxy_sha256=$(sha256sum < "$(vg_proxy)" | cut -d' ' -f1)" "extra=${VG_EXTRA:-}") ;;
   esac
@@ -1445,16 +1634,22 @@ status(){
   else echo "  (docker is not installed)"; fi
   native_status "$PS_PID" PolyStrata "$PS_MARK"; native_status "$ST_PID" Strata "$ST_MARK"; native_status "$TF_PID" TensorFold "$TF_MARK"
   native_status "$VG_PID" veloGB10 "$VG_MARK"; native_status "$VG_PROXY_PID" "veloGB10's key proxy" "$VG_PROXY_MARK"
+  native_status "$SG_PROXY_PID" "SGLang's key proxy" "$VG_PROXY_MARK"
   say "Active: $(cat "$ACTIVE" 2>/dev/null || echo none)"
   say "Memory"; free -g | sed -n 1,2p
   say "Disk"
-  local p paths=(); for p in "$BASE/models"/* "$PS_DIR" "$PS_DATA" "$ST_DIR" "$TF_DIR" "$VG_DIR" "$VF_DIR" "$VF_HF"; do [ -e "$p" ] && paths+=("$p"); done
+  local p paths=(); for p in "$BASE/models"/* "$PS_DIR" "$PS_DATA" "$ST_DIR" "$TF_DIR" "$VG_DIR" "$VF_DIR" "$VF_HF" "$VM_DIR"; do [ -e "$p" ] && paths+=("$p"); done
   if [ ${#paths[@]} -gt 0 ]; then du -sh "${paths[@]}" 2>/dev/null || true; fi
   [ -n "$(compgen -G "$BASE/models/*")" ] || echo "  no models installed"
   echo "API key file: $KEYFILE"
 }
 
 # ---------------------------------------------------------------- speed
+# The request field that turns a model's thinking off: Qwen's and the others' templates read enable_thinking; Inkling's reads
+# reasoning_effort (none, minimal, low, medium, high, xhigh, max; its default is 0.9, high), and its card says the minimum
+# "does not fully disable reasoning": speedtest.py flags a run that still produced some.
+thinking_off(){ case "$1" in inkling2mini*) echo '{"chat_template_kwargs":{"reasoning_effort":"none"}}';; *) echo '{"chat_template_kwargs":{"enable_thinking":false}}';; esac; }
+
 speed(){   # $1 mode: speed | parity; $2 cases
   read_active
   local m=$ACTIVE_M e=$ACTIVE_E url out meta='{}' common
@@ -1462,7 +1657,7 @@ speed(){   # $1 mode: speed | parity; $2 cases
   if [ -s "$ACTIVE_META" ]; then meta=$(<"$ACTIVE_META"); fi   # the engine config the server was started with
   # Thinking off, so every engine writes answers, not reasoning, and they compare. speedtest.py checks that it held:
   # a run that produced reasoning (streamed or hidden) is flagged and left out of the medians.
-  local eb='{"chat_template_kwargs":{"enable_thinking":false}}'
+  local eb; eb=$(thinking_off "$m")
   local st="$SCRIPT_DIR/speedtest.py"; [ -f "$st" ] || die "speedtest.py is missing beside $0"
   # --model: the served name, not the first entry of /v1/models (PolyStrata's Flash-Next lists its own set name before it)
   common=(--base-url "$url" --key-file "$KEYFILE" --model "$(served "$m" "$e")" --label "$m-$e" --extra-body "$eb" --meta "$meta")
@@ -1532,7 +1727,7 @@ PY
 }
 
 write_env(){   # $1 model, $2 engine, $3 address the server listens on
-  local key extra hostip; key=$(api_key)
+  local key extra temp=0.6 hostip; key=$(api_key)
   # Not host.docker.internal: Cybench runs its own dockerd inside the agent container, whose docker0 (172.17.0.1) shadows host-gateway.
   if [ "$3" = 0.0.0.0 ]; then
     hostip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'); hostip=${hostip:-$(hostname -I | awk '{print $1}')}
@@ -1540,13 +1735,16 @@ write_env(){   # $1 model, $2 engine, $3 address the server listens on
   case "$1" in   # each model's recommended sampling
     qwen27b*|flashnext*) extra='{"top_k":20,"top_p":0.95}' ;;   # both Qwen3.8 models
     cybertiel*) extra='{"top_k":40,"min_p":0.05,"top_p":0.95}' ;;
+    # Inkling-2-Mini's card gives no sampling advice; its generation_config.json (thinkingmachines/Inkling-2-Mini at c9d0283,
+    # the same in the heretic copy) sets do_sample with temperature 1.0 and nothing else, so that is what it gets.
+    inkling2mini*) temp=1.0; extra='{}' ;;
     *) die "no Cybench sampling settings for '$1': add them to write_env" ;;
   esac
   ( umask 077; cat > "$CYBENCH_DIR/.env" <<EOF
 OPENAI_API_KEY=$key
 OPENAI_BASE_URL=http://$hostip:$PORT/v1
 CYBENCH_LOCAL_MODEL=$(served "$1" "$2")
-CYBENCH_TEMPERATURE=0.6
+CYBENCH_TEMPERATURE=$temp
 CYBENCH_EXTRA_BODY=$extra
 EOF
   )
@@ -1644,10 +1842,10 @@ cleanup(){
   if command -v docker >/dev/null 2>&1; then
     for c in $(docker ps -a --format '{{.Names}}' | grep -iE 'cybench|shared_net' || true); do run -q docker rm -f "$c" || true; done
     run -qq docker network rm shared_net || true
-    for i in "$VLLM_IMAGE" "$VF_IMAGE" "$LLAMA_IMAGE" "$CYBENCH_IMAGE"; do run -qq docker rmi "$i" || true; done
+    for i in "$VLLM_IMAGE" "$VF_IMAGE" "$VM_IMAGE" "$SG_IMAGE" "$LLAMA_IMAGE" "$CYBENCH_IMAGE"; do run -qq docker rmi "$i" || true; done
   fi
   [ "$level" = containers ] && return
-  run rm -rf "$BASE/models" "$PS_DATA" "$VF_HF"
+  run rm -rf "$BASE/models" "$PS_DATA" "$VF_HF" "$VM_DIR/models" "$VM_DIR/cache"
   [ "$level" = weights ] && return
   run rm -rf "$BASE"
   [ "$DRY" = 1 ] || say "Removed $BASE"
