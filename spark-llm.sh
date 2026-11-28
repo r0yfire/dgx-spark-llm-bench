@@ -1240,15 +1240,21 @@ vm_start(){   # $1 model
 }
 
 # ---------------------------------------------------------------- SGLang (sglang)
-# Inkling-2-Mini on SGLang with the flags of the spark-arena recipe measured on one Spark (sub1795565177479), with only the model
-# path, the served name and the port changed: DSpark drafting with 8 draft tokens and block verification, FA4 attention,
-# unified memory with 91% of it for SGLang, 262,144 tokens of context (CTX; the model takes up to 1,048,576), Inkling's
-# reasoning and tool-call parsers. SGLang's radix cache (a conversation's next turn reuses its cached prefix) is on by default.
+# Inkling-2-Mini on SGLang with the flags of the spark-arena recipe measured on one Spark (sub1795565177479), with the model path,
+# the served name and the port changed, and one flag left out: DSpark drafting with 8 draft tokens and block verification, FA4
+# attention, 91% of the memory for SGLang, 262,144 tokens of context (CTX; the model takes up to 1,048,576), Inkling's reasoning
+# and tool-call parsers. Left out: --enable-unified-memory. With it, this image (the recipe's tag at the digest pinned here) stops
+# at start-up: "Inkling2ForConditionalGenerationMTP folds the static verify commit, but its FULL KV slots are not the target's
+# unremapped slots". The unified pool maps the full-attention KV ids through a table, and the DSpark draft head's static verify
+# needs them unmapped (dspark_worker_v2.alloc_memory_pool, dspark_verify.draft_folds_static_commit). Without the flag SGLang's
+# standard pool holds 1,670,400 tokens here. The other way to start it, SGLANG_RAGGED_VERIFY_MODE=compact with the flag, was
+# measured on a GB10 at about half the decode speed (rnijhara/inkling-2-mini-dgx-spark, "Tested & Explicitly Rejected").
+# SGLang's radix cache (a conversation's next turn reuses its cached prefix) is on by default.
 sg_flags(){   # $1 model -> its SGLang flags, one per line (the recipe's, less the model path, served name, host, port and context)
   case "$1" in
     inkling2mini*) printf '%s\n' --tp 1 --ep 1 --attention-backend fa4 --dtype bfloat16 --page-size 128 \
       --speculative-algorithm DSPARK --speculative-num-draft-tokens 8 --speculative-use-block-verification \
-      --enable-unified-memory --cuda-graph-backend-prefill=disabled --max-running-requests 48 --cuda-graph-max-bs-decode=48 \
+      --cuda-graph-backend-prefill=disabled --max-running-requests 48 --cuda-graph-max-bs-decode=48 \
       --mem-fraction-static 0.91 --grammar-backend xgrammar --reasoning-parser inkling --tool-call-parser inkling2 \
       --enable-metrics --weight-loader-disable-mmap --swa-full-tokens-ratio 0.035 --max-mamba-cache-size 512 --max-prefill-tokens 8192 ;;
     *) die "no SGLang settings for model '$1'" ;;
