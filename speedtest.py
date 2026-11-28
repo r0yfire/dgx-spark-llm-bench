@@ -11,19 +11,31 @@ Token counts come only from the server's own `usage` (stream_options.include_usa
 A run without usage gets no rates (None, flag "no_usage"): counting SSE chunks instead
 would understate decode for engines that stream several drafted tokens per chunk.
 
-The caller turns thinking off (chat_template_kwargs.enable_thinking=false). A run that
-still produced reasoning is flagged and left out of the medians, because hidden
-reasoning inflates the time to first token (prefill looks slow) and adds tokens to
-completion_tokens that the streamed window never saw (decode looks fast). Flags:
-  no_usage            the server sent no usage
-  reasoning_streamed  reasoning deltas (reasoning_content / reasoning) arrived
-  think_tag           <think> or </think> appeared in the answer
-  reasoning_tokens    usage.completion_tokens_details.reasoning_tokens > 0
-  hidden_tokens       completion_tokens > streamed characters + 2: more tokens than the
-                      visible text can hold, so some were generated but not streamed
+The caller turns thinking off (chat_template_kwargs.enable_thinking=false, or the model's
+own switch). Some models cannot turn reasoning off (Inkling 2 Mini reasons even at
+reasoning_effort "none"). Reasoning the server streams (reasoning_content / reasoning
+deltas, or <think>...</think> inside the content) costs the same decode time as an answer
+and an agent waits for it too, so by default (--reasoning count) it counts as generated
+tokens: the time to first token is the first token of any kind, decode covers reasoning and
+answer, the run is kept, marked reasoning_counted, and a warning says so. --reasoning
+exclude restores the strict rule: any run with reasoning is left out of the medians.
+Reasoning the server generates but never streams cannot be timed (it inflates the time to
+first token and adds tokens the streamed window never saw), so such runs are always left
+out. Flags:
+  no_usage            the server sent no usage                                  (always excluded)
+  hidden_tokens       completion_tokens > streamed characters (answer and reasoning) + 2:
+                      some tokens were generated but not streamed               (always excluded)
   low_chars_per_token under 2 streamed characters per completion token (64+ tokens): a
-                      heuristic for shorter hidden reasoning; prose and code answers run
-                      at roughly 3-4.5 characters per token
+                      heuristic for shorter hidden reasoning; prose and code run at roughly
+                      3-4.5 characters per token                                (always excluded)
+  reasoning_streamed  reasoning deltas (reasoning_content / reasoning) arrived  (counted, or excluded)
+  think_tag           <think> or </think> appeared in the content              (counted, or excluded)
+  reasoning_tokens    usage.completion_tokens_details.reasoning_tokens > 0: counted with the
+                      streamed reasoning; with none streamed, the reasoning was hidden (always excluded)
+Answers are the content after any </think>; the reasoning is never part of the answer, so
+--parity and the needle check read the answer (the needle also counts a code found in the
+reasoning, and says where). A reply that spent all its tokens reasoning is asked again with
+--reasoning-budget more tokens, so --parity can show the answer.
 
 Prompt cases are named by their nominal size (CHARS_PER_TOKEN characters per token);
 the real prompt_tokens each engine's tokenizer counts is in every run's record.
@@ -76,6 +88,9 @@ PARITY_PROMPTS = [
     "What does the Linux command `chmod 640 file` do?",
 ]
 CHARS_PER_TOKEN = 3.3   # sizes the nominal cases; real tokenizers count fewer tokens (see each run's prompt_tokens)
+ALWAYS_EXCLUDED = {"no_usage", "hidden_tokens", "low_chars_per_token"}   # the run's timing cannot be trusted
+STREAMED_REASONING = {"reasoning_streamed", "think_tag"}   # reasoning the client saw: counted, or excluded
+REASONING_MODE = "count"   # --reasoning: "count" (streamed reasoning = generated tokens) or "exclude"
 
 
 def corpus(min_chars):
@@ -149,23 +164,50 @@ class SSE:
         self.bad += bool(pending)
 
 
-def run_flags(usage, text, reasoning_chars, completion_tokens):
-    """Why a run cannot be compared with the others (empty: it can). See the module docstring."""
+def run_flags(usage, content, reasoning_chars, completion_tokens):
+    """What was unusual about a run (see the module docstring). `content` is the whole streamed content, any
+    <think> part included; the token checks use every streamed character, answer and reasoning."""
     flags = []
     if usage is None:
         flags.append("no_usage")
     if reasoning_chars:
         flags.append("reasoning_streamed")
-    if "<think>" in text or "</think>" in text:
+    if "<think>" in content or "</think>" in content:
         flags.append("think_tag")
     details = (usage or {}).get("completion_tokens_details") or {}
     if isinstance(details, dict) and details.get("reasoning_tokens"):
         flags.append("reasoning_tokens")
-    if completion_tokens is not None and completion_tokens > len(text) + 2:
+    streamed = len(content) + reasoning_chars
+    if completion_tokens is not None and completion_tokens > streamed + 2:
         flags.append("hidden_tokens")
-    elif completion_tokens is not None and completion_tokens >= 64 and len(text) / completion_tokens < 2.0:
+    elif completion_tokens is not None and completion_tokens >= 64 and streamed / completion_tokens < 2.0:
         flags.append("low_chars_per_token")
     return flags
+
+
+def verdict(flags):
+    """(excluded, reasoning_counted) for a run's flags under REASONING_MODE. Reasoning tokens with no reasoning
+    streamed were hidden from the client, so that run's timing cannot be trusted in either mode."""
+    streamed = bool(STREAMED_REASONING & set(flags))
+    hidden = "reasoning_tokens" in flags and not streamed
+    excluded = bool(ALWAYS_EXCLUDED & set(flags)) or hidden or (streamed and REASONING_MODE == "exclude")
+    return excluded, streamed and not excluded
+
+
+def thinking_off_requested(extra):
+    """Whether the request asked the template to turn thinking off (enable_thinking false, or reasoning_effort none / 0)."""
+    kw = extra.get("chat_template_kwargs") or {}
+    return isinstance(kw, dict) and (kw.get("enable_thinking") is False or kw.get("reasoning_effort") in ("none", 0, 0.0))
+
+
+def split_think(content):
+    """(answer, inline reasoning) of a reply's content: <think>...</think> is reasoning, the rest is the answer."""
+    if "</think>" in content:
+        head, _, answer = content.rpartition("</think>")
+        return answer.lstrip(), head.replace("<think>", "")
+    if "<think>" in content:   # reasoning that never closed: no answer yet
+        return content.split("<think>", 1)[0], content.split("<think>", 1)[1]
+    return content, ""
 
 
 def stream_chat(base, key, model, messages, max_tokens, extra, timeout):
@@ -180,8 +222,8 @@ def stream_chat(base, key, model, messages, max_tokens, extra, timeout):
     r = conn.getresponse()
     if r.status != 200:
         raise RuntimeError(f"HTTP {r.status}: {r.read()[:500]!r}")
-    t_first = t_last = None
-    usage, text, reasoning, chunks = None, [], [], 0
+    t_first = t_last = t_answer = None
+    usage, text, reasoning, chunks, finish = None, [], [], 0, None
     sse = SSE(r)
     for now, ev in sse:
         if not isinstance(ev, dict):
@@ -193,32 +235,62 @@ def stream_chat(base, key, model, messages, max_tokens, extra, timeout):
             usage = ev["usage"]
         for ch in ev.get("choices") or []:
             d = (ch.get("delta") if isinstance(ch, dict) else None) or {}
+            finish = (ch.get("finish_reason") if isinstance(ch, dict) else None) or finish
             piece = d.get("content") or ""
             rpiece = d.get("reasoning_content") or d.get("reasoning") or ""
             if piece or rpiece:
-                t_first = t_first or now
+                t_first = t_first or now   # the first token of any kind, reasoning or answer
                 t_last = now
                 chunks += 1
                 text.append(piece)
                 reasoning.append(rpiece)
+                if piece and t_answer is None and "<think>" not in "".join(text):
+                    t_answer = now
     conn.close()
     t_end = time.perf_counter()
     if t_first is None:
-        raise RuntimeError("no tokens streamed")
-    text = "".join(text)
+        raise RuntimeError("no tokens streamed (all of them hidden reasoning?)")
+    content = "".join(text)
+    answer, inline = split_think(content)
+    rtext = "".join(reasoning) + inline
     rchars = sum(map(len, reasoning))
     pt = (usage or {}).get("prompt_tokens")
     ct = (usage or {}).get("completion_tokens")          # never the chunk count: see the module docstring
     details = (usage or {}).get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else None   # prefix-cache hits, when reported
-    flags = run_flags(usage, text, rchars, ct)
+    flags = run_flags(usage, content, rchars, ct)
+    excluded, counted = verdict(flags)
+    text = answer
     return {"ttft_s": t_first - t0, "total_s": t_end - t0, "prompt_tokens": pt, "completion_tokens": ct,
-            "cached_tokens": cached,
+            "cached_tokens": cached, "finish_reason": finish,
+            "first_answer_s": (t_answer - t0) if t_answer else None,
             "usage_reported": usage is not None, "chunks": chunks, "bad_events": sse.bad,
             "prefill_tps": (pt / (t_first - t0)) if pt else None,
             "decode_tps": ((ct - 1) / (t_last - t_first)) if ct and ct > 1 and t_last > t_first else None,
             "chars_per_token": (len(text) / ct) if ct else None,
-            "text": text, "reasoning_chars": rchars, "flags": flags}
+            "text": text, "reasoning_text": rtext, "reasoning_chars": len(rtext), "flags": flags,
+            "excluded": excluded, "reasoning_counted": counted}
+
+
+def reasoning_note(flags):
+    """A short note for a printed run: why it is excluded, or that its reasoning was counted."""
+    excluded, counted = verdict(flags)
+    if excluded:
+        return f"  [flagged: {','.join(flags)}; excluded from the medians]"
+    return "  [reasoning counted]" if counted else ""
+
+
+def ask_for_answer(base, key, model, messages, max_tokens, extra, timeout, budget):
+    """A request whose answer is needed (parity, needle). If the reply streamed reasoning and was cut off before any
+    answer, ask once more with `budget` more tokens. The first request's timing is kept (the cold read); the answer,
+    reasoning and token count come from the second, which is recorded under answer_retry."""
+    r = stream_chat(base, key, model, messages, max_tokens, extra, timeout)
+    if r["reasoning_chars"] and not r["text"].strip() and r["finish_reason"] == "length" and budget > 0:
+        r2 = stream_chat(base, key, model, messages, max_tokens + budget, extra, timeout)
+        r["answer_retry"] = {"max_tokens_used": max_tokens + budget, "ttft_s": r2["ttft_s"], "total_s": r2["total_s"],
+                             "completion_tokens": r2["completion_tokens"], "finish_reason": r2["finish_reason"]}
+        r["text"], r["reasoning_text"], r["reasoning_chars"] = r2["text"], r2["reasoning_text"], r2["reasoning_chars"]
+    return r
 
 
 def fmt_rate(x, nd):
@@ -407,7 +479,9 @@ def agentic_run(a, key, model, extra, label):
             error = f"turn {i + 1}: {e}"
             warn(error)
             break
-        reply = r.pop("text")
+        reply = r.pop("text")   # the answer only: like a real client, the reasoning is not sent back
+        r.pop("reasoning_text")
+        r["answer_chars"] = len(reply)
         pt, cached = r["prompt_tokens"], r["cached_tokens"]
         added = (pt - prev_pt) if (pt is not None and prev_pt is not None) else pt
         uncached = (pt - cached) if (pt is not None and cached is not None) else None
@@ -418,7 +492,7 @@ def agentic_run(a, key, model, extra, label):
         print(f"  {label} agentic turn {i + 1}: context {pt} tok (+{added}, cached {cached if cached is not None else 'n/a'}), "
               f"TTFT {r['ttft_s']:.2f}s, new-part prefill {fmt_rate(r['new_prefill_tps'], 0)} tok/s, "
               f"decode {fmt_rate(r['decode_tps'], 1)} tok/s ({r['completion_tokens']} tok)"
-              + (f"  [flagged: {','.join(r['flags'])}]" if r["flags"] else ""), flush=True)
+              + reasoning_note(r["flags"]), flush=True)
         prev_pt = pt
         ct = r["completion_tokens"] or 0
         # the next request grows by about what this one did (a reply plus a tool result, as the tokenizer counts them)
@@ -430,13 +504,14 @@ def agentic_run(a, key, model, extra, label):
         msgs.append({"role": "user", "content": f"[tool result: bash]\n$ {cmd}\n{out}\n[exit status 1]\n\n"
                                                 "Analyse this output, then give your next single tool call."})
     wall = time.perf_counter() - t_start
-    good = [t for t in turns if not t["flags"]]
+    good = [t for t in turns if not t["excluded"]]
     dec = [t["decode_tps"] for t in good if t["decode_tps"] is not None]
     gen = sum(t["completion_tokens"] or 0 for t in good)
     gen_s = sum(t["total_s"] - t["ttft_s"] for t in good)
     cached_any = [t for t in turns if t["cached_tokens"] is not None]
     summary = {
         "turns": len(turns), "turns_used": len(good), "final_context": turns[-1]["prompt_tokens"] if turns else None,
+        "reasoning_counted_turns": sum(1 for t in good if t["reasoning_counted"]),
         "wall_s": wall, "sum_ttft_s": sum(t["ttft_s"] for t in turns), "sum_decode_s": gen_s,
         "mean_decode_tps": statistics.mean(dec) if dec else None,
         "overall_decode_tps": (gen / gen_s) if gen_s > 0 else None,
@@ -450,12 +525,16 @@ def agentic_run(a, key, model, extra, label):
         t = nearest_turn(turns, size)
         summary["at"][str(size)] = None if t is None else {
             k: t[k] for k in ("turn", "prompt_tokens", "cached_tokens", "added_tokens", "ttft_s", "new_prefill_tps",
-                              "decode_tps", "flags")}
-    return {"turns": turns, "summary": summary, "flags": sorted({f for t in turns for f in t["flags"]})}
+                              "decode_tps", "flags", "reasoning_counted")}
+    return {"turns": turns, "summary": summary, "flags": sorted({f for t in turns for f in t["flags"]}),
+            "excluded": not good}
 
 
 def print_agentic(label, run):
     s = run["summary"]
+    if s.get("reasoning_counted_turns"):
+        print(f"\n{label} agentic: reasoning counted as generated tokens in {s['reasoning_counted_turns']} of "
+              f"{s['turns_used']} turns (only the answers went back into the conversation)")
     print(f"\n{label} agentic: {s['turns']} turns to {s['final_context']} tokens in {s['wall_s']:.0f}s "
           f"(prefill waits {s['sum_ttft_s']:.0f}s, decoding {s['sum_decode_s']:.0f}s); mean decode "
           f"{fmt_rate(s['mean_decode_tps'], 1)} tok/s; cached tokens "
@@ -500,6 +579,7 @@ def table(paths):
                 runs = v.get("runs") or []
                 used = v.get("runs_used", len(runs))
                 note = f" ({used}/{len(runs)} runs; {','.join(v.get('flags') or [])})" if used < len(runs) else ""
+                note += " (reasoning counted)" if v.get("reasoning_counted") else ""
                 r[c] = f"{fmt_rate(v.get('median_decode_tps'), 1)} / {fmt_rate(v.get('median_prefill_tps'), 0)}{note}"
             if "needle" in d:
                 n = d["needle"]
@@ -531,6 +611,11 @@ def main():
     ap.add_argument("--parity", action="store_true",
                     help="greedy answers to fixed prompts (64 tokens each), saved to --out: compare two engines on one model")
     ap.add_argument("--timeout", type=float, default=7200)
+    ap.add_argument("--reasoning", choices=("count", "exclude"), default="count",
+                    help="streamed reasoning when thinking was asked off: count it as generated tokens (default) or "
+                         "leave such runs out of the medians")
+    ap.add_argument("--reasoning-budget", type=int, default=2048,
+                    help="extra tokens for one more try when a parity / needle reply was all reasoning (0: no retry)")
     ap.add_argument("--agentic-target", type=int, default=120000, help="agentic case: grow the conversation to this many tokens")
     ap.add_argument("--agentic-turn-tokens", type=int, default=3500, help="agentic case: size of each tool result")
     ap.add_argument("--agentic-max-tokens", type=int, default=256, help="agentic case: reply length per turn")
@@ -538,6 +623,8 @@ def main():
     ap.add_argument("--agentic-runs", type=int, default=1, help="agentic case: conversations per run (--runs is for the fixed cases)")
     ap.add_argument("--out")
     a = ap.parse_args()
+    global REASONING_MODE
+    REASONING_MODE = a.reasoning
     # Everything that can be wrong with the arguments is caught here, before any request.
     cases = [c.strip().lower() for c in a.cases.split(",") if c.strip()]
     unknown = [c for c in cases if c not in CASES]
@@ -565,71 +652,100 @@ def main():
         model = listed[0]["id"]
     result = {"label": a.label, "model": model, "base_url": a.base_url, "extra_body": extra, "meta": meta,
               "max_tokens": a.max_tokens, "when": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": {}}
-    flagged = []
+    flagged, counted = [], 0
 
     if a.parity:
         result["parity"] = []
         for i, p in enumerate(PARITY_PROMPTS):
-            r = stream_chat(a.base_url, key, model, [{"role": "user", "content": p}], 64, extra, a.timeout)
+            r = ask_for_answer(a.base_url, key, model, [{"role": "user", "content": p}], 64, extra, a.timeout,
+                               a.reasoning_budget)
             result["parity"].append({"prompt": p, "text": r["text"], "completion_tokens": r["completion_tokens"],
-                                     "flags": r["flags"]})
-            print(f"  [{i}] {r['text'][:100]!r}" + (f"  [flagged: {','.join(r['flags'])}]" if r["flags"] else ""))
-            flagged += [f"parity [{i}]: {','.join(r['flags'])}"] if r["flags"] else []
+                                     "reasoning_chars": r["reasoning_chars"], "answer_retry": r.get("answer_retry"),
+                                     "flags": r["flags"], "reasoning_counted": r["reasoning_counted"]})
+            retry = r.get("answer_retry")
+            print(f"  [{i}] {r['text'][:100]!r}" + reasoning_note(r["flags"])
+                  + (f" (after {r['reasoning_chars']} characters of reasoning; asked again with {retry['max_tokens_used']} "
+                     f"tokens)" if retry else ""))
+            flagged += [f"parity [{i}]: {','.join(r['flags'])}"] if r["excluded"] else []
+            counted += 1 if r["reasoning_counted"] else 0
     elif a.needle:
         code, msgs = needle_messages(a.needle, uuid.uuid4().hex)
-        r = stream_chat(a.base_url, key, model, msgs, 64, extra, a.timeout)
-        r["found"] = code in r["text"]
+        r = ask_for_answer(a.base_url, key, model, msgs, 64, extra, a.timeout, a.reasoning_budget)
+        r["found_in"] = "answer" if code in r["text"] else ("reasoning" if code in r["reasoning_text"] else None)
+        r["found"] = r["found_in"] is not None
         r["expected"] = code
+        counted += 1 if r["reasoning_counted"] else 0
+        r.pop("reasoning_text")
         result["needle"] = dict(r)
         print(f"{a.label} needle {a.needle}: prompt {r['prompt_tokens']} tok, TTFT {r['ttft_s']:.1f}s, "
-              f"prefill {fmt_rate(r['prefill_tps'], 0)} tok/s, found={r['found']} answer={r['text'][:60]!r}"
-              + (f"  [flagged: {','.join(r['flags'])}]" if r["flags"] else ""))
-        flagged += [f"needle: {','.join(r['flags'])}"] if r["flags"] else []
+              f"prefill {fmt_rate(r['prefill_tps'], 0)} tok/s, found={r['found']}"
+              + (f" (in the {r['found_in']})" if r["found_in"] == "reasoning" else "") + f" answer={r['text'][:60]!r}"
+              + reasoning_note(r["flags"]))
+        flagged += [f"needle: {','.join(r['flags'])}"] if r["excluded"] else []
     else:
-        w = stream_chat(a.base_url, key, model, messages_for(0, "warmup"), 32, extra, a.timeout)   # not recorded
-        if w["flags"]:
+        try:
+            w = stream_chat(a.base_url, key, model, messages_for(0, "warmup"), 32, extra, a.timeout)   # not recorded
+        except RuntimeError as e:   # e.g. 32 tokens of reasoning the server does not stream
+            warn(f"the warm-up request failed ({e}); continuing")
+            w = {"excluded": False, "reasoning_counted": False, "flags": []}
+        if w["excluded"]:
             warn(f"the warm-up request was flagged ({','.join(w['flags'])}): is thinking still on, or is usage "
                  "missing? Flagged runs are left out of the medians.")
+        elif w["reasoning_counted"]:
+            warn("the model reasoned" + (" although thinking off was requested" if thinking_off_requested(extra) else "")
+                 + "; its reasoning is counted as generated tokens (time to first token = the first token of any kind). "
+                 "--reasoning exclude leaves such runs out.")
         for case in cases:
             if case == "agentic":
                 convs = [agentic_run(a, key, model, extra, a.label) for _ in range(max(1, a.agentic_runs))]
                 for c in convs:
                     print_agentic(a.label, c)
-                turns = [t for c in convs for t in c["turns"] if not t["flags"]]
+                turns = [t for c in convs for t in c["turns"] if not t["excluded"]]
                 med = lambda k: statistics.median([t[k] for t in turns if t[k] is not None]) if any(t[k] is not None for t in turns) else None
                 flags = sorted({f for c in convs for f in c["flags"]})
                 # runs = conversations; the medians are over their unflagged turns (prefill = the new part's rate)
-                result["cases"][case] = {"runs": convs, "runs_used": sum(1 for c in convs if not c["flags"]),
-                                         "flags": flags, "median_prefill_tps": med("new_prefill_tps"),
+                result["cases"][case] = {"runs": convs, "runs_used": sum(1 for c in convs if not c["excluded"]),
+                                         "flags": flags, "reasoning_counted": sum(1 for t in turns if t["reasoning_counted"]),
+                                         "median_prefill_tps": med("new_prefill_tps"),
                                          "median_decode_tps": med("decode_tps"), "median_ttft_s": med("ttft_s"),
                                          "summary": convs[0]["summary"]}
-                flagged += [f"agentic: {','.join(flags)}"] if flags else []
+                flagged += [f"agentic: {','.join(flags)}"] if any(c["excluded"] for c in convs) else []
+                counted += result["cases"][case]["reasoning_counted"]
                 continue
             runs = []
             for i in range(a.runs):
                 r = stream_chat(a.base_url, key, model, messages_for(CASES[case], uuid.uuid4().hex),
                                 a.max_tokens, extra, a.timeout)
                 r.pop("text")
+                r.pop("reasoning_text")
                 runs.append(r)
                 print(f"  {a.label} {case} run {i+1}: prompt {r['prompt_tokens']} tok, TTFT {r['ttft_s']:.2f}s, "
                       f"prefill {fmt_rate(r['prefill_tps'], 0)} tok/s, decode {fmt_rate(r['decode_tps'], 1)} tok/s "
                       f"({r['completion_tokens']} tok, usage={'yes' if r['usage_reported'] else 'NO'})"
-                      + (f"  [flagged: {','.join(r['flags'])}; excluded from the medians]" if r["flags"] else ""),
+                      + reasoning_note(r["flags"]),
                       flush=True)
-                flagged += [f"{case} run {i+1}: {','.join(r['flags'])}"] if r["flags"] else []
-            good = [x for x in runs if not x["flags"]]
+                flagged += [f"{case} run {i+1}: {','.join(r['flags'])}"] if r["excluded"] else []
+                counted += 1 if r["reasoning_counted"] else 0
+            good = [x for x in runs if not x["excluded"]]
             med = lambda k: statistics.median([x[k] for x in good if x[k] is not None]) if any(x[k] is not None for x in good) else None
             result["cases"][case] = {"runs": runs, "runs_used": len(good),
                                      "flags": sorted({f for x in runs for f in x["flags"]}),
+                                     "reasoning_counted": sum(1 for x in good if x["reasoning_counted"]),
                                      "median_prefill_tps": med("prefill_tps"), "median_decode_tps": med("decode_tps"),
                                      "median_ttft_s": med("ttft_s")}
         print(f"\n{a.label} ({model}) medians over unflagged runs:")
         for case, c in result["cases"].items():
-            note = f"   ({c['runs_used']} of {len(c['runs'])} runs; flagged: {','.join(c['flags'])})" if c["flags"] else ""
+            note = (f"   ({c['runs_used']} of {len(c['runs'])} runs; flagged: {','.join(c['flags'])})"
+                    if c["runs_used"] < len(c["runs"]) else "")
+            note += f"   (reasoning counted in {c['reasoning_counted']} runs)" if c.get("reasoning_counted") else ""
             print(f"  {case:>5}: prefill {fmt_rate(c['median_prefill_tps'], 0):>8} tok/s   "
                   f"decode {fmt_rate(c['median_decode_tps'], 1):>6} tok/s{note}")
     if flagged:
-        warn(f"{len(flagged)} run(s) flagged, see the module docstring: " + "; ".join(flagged))
+        warn(f"{len(flagged)} run(s) flagged and left out, see the module docstring: " + "; ".join(flagged))
+    if counted:
+        warn(f"{counted} run(s) or turn(s) reasoned" + (" although thinking off was requested" if thinking_off_requested(extra) else "")
+             + ": their reasoning is counted as generated tokens (result field reasoning_counted). --reasoning exclude "
+             "leaves them out instead.")
     if a.out:
         with open(a.out, "w") as f:
             json.dump(result, f, indent=1)
