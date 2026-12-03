@@ -1,9 +1,11 @@
 """FakeCommands: answers only an exact scripted (argv, cwd, input), runs succeed unless scripted."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from spark_llm.adapters.commands import check_output_options
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
 from spark_llm.ports import CommandResult, Quiet
@@ -179,14 +181,15 @@ def test_fake_commands_records_a_copy_of_the_argv() -> None:
 
 def test_fake_commands_run_with_check_raises_on_failure() -> None:
     commands = FakeCommands()
-    commands.run_returns(["docker", "pull", "img:1"], 1, stderr="denied\n")
+    commands.run_returns(["docker", "pull", "img:1"], 1, stderr="manifest unknown\n")
     commands.run_returns(["docker", "pull", "img:1"], 125)
 
     with pytest.raises(CommandFailed) as raised:
         commands.run(["docker", "pull", "img:1"])
 
     assert raised.value.argv == ["docker", "pull", "img:1"]
-    assert (raised.value.returncode, raised.value.stderr) == (1, "denied\n")
+    # As SubprocessCommands: the program's stderr went to the terminal or the log, never into the error.
+    assert (raised.value.returncode, raised.value.stderr, raised.value.shown) == (1, "", True)
     assert commands.run(["docker", "pull", "img:1"], check=False) == 125
     assert commands.run(["docker", "pull", "img:1"]) == 0  # nothing scripted for a run: it succeeds
     assert len(commands.runs) == 3
@@ -234,3 +237,20 @@ def test_fake_commands_keeps_one_ordered_trace() -> None:
     commands.describe("done")
 
     assert [type(call).__name__ for call in commands.calls] == ["RunCall", "QueryCall", "DescribeCall"]
+
+
+@pytest.mark.parametrize("quiet", list(Quiet))
+@pytest.mark.parametrize("append", [False, True])
+@pytest.mark.parametrize("log", [None, Path("/logs/make.log")])
+def test_fake_commands_refuses_exactly_what_the_adapter_refuses(log: Path | None, append: bool, quiet: Quiet) -> None:
+    def outcome(check: Callable[[], object]) -> tuple[type[Exception], str] | None:
+        try:
+            check()
+        except ValueError as error:
+            return type(error), str(error)
+        return None
+
+    adapter = outcome(lambda: check_output_options(log, append, quiet))
+    fake = outcome(lambda: FakeCommands().run(["make"], log=log, append=append, quiet=quiet))
+
+    assert fake == adapter

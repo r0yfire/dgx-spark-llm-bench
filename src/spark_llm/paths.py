@@ -6,9 +6,12 @@ from pathlib import Path
 
 # A frozen dataclass, not a pydantic model: it takes one Path from our own code, so there is nothing to parse or
 # validate, and every name below is derived from that Path. Later tasks add the paths they need as more properties.
+# An engine's own files (its folder, its PID files) are not here: its engine.toml declares them under [paths],
+# relative to `home`, and that declaration is the only source of their names.
 @dataclass(frozen=True, slots=True)
 class StatePaths:
-    """Every path under the state folder `home` (`SPARK_LLM_HOME`, default `~/spark-llm`), named as in spark-llm.sh."""
+    """The shared paths under the state folder `home` (`SPARK_LLM_HOME`, default `~/spark-llm`), named as in
+    spark-llm.sh, plus the package's lock."""
 
     home: Path
 
@@ -26,6 +29,8 @@ class StatePaths:
 
     @property
     def lock(self) -> Path:
+        """The package's own benchmark lock (not a spark-llm.sh name): tools/gate.sh takes it, and later the
+        package's benchmarks."""
         return self.home / ".bench.lock"
 
     @property
@@ -47,7 +52,3 @@ class StatePaths:
     @property
     def venv(self) -> Path:
         return self.home / "venv"
-
-    def pid_file(self, name: str) -> Path:
-        """The PID file of a background process, `.<name>.pid`, holding `PID START`."""
-        return self.home / f".{name}.pid"

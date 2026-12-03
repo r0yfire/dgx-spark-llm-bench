@@ -62,7 +62,10 @@ class Commands(Protocol):
         makes under its own dry-run check (native_stop's pkill, which LinuxProcesses guards the same way). Never
         raises: a program that is missing, cannot run or runs out of `timeout` gives returncode 127, 126 or 124 (the
         shell's and timeout(1)'s codes), and a `cwd` that is not a folder gives returncode 1 and `cd: <cwd>: <reason>`
-        on stderr without running anything, as `( cd "$DIR" && ... )` does."""
+        on stderr without running anything, as `( cd "$DIR" && ... )` does. With a `timeout` the program runs as
+        `timeout -k 5 <timeout>` runs it: in a process group of its own, which gets SIGTERM when the time is up, so
+        its children end with it, and SIGKILL 5 s later if the program still runs (returncode 137 then); the output
+        it wrote until then is kept."""
         ...
 
     def run(
@@ -78,12 +81,18 @@ class Commands(Protocol):
         check: bool = True,
     ) -> int:
         """Run a program that changes something, and return its exit status (Bash `run`). Under dry run it only
-        prints `+ ` and the argv joined with single spaces, and returns 0. Output goes to the terminal less what
+        prints `+ ` and the argv joined with single spaces, then ` > <log>` (` >> <log>` with `append`) when there is
+        a `log`, as the script prints its logged commands, and returns 0. The dry-run line never shows `cwd`: a run
+        whose dry-run line must show its folder keeps `env -C <folder>` or `git -C <folder>` in the argv instead, as
+        every `run` in the Bash script does. Output goes to the terminal less what
         `quiet` drops or, with `log`, stdout and stderr both stream to `log` (truncated, or appended with `append`).
         `log` with a `quiet` other than NONE, or `append` without `log`, is a ValueError. A `cwd` that is not a
         folder, or a `log` whose folder is missing, raises what subprocess and open() raise, before the program
         starts (the state folders come from the caller's own mkdir, Bash `make_dirs`). Raises CommandFailed when
-        `check` and the status is not 0."""
+        `check` and the status is not 0, always with shown=True: its `stderr` is "" for a program that ran (its stderr
+        streamed to the terminal or `log` and was never captured) and, for one that could not start, the shell's
+        message (`<program>: command not found`), which run has already written where the shell writes it. Code that
+        needs a failing program's stderr uses `query`."""
         ...
 
     def describe(self, text: str) -> None:
@@ -237,7 +246,11 @@ class Processes(Protocol):
     """Native servers: started detached in their own session and named by a PID file holding "PID START" (the PID
     and its start time from /proc) and by a marker, a piece of their command line. A process is ours only when both
     match, so a PID file that outlived its server never gets an unrelated process signaled. The PID file belongs to
-    this port: nothing else reads or writes it."""
+    this port: nothing else reads or writes it.
+
+    Dry run is a `dry_run` flag given when the adapter (or its fake) is built, not a wrapper as for Commands and
+    Files: its two branches are native_stop's own `DRY` checks, which come after reads (the PID file, /proc, pgrep)
+    that run under dry run too."""
 
     def launch(self, argv: list[str], *, cwd: Path | None, env: Environment, pid_file: Path, log: Path) -> None:
         """Start `argv` in a new session, stdin from /dev/null and stdout and stderr to `log` (truncated); remove
@@ -245,7 +258,8 @@ class Processes(Protocol):
         is exactly `env` plus PWD (the launch folder) and SHLVL=0, which native_launch's wrapper shell adds, as it
         does in the oracle (checked on the Spark).
         Raises FileNotFoundError (NotADirectoryError for a file) before starting anything when `cwd`, or the folder
-        of `log` or of `pid_file`, is missing."""
+        of `log` or of `pid_file`, is missing. Under dry run it raises SparkLlmError (`internal: launching <argv[0]>
+        under --dry-run`) and does nothing: every start returns before native_launch under --dry-run."""
         ...
 
     def pid_of(self, pid_file: Path, marker: str) -> int | None:
@@ -258,15 +272,17 @@ class Processes(Protocol):
         """native_stop. For a process of ours: SIGTERM its whole session, SIGKILL after 60 s, SparkLlmError if it
         still runs 15 s later; then remove `pid_file`. For a gone one: remove the stale `pid_file` and report the
         processes of its session still running, never signaling them. No `pid_file`: nothing. Messages name
-        `label`. Under dry run it only says what it would do."""
+        `label`. Under dry run it only says what it would do and changes nothing (the stale report still runs)."""
         ...
 
     def session_members(self, pid: int) -> list[int]:
         """The PIDs of the processes in session `pid` (`pgrep -s pid`), in ascending order; empty when none."""
         ...
 
-    def port_listening(self, port: int) -> bool:
-        """Whether a TCP socket listens on `port`, on any address."""
+    def port_listening(self, port: str) -> bool:
+        """Whether a TCP socket listens on `port`, on any address: `ss -ltn "( sport = :$port )" | grep -q LISTEN`.
+        `port` is the text as given (Settings.port, VG_PORT, SG_PORT), never checked or converted, as in the Bash
+        script."""
         ...
 
 

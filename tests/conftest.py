@@ -2,10 +2,13 @@
 
 The tier of a test is its folder: every test under tests/integration/, tests/parity/ or tests/spark/ gets that
 folder's marker, and one of those markers anywhere else is an error, so selecting by folder and by marker always
-agree. Tests marked `spark` run only when SPARK_LLM_SPARK_TESTS=1.
+agree. Tests marked `spark` run only when SPARK_LLM_SPARK_TESTS=1. Every test gets the process collation back as it
+found it (`keep_collation`).
 """
 
+import locale
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -41,3 +44,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         for item in items:
             if item.get_closest_marker("spark") is not None:
                 item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def keep_collation() -> Iterator[None]:
+    """cli.main sets the process's collation from the environment (LC_COLLATE), and glob_sort_key sorts by it: put
+    the one the test found back afterwards, so no test changes the order of another's globs."""
+    before = locale.setlocale(locale.LC_COLLATE)
+    yield
+    locale.setlocale(locale.LC_COLLATE, before)

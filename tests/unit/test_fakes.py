@@ -7,6 +7,7 @@ import pytest
 
 from spark_llm import ports
 from spark_llm.environment import Environment
+from spark_llm.errors import CommandFailed
 from spark_llm.ports import CommandResult
 from tests.fakes import FakeClock, FakeCommands, FakeConsole, FakeHttp, FakeProcesses, MemoryFiles
 
@@ -87,6 +88,18 @@ def test_fake_commands_on_a_machine_write_the_log() -> None:
     assert files.read_text(log) == "built\n1 failed\nerror: x\n"
     commands.run(["make", "clean"], log=log)  # unscripted: no output, but the log is still truncated
     assert files.read_text(log) == ""
+
+
+def test_fake_commands_on_a_machine_send_a_failing_run_stderr_to_the_log_only() -> None:
+    files, commands, _ = machine()
+    log = HOME / "logs" / "pull.log"
+    commands.run_returns(["docker", "pull", "img:1"], 1, stdout="pulling\n", stderr="manifest unknown\n")
+
+    with pytest.raises(CommandFailed) as raised:
+        commands.run(["docker", "pull", "img:1"], log=log)
+
+    assert files.read_text(log) == "pulling\nmanifest unknown\n"
+    assert (raised.value.stderr, raised.value.shown) == ("", True)
 
 
 def test_fake_commands_standalone_check_no_folders() -> None:

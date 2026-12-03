@@ -128,7 +128,7 @@ class LinuxProcesses:
         found = self._commands.query(["pgrep", "-s", str(pid)]).stdout
         return sorted(int(line) for line in found.split() if _DIGITS.fullmatch(line))
 
-    def port_listening(self, port: int) -> bool:
+    def port_listening(self, port: str) -> bool:
         return "LISTEN" in self._commands.query(["ss", "-ltn", f"( sport = :{port} )"]).stdout  # | grep -q LISTEN
 
     def _session_gone(self, pid: int, seconds: int) -> bool:

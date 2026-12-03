@@ -5,10 +5,16 @@
 #
 # The Mac half: uv sync --locked (fails on a stale uv.lock), ruff check, ruff format --check, mypy, the unit
 # tests with coverage, the secret scan, the oracle drift check (tests/oracle/ against origin/main, never fetched).
-# The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, under the benchmark lock
-# (~/spark-llm/.bench.lock), installs the locked environment with the system Python and runs the integration and
-# parity tests with a temporary SPARK_LLM_HOME and free high ports, so the Spark's real state and the model it may
-# be serving are never touched. The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its
+# The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, holding the benchmark lock
+# ~/spark-llm/.bench.lock, installs the locked environment with the system Python and runs the integration and
+# parity tests with a temporary SPARK_LLM_HOME and free high ports. The lock is a flock that only serializes the runs
+# that take it: this gate, the owner's benchmark scripts and, later, the package's benchmarks. spark-llm.sh does not
+# take it, so the gate does not wait for a --speed or --cybench-run started with the Bash tool. The tests themselves
+# keep off the Spark's real state, ports 8000-8002 and the model it may be serving; opening the lock creates
+# ~/spark-llm/.bench.lock when it is missing (and fails when ~/spark-llm is), the one file the gate puts in the real
+# state folder. When tests/integration or
+# tests/parity exists, a run that selects none of their tests (pytest's status 5, for example `-- -k <expr>` matching
+# only Mac tests) fails the gate. The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its
 # folder; tests/spark is left out by addopts). With no option both halves run; extra pytest args go to both test runs.
 #
 # Settings (the Spark's address is not committed):
@@ -93,7 +99,9 @@ gate_remote() {
     return 1
   fi
 
-  # Opened for append: the lock file is never truncated, even while another holder has it.
+  # The benchmark lock: it serializes the gate with the other runs that take it (the owner's benchmark scripts and,
+  # later, the package's benchmarks); spark-llm.sh does not. Opened for append: the lock file is never truncated,
+  # even while another holder has it.
   exec 9>>"$lock"
   if ! flock -n 9; then
     echo "gate: waiting for the benchmark lock $lock"
@@ -132,9 +140,8 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
   local status=0
   SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
     "$uv" run --no-sync pytest "${tiers[@]}" "$@" || status=$?
-  if [ "$status" -eq 5 ]; then  # pytest's own collection found no test there
-    echo "gate: no integration or parity tests yet (pytest collected none in ${tiers[*]})"
-    return 0
+  if [ "$status" -eq 5 ]; then  # pytest ran no test: the folders exist, so the arguments deselected all of them
+    echo "gate: no integration or parity test ran (pytest status 5) although ${tiers[*]} exists" >&2
   fi
   return "$status"
 }

@@ -1,5 +1,8 @@
 """SubprocessCommands: programs run as the Bash script runs them."""
 
+import contextlib
+import os
+import shlex
 import signal
 import threading
 import time
@@ -9,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from spark_llm.adapters import SubprocessCommands
+from spark_llm.adapters import commands as commands_module
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
 from spark_llm.ports import CommandResult, Quiet
@@ -57,6 +61,86 @@ def test_query_reports_what_the_shell_reports(tmp_path: Path) -> None:
     started = time.monotonic()
     assert commands.query([PYTHON, "-c", "import time; time.sleep(30)"], timeout=0.3).returncode == 124
     assert time.monotonic() - started < 10
+
+
+def running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def kill_if_left(pid_file: Path) -> None:
+    """Afterwards: the test's own child, by the PID it wrote, if a failure left it running."""
+    if pid_file.exists():
+        with contextlib.suppress(ProcessLookupError, ValueError):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+def test_query_timeout_ends_the_whole_process_group_as_timeout_does(tmp_path: Path) -> None:
+    # timeout(1) runs the program in a process group of its own and signals the whole group: a wrapper's children
+    # end with it, where killing only the wrapper would leave them running.
+    commands = SubprocessCommands(PATH_ONLY)
+    pid_file = tmp_path / "child.pid"
+    script = f"sleep 300 & echo $! > {shlex.quote(str(pid_file))}; echo started; wait"
+    started = time.monotonic()
+
+    try:
+        result = commands.query(["sh", "-c", script], timeout=1.0)
+
+        assert (result.returncode, result.stdout) == (124, "started\n")
+        assert time.monotonic() - started < 10
+        assert wait_for(lambda: not running(int(pid_file.read_text())), 5)
+    finally:
+        kill_if_left(pid_file)
+
+
+def test_query_timeout_kills_what_ignores_sigterm_as_timeout_k_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(commands_module, "KILL_AFTER", 0.5)
+    commands = SubprocessCommands(PATH_ONLY)
+    pid_file = tmp_path / "child.pid"
+    stubborn = (
+        "import os, signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+        "time.sleep(300)\n"
+    )
+
+    try:
+        result = commands.query([PYTHON, "-c", stubborn, str(pid_file)], timeout=1.0)
+
+        assert result.returncode == 137  # SIGKILL was needed: 128 + 9, as timeout -k reports it
+        assert wait_for(lambda: not running(int(pid_file.read_text())), 5)
+    finally:
+        kill_if_left(pid_file)
+
+
+def test_query_timeout_is_bounded_when_a_process_outside_its_group_holds_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A child that left the group (its own session) keeps stdout open; no signal reaches it, but the query still ends.
+    monkeypatch.setattr(commands_module, "KILL_AFTER", 0.5)
+    commands = SubprocessCommands(PATH_ONLY)
+    pid_file = tmp_path / "child.pid"
+    leaver = "import os, sys, time; os.setsid(); open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(8)"
+    wrapper = (
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])\n"
+        "print('started', flush=True)\n"
+        "time.sleep(300)\n"
+    )
+    started = time.monotonic()
+
+    try:
+        result = commands.query([PYTHON, "-c", wrapper, leaver, str(pid_file)], timeout=1.0)
+
+        assert (result.returncode, result.stdout) == (124, "started\n")  # the program itself ended on SIGTERM
+        assert time.monotonic() - started < 5
+    finally:
+        kill_if_left(pid_file)
 
 
 def test_query_in_a_missing_folder_fails_as_cd_does(tmp_path: Path) -> None:
@@ -114,6 +198,27 @@ def test_run_status_and_check() -> None:
     assert commands.run([missing], check=False, quiet=Quiet.ALL) == 127
     with pytest.raises(CommandFailed):
         commands.run([missing], quiet=Quiet.ALL)
+
+
+def test_a_failed_run_carries_only_what_it_has_shown(capfd: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    commands = SubprocessCommands(PATH_ONLY)
+    missing = f"spark-llm-no-such-program-{uuid.uuid4().hex}"
+
+    with pytest.raises(CommandFailed) as ran:  # a program that ran: its stderr reached the terminal, not the error
+        commands.run(["sh", "-c", "echo manifest unknown >&2; exit 1"])
+    assert (ran.value.stderr, ran.value.shown) == ("", True)
+    assert capfd.readouterr() == ("", "manifest unknown\n")
+
+    with pytest.raises(CommandFailed) as logged:
+        commands.run(["sh", "-c", "echo manifest unknown >&2; exit 1"], log=tmp_path / "pull.log")
+    assert (logged.value.stderr, logged.value.shown) == ("", True)
+    assert (tmp_path / "pull.log").read_text() == "manifest unknown\n"
+
+    with pytest.raises(CommandFailed) as not_started:  # the shell's own message: written, and carried as shown
+        commands.run([missing])
+    assert (not_started.value.returncode, not_started.value.shown) == (127, True)
+    assert not_started.value.stderr == f"{missing}: command not found\n"
+    assert capfd.readouterr() == ("", f"{missing}: command not found\n")
 
 
 def test_run_output_reaches_the_terminal_less_what_quiet_drops(capfd: pytest.CaptureFixture[str]) -> None:

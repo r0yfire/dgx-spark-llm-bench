@@ -4,20 +4,11 @@ import argparse
 import locale
 import runpy
 import sys
-from collections.abc import Iterator
 
 import pytest
 
 from spark_llm import __version__, cli
 from spark_llm.errors import CommandFailed, SparkLlmError, UsageError
-
-
-@pytest.fixture(autouse=True)
-def keep_collation() -> Iterator[None]:
-    """main() sets the process's collation from the environment; put the test session's back afterwards."""
-    before = locale.setlocale(locale.LC_COLLATE)
-    yield
-    locale.setlocale(locale.LC_COLLATE, before)
 
 
 def test_version_flag_prints_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -63,6 +54,12 @@ def test_command_failed_keeps_its_details() -> None:
     assert (error.argv, error.returncode, error.stderr) == (["docker", "pull", "img"], 125, "denied")
     assert error.exit_code == 1
     assert str(error) == "command failed with exit status 125: docker pull img"
+
+
+def test_command_failed_says_whether_its_stderr_was_shown() -> None:
+    # From a query's result: captured, nobody saw it. From run: already where Bash sends it.
+    assert CommandFailed(["docker", "pull", "img"], 1, "denied\n").shown is False
+    assert CommandFailed(["nope"], 127, "nope: command not found\n", shown=True).shown is True
 
 
 def test_module_entry_point_prints_version(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

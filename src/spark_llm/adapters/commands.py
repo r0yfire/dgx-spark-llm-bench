@@ -5,6 +5,7 @@ import contextlib
 import errno
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -37,6 +38,42 @@ def _cannot_start(program: str, error: OSError) -> tuple[int, str]:
     if isinstance(error, FileNotFoundError):
         return 127, f"{program}: {'No such file or directory' if '/' in program else 'command not found'}\n"
     return 126, f"{program}: {error.strerror or error}\n"
+
+
+# Seconds from the SIGTERM to the SIGKILL when a query runs out of time, as `timeout -k 5` waits.
+KILL_AFTER = 5.0
+
+
+def _signal_group(process: subprocess.Popen[bytes], sig: signal.Signals) -> None:
+    """Signal the process group a timed query runs in (its PID: process_group=0). The leader is not reaped yet, so the
+    group's ID cannot have been reused; a group already empty is fine."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, sig)
+
+
+def _bytes(data: object) -> bytes:
+    return data if isinstance(data, bytes) else b""
+
+
+def _time_out(process: subprocess.Popen[bytes]) -> tuple[int, bytes, bytes]:
+    """End a query that ran out of time as timeout(1) ends its program: SIGTERM, then SIGCONT, to its whole process
+    group, so a wrapper's children end with it; then, as `timeout -k`, SIGKILL to the group when the program is still
+    running KILL_AFTER seconds later (or something in the group still holds its output open). The status is 124, or
+    137 when the program itself needed the SIGKILL. The output written until the end is kept; reading it stops
+    KILL_AFTER seconds after the SIGKILL, so a process outside the group (its own session) holding it open cannot
+    hold the query."""
+    _signal_group(process, signal.SIGTERM)
+    _signal_group(process, signal.SIGCONT)
+    try:
+        stdout, stderr = process.communicate(timeout=KILL_AFTER)
+    except subprocess.TimeoutExpired:
+        _signal_group(process, signal.SIGKILL)  # before the leader is reaped, so the group ID is still ours
+        try:
+            stdout, stderr = process.communicate(timeout=KILL_AFTER)
+        except subprocess.TimeoutExpired as late:  # holds everything read so far
+            stdout, stderr = _bytes(late.output), _bytes(late.stderr)
+            process.wait()  # the program itself got the SIGKILL
+    return (137 if process.returncode == -signal.SIGKILL else 124), stdout, stderr
 
 
 def _folder_error(folder: Path) -> OSError | None:
@@ -75,20 +112,32 @@ class SubprocessCommands:
         if cwd is not None and (error := _folder_error(cwd)) is not None:
             return CommandResult(1, "", f"cd: {cwd}: {error.strerror}\n")
         try:
-            done = subprocess.run(
+            process = subprocess.Popen(
                 argv,
                 cwd=cwd,
                 env=self._environment(env),
-                input=None if input is None else input.encode(),  # None: stdin stays the caller's, as in Bash
-                capture_output=True,
-                timeout=timeout,
+                stdin=None if input is None else subprocess.PIPE,  # None: stdin stays the caller's, as in Bash
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                # With a timeout, a process group of its own, as timeout(1) gives the program it runs.
+                process_group=None if timeout is None else 0,
             )
-        except subprocess.TimeoutExpired as expired:  # killed and waited for, as timeout(1) would
-            return CommandResult(124, _text(expired.stdout), _text(expired.stderr))
         except OSError as error:
             status, message = _cannot_start(argv[0], error)
             return CommandResult(status, "", message)
-        return CommandResult(_status(done.returncode), _text(done.stdout), _text(done.stderr))
+        with process:
+            try:
+                stdout, stderr = process.communicate(None if input is None else input.encode(), timeout=timeout)
+            except subprocess.TimeoutExpired:
+                status, stdout, stderr = _time_out(process)
+                return CommandResult(status, _text(stdout), _text(stderr))
+            except BaseException:  # KeyboardInterrupt included: nothing is left running, as subprocess.run does
+                if timeout is None:
+                    process.kill()
+                else:
+                    _signal_group(process, signal.SIGKILL)
+                raise
+        return CommandResult(_status(process.returncode), _text(stdout), _text(stderr))
 
     def run(
         self,
@@ -128,7 +177,7 @@ class SubprocessCommands:
                     sys.stderr.write(message)
                     sys.stderr.flush()
         if check and status != 0:
-            raise CommandFailed(list(argv), status, message)
+            raise CommandFailed(list(argv), status, message, shown=True)  # message: written above
         return status
 
     def describe(self, text: str) -> None:
@@ -140,7 +189,8 @@ class SubprocessCommands:
 
 class DryRunCommands:
     """The Bash script under --dry-run: a run prints `+ ` and its argv joined with single spaces (Bash `run`:
-    printf '+ %s\\n' "$*") on stdout and returns 0; queries and `which` still run, through `inner`."""
+    printf '+ %s\\n' "$*") on stdout, then ` > <log>` (` >> <log>` with `append`) for a logged one, as the script
+    prints its logged commands by hand, and returns 0; queries and `which` still run, through `inner`."""
 
     def __init__(self, inner: Commands, console: Console) -> None:
         self._inner = inner
@@ -170,7 +220,8 @@ class DryRunCommands:
         check: bool = True,
     ) -> int:
         check_output_options(log, append, quiet)
-        self._console.info("+ " + " ".join(argv))
+        redirect = "" if log is None else f" {'>>' if append else '>'} {log}"
+        self._console.info("+ " + " ".join(argv) + redirect)
         return 0
 
     def describe(self, text: str) -> None:

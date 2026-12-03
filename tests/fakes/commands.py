@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from spark_llm.adapters.commands import check_output_options
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
 from spark_llm.ports import CommandResult, Quiet
@@ -100,8 +101,10 @@ class FakeCommands:
         stderr: str = "",
         repeat: bool = False,
     ) -> None:
-        """Script one run of `argv` in `cwd` with `input` (in order, like `answer`): its exit status, the output a log
-        gets (`stdout` then `stderr`, with `files`), and the `stderr` CommandFailed carries."""
+        """Script one run of `argv` in `cwd` with `input` (in order, like `answer`): its exit status and the output a
+        log gets (`stdout` then `stderr`, with `files`). As with the real adapter, a failing run's CommandFailed has
+        stderr "" and shown=True (the program's stderr went to the terminal or the log): code that reads a failing
+        program's stderr uses a query (`answer`)."""
         self._runs.add((tuple(argv), cwd, input), CommandResult(returncode, stdout, stderr), repeat=repeat)
 
     @property
@@ -158,10 +161,7 @@ class FakeCommands:
         quiet: Quiet = Quiet.NONE,
         check: bool = True,
     ) -> int:
-        if log is not None and quiet is not Quiet.NONE:
-            raise ValueError("a run with a log has nothing on the terminal to quiet")
-        if append and log is None:
-            raise ValueError("append needs a log")
+        check_output_options(log, append, quiet)  # the adapter's own rules, before anything is recorded
         self.calls.append(RunCall(list(argv), cwd, env, input, log, append, quiet, check))
         self._enter(cwd)
         before = self._open_log(log, append)
@@ -169,7 +169,7 @@ class FakeCommands:
         if self._files is not None and log is not None and result.stdout + result.stderr:
             self._files.write_text(log, before + result.stdout + result.stderr)
         if check and result.returncode != 0:
-            raise CommandFailed(list(argv), result.returncode, result.stderr)
+            raise CommandFailed(list(argv), result.returncode, "", shown=True)  # the stderr went to the log
         return result.returncode
 
     def describe(self, text: str) -> None:

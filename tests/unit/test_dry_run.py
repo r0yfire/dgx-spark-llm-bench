@@ -23,13 +23,30 @@ def test_dry_run_prints_plus_line() -> None:
 
     assert commands.run(["docker", "rm", "-f", "llm-qwen"], quiet=Quiet.STDOUT) == 0
     assert commands.run(["docker", "pull", "img:1"]) == 0  # nothing runs, so nothing fails
-    assert commands.run(serve, cwd=Path("/srv"), env=Environment(), input="x", log=Path("/l"), append=True) == 0
+    assert commands.run(serve, cwd=Path("/srv"), env=Environment(), input="x") == 0  # cwd is not shown
 
     # Bash `run`: printf '+ %s\n' "$*", the arguments joined with single spaces and never quoted.
     assert console.lines == [
         ConsoleLine("info", "+ docker rm -f llm-qwen"),
         ConsoleLine("info", "+ docker pull img:1"),
         ConsoleLine("info", "+ env -C /srv/vf NAME=llm x DOCKER_EXTRA=--label spark-llm=1 scripts/serve.sh"),
+    ]
+    assert inner.runs == []
+
+
+def test_dry_run_of_a_logged_command_shows_its_log() -> None:
+    inner, console = FakeCommands(), FakeConsole()
+    commands = DryRunCommands(inner, console)
+    build = ["docker", "build", "-t", "qwen38-flash-dgx:v0.33-01731a10", "/x/blazux"]
+    log = Path("/x/logs/vllm-flash-build.log")
+
+    assert commands.run(build, log=log) == 0
+    assert commands.run(["make", "check"], cwd=Path("/x/tf"), log=Path("/x/logs/tf.log"), append=True) == 0
+
+    # The oracle prints these by hand: printf '+ %s\n' "${build[*]} > $log" (spark-llm.sh 1116, likewise 1128).
+    assert console.lines == [
+        ConsoleLine("info", f"+ {' '.join(build)} > /x/logs/vllm-flash-build.log"),
+        ConsoleLine("info", "+ make check >> /x/logs/tf.log"),
     ]
     assert inner.runs == []
 

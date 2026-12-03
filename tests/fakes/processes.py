@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from spark_llm.environment import Environment
+from spark_llm.errors import SparkLlmError
+from spark_llm.ports import Console
 from tests.fakes.files import MemoryFiles
 
 
@@ -35,18 +37,32 @@ class FakeProcesses:
     """Native processes, simulated. A launched process runs until it is stopped or `exit` ends it. `pid_of` finds
     it only when the argv it was launched with holds the marker, read as Bash reads /proc/PID/cmdline. Seed a
     server another tool started with `running`, and a PID file whose process is gone with `stale`. A port listens
-    when the test puts it in `listening`.
+    when the test puts its text in `listening` (`"8000"`; PORT is text, compared as given).
 
     With `files`, the MemoryFiles the other fakes of the test share, it acts on that machine: `launch` raises what
     the adapter raises when `cwd` or the folder of the log or of the PID file is missing, truncates the log, and
     writes the PID file ("PID START") there; `stop` removes it, `running` and `stale` seed it (with its folders),
-    and a PID file removed through Files is gone for this fake too. Without it the PID files live only here."""
+    and a PID file removed through Files is gone for this fake too. Without it the PID files live only here.
 
-    def __init__(self, *, first_pid: int = 4000, files: MemoryFiles | None = None) -> None:
+    With `console`, the FakeConsole of the test, `stop` says what LinuxProcesses says (native_stop's lines, word for
+    word); without it, it says nothing. `dry_run` is LinuxProcesses' own flag, with its two branches: `launch`
+    raises its SparkLlmError and records nothing, and `stop` only says what it would do, changing nothing.
+    tests/unit/test_fake_processes.py runs every stop beside LinuxProcesses to keep the two the same."""
+
+    def __init__(
+        self,
+        *,
+        first_pid: int = 4000,
+        files: MemoryFiles | None = None,
+        console: Console | None = None,
+        dry_run: bool = False,
+    ) -> None:
         self.launches: list[Launch] = []
         self.stops: list[StopCall] = []
-        self.listening: set[int] = set()
+        self.listening: set[str] = set()  # the text of each port, as the code asks with it
         self._files = files
+        self._console = console
+        self._dry_run = dry_run
         self._next_pid = first_pid
         self._next_start = 1000  # the START written into PID files: clock ticks since boot, as /proc/PID/stat has
         self._processes: dict[int, _Process] = {}
@@ -74,6 +90,8 @@ class FakeProcesses:
         return [pid_file for pid_file in sorted(self._pid_files) if self._present(pid_file)]
 
     def launch(self, argv: list[str], *, cwd: Path | None, env: Environment, pid_file: Path, log: Path) -> None:
+        if self._dry_run:  # as LinuxProcesses: every start returns before native_launch under --dry-run
+            raise SparkLlmError(f"internal: launching {argv[0]} under --dry-run")
         self.launches.append(Launch(list(argv), cwd, env, pid_file, log))
         if self._files is not None:
             for folder in ([cwd] if cwd is not None else []) + [log.parent, pid_file.parent]:
@@ -97,7 +115,24 @@ class FakeProcesses:
         if not self._present(pid_file):
             return
         pid = self.pid_of(pid_file, marker)
-        if pid is not None:
+        if pid is None:
+            old = self._pid_files[pid_file]
+            # A live process under that PID (its /proc entry exists): the adapter asks pgrep nothing.
+            left = [] if self.alive(old) else self._processes[old].session
+            if left:
+                self._say(
+                    f"{label}: its server is gone, but processes of its session {old} are still running "
+                    f"({' '.join(str(member) for member in left)}). Check: ps -o pid,args -s {old}"
+                )
+            if self._dry_run:
+                self._say(f"{label}: not running (dry run: would remove the stale PID file {pid_file})")
+                return
+            self._say(f"{label}: not running (removing the stale PID file {pid_file})")
+        elif self._dry_run:
+            self._say(f"(dry run: would stop {label}, pid {pid}, and every process in its session)")
+            return
+        else:
+            self._say(f"Stopping {label}")
             self._processes[pid].alive = False
             self._processes[pid].session = []
         del self._pid_files[pid_file]
@@ -110,8 +145,12 @@ class FakeProcesses:
             return []
         return sorted(([pid] if process.alive else []) + process.session)
 
-    def port_listening(self, port: int) -> bool:
+    def port_listening(self, port: str) -> bool:
         return port in self.listening
+
+    def _say(self, text: str) -> None:
+        if self._console is not None:
+            self._console.say(text)
 
     def _present(self, pid_file: Path) -> bool:
         """Whether the PID file is there: written by this fake and, on a machine, not removed through Files."""
