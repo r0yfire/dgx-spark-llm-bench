@@ -46,10 +46,12 @@ warn_required_dynamic_aliases = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m 'not spark'"
+strict_markers = true
+# Set from the folder by tests/conftest.py; tools/gate.sh runs tests/integration and tests/parity on the Spark.
 markers = [
-    "integration: real adapters against local stand-ins (runs on the Spark in the gate)",
-    "parity: the package and the Bash oracle run the same scenarios (runs on the Spark in the gate)",
-    "spark: needs the real Spark; skipped unless SPARK_LLM_SPARK_TESTS=1",
+    "integration: tests under tests/integration: real adapters against local stand-ins",
+    "parity: tests under tests/parity: the package and the Bash oracle run the same scenarios",
+    "spark: tests under tests/spark: need the real Spark; skipped unless SPARK_LLM_SPARK_TESTS=1",
 ]
 
 [tool.coverage.run]

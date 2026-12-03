@@ -8,7 +8,8 @@
 # The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, under the benchmark lock
 # (~/spark-llm/.bench.lock), installs the locked environment with the system Python and runs the integration and
 # parity tests with a temporary SPARK_LLM_HOME and free high ports, so the Spark's real state and the model it may
-# be serving are never touched. With no option both halves run; extra pytest args go to both test runs.
+# be serving are never touched. The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its
+# folder; tests/spark is left out by addopts). With no option both halves run; extra pytest args go to both test runs.
 #
 # Settings (the Spark's address is not committed):
 #   SPARK_LLM_GATE_HOST           ssh destination of the Spark, for example user@host (needed by the Spark half)
@@ -65,7 +66,9 @@ mac_half() {
   step "ruff check" uv run --frozen ruff check
   step "ruff format --check" uv run --frozen ruff format --check
   step "mypy" uv run --frozen mypy
-  step "unit tests" uv run --frozen pytest tests/unit --cov=spark_llm --cov-report=term-missing \
+  # Every test except the two Spark tiers, whatever its folder; addopts leaves out tests/spark.
+  step "tests (all but tests/integration and tests/parity)" uv run --frozen pytest tests \
+    --ignore=tests/integration --ignore=tests/parity --cov=spark_llm --cov-report=term-missing \
     ${pytest_args[@]+"${pytest_args[@]}"}
   step "secret scan" "${scan[@]}"
 }
@@ -105,12 +108,8 @@ gate_remote() {
   for tier in tests/integration tests/parity; do
     if [ -d "$tier" ]; then tiers+=("$tier"); fi
   done
-  local count=0
-  if [ ${#tiers[@]} -gt 0 ]; then
-    count=$(find "${tiers[@]}" -type f -name 'test_*.py' | wc -l)
-  fi
-  if [ "$count" -eq 0 ]; then
-    echo "gate: no integration or parity tests yet (no test_*.py under tests/integration or tests/parity)"
+  if [ ${#tiers[@]} -eq 0 ]; then
+    echo "gate: no integration or parity tests yet (no tests/integration or tests/parity folder)"
     return 0
   fi
 
@@ -126,15 +125,14 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
   GATE_WORK=$(mktemp -d)
   trap 'rm -rf "$GATE_WORK"' EXIT
   mkdir "$GATE_WORK/home"
-  echo "== gate: integration and parity tests"
+  echo "== gate: integration and parity tests (${tiers[*]}, every test in them)"
   echo "SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port"
   local status=0
   SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
-    "$uv" run --no-sync pytest -m "integration or parity" "${tiers[@]}" "$@" || status=$?
-  if [ "$status" -eq 5 ]; then
-    echo "gate: tests/integration and tests/parity hold $count test_*.py file(s)," \
-      "but no integration or parity test was collected" >&2
-    return 1
+    "$uv" run --no-sync pytest "${tiers[@]}" "$@" || status=$?
+  if [ "$status" -eq 5 ]; then  # pytest's own collection found no test there
+    echo "gate: no integration or parity tests yet (pytest collected none in ${tiers[*]})"
+    return 0
   fi
   return "$status"
 }

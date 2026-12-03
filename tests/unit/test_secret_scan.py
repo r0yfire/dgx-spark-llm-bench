@@ -118,12 +118,50 @@ def test_secret_scan_default_set_is_tracked_staged_and_untracked_not_ignored(tmp
     assert_not_printed(result, HF_TOKEN, API_KEY)
 
 
-def test_secret_scan_skips_binary_files(tmp_path: Path) -> None:
-    blob = tmp_path / "blob.bin"
-    blob.write_bytes(b"\x00\x01" + HF_TOKEN.encode())
-    result = scan(str(blob))
-    assert result.returncode == 0
-    assert f"skipped binary file: {blob}" in result.stderr
+def test_secret_scan_finds_a_token_after_a_nul_byte(tmp_path: Path) -> None:
+    cmdline = tmp_path / "cmdline"
+    cmdline.write_bytes(b"python3\0-u\0serve.py\0--token\0" + HF_TOKEN.encode() + b"\0")
+    result = scan(str(cmdline))
+    assert (result.returncode, result.stdout) == (
+        1,
+        f"{cmdline}:1: Hugging Face token\nsecret scan: 1 finding (1 file scanned)\n",
+    )
+    assert_not_printed(result, HF_TOKEN)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_secret_scan_finds_a_utf16_token(tmp_path: Path, encoding: str) -> None:
+    notes = tmp_path / "notes.txt"
+    notes.write_bytes(f"first line\nkey {API_KEY}\n".encode(encoding))
+    result = scan(str(notes))
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[0] == f"{notes}:2: spark-llm API key (UTF-16)"
+    assert_not_printed(result, API_KEY)
+
+
+def test_secret_scan_finds_literals_in_nul_separated_and_utf16_files(tmp_path: Path) -> None:
+    literal = "lit-" + secrets.token_hex(8)
+    literals = tmp_path / "literals.txt"
+    literals.write_text(f"{literal}\n")
+    cmdline = tmp_path / "cmdline"
+    cmdline.write_bytes(b"python3\0auth-proxy.py\0--listen\0" + literal.encode() + b":8000\0")
+    wide = tmp_path / "wide.txt"
+    wide.write_bytes(f"host {literal}\n".encode("utf-16"))
+    result = scan("--literals-file", str(literals), str(cmdline), str(wide))
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[:2] == [
+        f"{cmdline}:1: literal from --literals-file line 1",
+        f"{wide}:1: literal from --literals-file line 1 (UTF-16)",
+    ]
+    assert_not_printed(result, literal)
+
+
+def test_secret_scan_searches_a_symbolic_link_as_its_target(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / "link").symlink_to(f"/nowhere/{HF_TOKEN}")
+    result = scan(cwd=tmp_path)
+    assert result.stdout.splitlines() == ["link:1: Hugging Face token", "secret scan: 1 finding (1 file scanned)"]
+    assert_not_printed(result, HF_TOKEN)
 
 
 def test_secret_scan_missing_path_is_an_error(tmp_path: Path) -> None:

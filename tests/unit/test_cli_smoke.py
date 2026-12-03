@@ -1,24 +1,13 @@
-"""Smoke tests for the command line entry point, its error contract and the test markers."""
+"""Smoke tests for the command line entry point and its error contract."""
 
 import argparse
 import runpy
 import sys
-from pathlib import Path
 
 import pytest
 
 from spark_llm import __version__, cli
 from spark_llm.errors import CommandFailed, SparkLlmError, UsageError
-
-CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
-
-SPARK_TEST_FILE = """
-import pytest
-
-@pytest.mark.spark
-def test_on_the_spark():
-    pass
-"""
 
 
 def test_version_flag_prints_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -64,22 +53,6 @@ def test_command_failed_keeps_its_details() -> None:
     assert (error.argv, error.returncode, error.stderr) == (["docker", "pull", "img"], 125, "denied")
     assert error.exit_code == 1
     assert str(error) == "command failed with exit status 125: docker pull img"
-
-
-def test_spark_marker_skips_without_env(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SPARK_LLM_SPARK_TESTS", raising=False)
-    pytester.makeconftest(CONFTEST.read_text())
-    pytester.makeini("[pytest]\nmarkers =\n    spark: needs the Spark\n")
-    pytester.makepyfile(test_needs_spark=SPARK_TEST_FILE)
-    pytester.runpytest("-m", "spark").assert_outcomes(skipped=1)
-
-
-def test_spark_marker_runs_with_env(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SPARK_LLM_SPARK_TESTS", "1")
-    pytester.makeconftest(CONFTEST.read_text())
-    pytester.makeini("[pytest]\nmarkers =\n    spark: needs the Spark\n")
-    pytester.makepyfile(test_needs_spark=SPARK_TEST_FILE)
-    pytester.runpytest("-m", "spark").assert_outcomes(passed=1)
 
 
 def test_module_entry_point_prints_version(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

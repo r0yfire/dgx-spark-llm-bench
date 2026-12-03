@@ -5,8 +5,9 @@ usage: secret_scan.py [--literals-file FILE] [PATH ...]
 
 With no paths it scans what git could commit from this repository: tracked files, untracked files that are not
 ignored, and the staged copy of each staged file when it differs from the working tree. With paths it scans those
-files. It prints the file, the line number and the kind of secret, never the matched value. Binary files (a NUL
-byte) are skipped and named on stderr. Exit status: 0 clean, 1 on any finding, 2 on a usage or git error.
+files. Every file is searched whatever its bytes (see `views`); a symbolic link is searched as its target path,
+which is what git stores. It prints the file, the line number and the kind of secret, never the matched value.
+Exit status: 0 clean, 1 on any finding, 2 on a usage or git error.
 """
 
 import argparse
@@ -14,7 +15,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,8 +27,6 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # The dashes are written -{5} so that this line does not match itself.
     ("private key", re.compile(r"-{5}BEGIN .*PRIVATE KEY-{5}")),
 )
-
-BINARY_SNIFF_BYTES = 8192
 
 
 class ScanError(Exception):
@@ -60,15 +59,42 @@ def load_literals(path: Path) -> list[Literal]:
     return literals
 
 
-def findings(text: str, literals: Sequence[Literal]) -> Iterator[tuple[int, str]]:
-    """Yield (line number, kind of secret) for each secret in text."""
-    for number, line in enumerate(text.split("\n"), start=1):
-        for name, pattern in PATTERNS:
-            if pattern.search(line):
-                yield number, name
-        for literal in literals:
-            if literal.value in line:
-                yield number, f"literal from --literals-file line {literal.line}"
+@dataclass(frozen=True)
+class View:
+    """One reading of a file's bytes as text."""
+
+    suffix: str  # added to the kind of secret in a finding
+    text: str
+    one_char_per_byte: bool  # then a literal is looked for as its UTF-8 bytes
+
+
+def views(data: bytes) -> tuple[View, ...]:
+    """Every file is read three ways, so no byte goes unsearched: one character per byte (ASCII and UTF-8 text,
+    NUL-separated fields such as a /proc/<pid>/cmdline, any binary), and UTF-16 at both byte alignments (little and
+    big endian). The patterns are ASCII, so a UTF-16 reading of a file without NUL bytes cannot match them."""
+    return (
+        View("", data.decode("latin-1"), one_char_per_byte=True),
+        View(" (UTF-16)", data.decode("utf-16-le", errors="replace"), one_char_per_byte=False),
+        View(" (UTF-16)", data[1:].decode("utf-16-le", errors="replace"), one_char_per_byte=False),
+    )
+
+
+def findings(data: bytes, literals: Sequence[Literal]) -> list[tuple[int, str]]:
+    """(line number, kind of secret) for each secret in data, each once."""
+    found: dict[tuple[int, str], None] = {}
+    for view in views(data):
+        needles = [
+            (literal, literal.value.encode("utf-8").decode("latin-1") if view.one_char_per_byte else literal.value)
+            for literal in literals
+        ]
+        for number, line in enumerate(view.text.split("\n"), start=1):
+            for name, pattern in PATTERNS:
+                if pattern.search(line):
+                    found[number, name + view.suffix] = None
+            for literal, needle in needles:
+                if needle in line:
+                    found[number, f"literal from --literals-file line {literal.line}{view.suffix}"] = None
+    return list(found)
 
 
 def git(*args: str, cwd: Path | None = None) -> bytes:
@@ -81,10 +107,6 @@ def git(*args: str, cwd: Path | None = None) -> bytes:
 
 def null_separated(output: bytes) -> list[str]:
     return [os.fsdecode(name) for name in output.split(b"\0") if name]
-
-
-def is_regular_file(path: Path) -> bool:
-    return path.is_file() and not path.is_symlink()
 
 
 def read(path: Path) -> bytes:
@@ -107,7 +129,13 @@ def repository_sources(skip: Path | None) -> list[Source]:
         path = top / name
         if skip is not None and path.resolve() == skip:
             continue
-        data = read(path) if is_regular_file(path) else None
+        data = None
+        if path.is_symlink():
+            data = os.fsencode(os.readlink(path))
+        elif path.is_file():
+            data = read(path)
+        elif path.exists():
+            print(f"secret scan: not a file, not scanned: {name}", file=sys.stderr)
         if data is not None:
             sources.append(Source(name, data))
         if name in staged:
@@ -129,18 +157,12 @@ def plural(count: int, word: str) -> str:
 
 
 def scan(sources: Sequence[Source], literals: Sequence[Literal]) -> tuple[list[str], int]:
-    """The finding lines for sources, and how many files were scanned (binary files are skipped)."""
+    """The finding lines for sources, and how many files were scanned."""
     lines: list[str] = []
-    scanned: set[str] = set()
     for source in sources:
-        if b"\0" in source.data[:BINARY_SNIFF_BYTES]:
-            print(f"secret scan: skipped binary file: {source.label}", file=sys.stderr)
-            continue
-        scanned.add(source.label)
         suffix = " (staged)" if source.staged else ""
-        text = source.data.decode("utf-8", errors="replace")
-        lines.extend(f"{source.label}:{number}: {name}{suffix}" for number, name in findings(text, literals))
-    return lines, len(scanned)
+        lines.extend(f"{source.label}:{number}: {name}{suffix}" for number, name in findings(source.data, literals))
+    return lines, len({source.label for source in sources})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
