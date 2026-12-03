@@ -1,0 +1,69 @@
+# Strata v0.2.13, the last release of the Strata project that runs DeepSeek-V4.1-Flash, on an engine of its own
+# (strata-dsv41), run natively from a checkout of that release: its server, its pack tool and the signed engine package
+# published with it. Pinned: the release's commit, the package's SHA-256 (Strata's installer also checks the package's
+# signed manifest and every file in it), and every model file (the builds' options files and shared_files).
+name = "strata"
+title = "Strata v0.2.13 (Niko1221/Strata), natively"
+order = 20
+kind = "native"
+formats = ["GGUF"]
+auth = "native"  # serve/server.py takes the key from STRATA_API_KEY
+# DeepSeek-V4.1-Flash's native 1,048,576 tokens (max_position_embeddings), measured with a ~1M needle: the default
+# unless CTX is set, and the most it takes.
+max_ctx = 1048576
+default_ctx = 1048576
+
+[pins]
+repo = "https://github.com/Niko1221/Strata.git"
+tag = "v0.2.13"
+ref = "d2f096475817d4666c364c820b0ca830f751cfc5"
+# The engine package is strata-dsv41-<engine_version>-linux-aarch64-cuda-cuda13.tar.gz (the engine names it), from
+# <releases>/<tag>/<package>, checked against package_sha256.
+engine_version = "0.1.59"
+package_sha256 = "55f2607d4dc06311aafe335e8b84664c8eecc93376d8a1b59c806f298017749c"
+releases = "https://github.com/Niko1221/Strata/releases/download"
+
+[paths]  # under the state folder
+folder = "strata-dsv41"
+source = "strata-dsv41/strata-0.2.13"  # the release's checkout
+pid_file = ".strata.pid"
+
+[[options]]
+name = "files"  # st_files <model>: the set's own files, each "SHA-256 size name" (name relative to its folder)
+type = "list"
+required = true
+
+[[options]]
+name = "shared_files"  # st_files shared: the files every set reads, each "SHA-256 size name"
+type = "list"
+required = true
+
+[[options]]
+name = "shared_folder"  # st_shared: where the shared files are, under models/
+type = "str"
+required = true
+
+[[options]]
+name = "file_sources"  # st_source: "repo@revision" of each file not downloaded from the build's own repo
+type = "map"
+required = true
+
+[[options]]
+name = "engram"  # ST_ENGRAM: pack_gguf --engram; fetched over HTTP by curl (above huggingface_hub's 50 GB limit)
+type = "str"
+required = true
+
+[[options]]
+name = "engram_meta"  # ST_META: pack_gguf --engram-meta (only its header is read)
+type = "str"
+required = true
+
+[[options]]
+name = "dspark"  # ST_DSPARK: pack_gguf --dspark-gguf, the speculative drafter
+type = "str"
+required = true
+
+[[options]]
+name = "arch"  # the run config's "arch"
+type = "str"
+required = true

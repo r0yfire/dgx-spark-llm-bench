@@ -1,0 +1,37 @@
+# The llama.cpp server image (CUDA 13, arm64). It reads the key file, mounted read-only, with --api-key-file.
+name = "llamacpp"
+title = "llama.cpp server (CUDA 13, arm64)"
+order = 90
+kind = "docker"
+formats = ["GGUF"]
+auth = "native"
+
+[[env]]
+name = "LLAMA_IMAGE"  # by tag: a later task pins the digest the Spark holds
+default = "ghcr.io/ggml-org/llama.cpp:server-cuda13"
+
+[[env]]
+# on: the builds with a separate draft model (the option draft_model) draft with it; off: no drafter. On by default:
+# on the Spark it decoded about 49% faster for 6-7% slower prompt reading (README, Results).
+name = "LLAMA_ABL_MTP"
+default = "on"
+choices = ["on", "off"]
+message = "LLAMA_ABL_MTP must be on or off, not '{LLAMA_ABL_MTP}'"
+
+[[options]]
+name = "server_args"  # set_model_args: the flags the model adds to the server's command line
+type = "list"
+required = true
+
+[[options]]
+name = "drafting"  # llama_start: what it drafts with, as the start message says it ("no drafter" when LLAMA_ABL_MTP=off)
+type = "str"
+required = true
+
+[[options]]
+name = "draft_model"  # a separate draft model in the model's folder, passed as -md /models/<file> (LLAMA_ABL_MTP=on)
+type = "str"
+
+[[options]]
+name = "draft_args"  # the flags after -md /models/<draft_model>
+type = "list"

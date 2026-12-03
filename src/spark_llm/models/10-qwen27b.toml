@@ -1,0 +1,63 @@
+# Qwen3.8-27B: OrcaRouter's abliterated model, and the stock model as its baseline, in the same two formats (MLX affine
+# 4-bit with group size 64, and compressed-tensors NVFP4 + FP8 with the same layer split and the MTP head unquantized).
+# The stock ones are pinned to the revisions measured; the NVFP4 one needs a corrected config.json on vLLM.
+#
+# Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
+
+[[models]]
+id = "qwen27b-abl"
+aliases = ["qwen"]
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 0.6
+cybench_extra = { top_k = 20, top_p = 0.95 }
+
+[[models.builds]]
+engine = "tensorfold"
+title = "Qwen3.8-27B Uncensored, MLX 4-bit + DFlash2"
+repo = "orcarouter/Qwen3.8-27B-Uncensored-MLX"
+include = ["4-bit/*"]  # the model is that subfolder
+folder = "qwen27b-abl-mlx"
+served = "Qwen3.8-27B-Uncensored"
+
+[models.builds.options]
+drafter = "qwen27b-dflash2"
+
+[[models.builds]]
+engine = "vllm"
+title = "Qwen3.8-27B Uncensored, NVFP4 + MTP"
+repo = "orcarouter/Qwen3.8-27B-Uncensored-NVFP4"
+folder = "qwen-nvfp4"
+served = "Qwen3.8-27B-Uncensored"
+
+[models.builds.options]
+server_args = ["--reasoning-parser", "qwen3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
+drafter = "qwen27b-dflash2"
+
+[[models]]
+id = "qwen27b"
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 0.6
+cybench_extra = { top_k = 20, top_p = 0.95 }
+
+[[models.builds]]
+engine = "tensorfold"
+title = "Qwen3.8-27B (stock), MLX 4-bit + DFlash2"
+repo = "mlx-community/Qwen3.8-27B-4bit"
+revision = "b935172e4bb5dcd0543774a34748fb92422e3027"
+folder = "qwen27b-stock-mlx"
+served = "Qwen3.8-27B"
+
+[models.builds.options]
+drafter = "qwen27b-dflash2"
+
+[[models.builds]]
+engine = "vllm"
+title = "Qwen3.8-27B (stock), NVFP4 + MTP"
+repo = "RedHatAI/Qwen3.8-27B-NVFP4"
+revision = "5dd2bd1fffbfced02b863d69542514509c312b10"
+folder = "qwen27b-stock-nvfp4"
+served = "Qwen3.8-27B"
+
+[models.builds.options]
+server_args = ["--reasoning-parser", "qwen3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
+drafter = "qwen27b-dflash2"

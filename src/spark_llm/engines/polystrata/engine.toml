@@ -1,0 +1,70 @@
+# PolyStrata (r0yfire's fork of simplexai-labs/PolyStrata, with the aarch64 build fix), run natively. One engine name,
+# two engine programs behind the same server (serve/server.py --engine strata), the same key, PID file and stop; each
+# build names its program in the option engine_program:
+#   poly    strata-poly, built here from the pinned fork for the GB10 (sm_121); it drafts with the GGUF's own MTP head
+#   strata  the Strata project's engine from PolyStrata's signed release, with PolyStrata's tuned DFlash2 drafter
+name = "polystrata"
+title = "PolyStrata (r0yfire fork), natively"
+order = 10
+kind = "native"
+formats = ["GGUF"]
+auth = "native"  # serve/server.py takes the key from STRATA_API_KEY
+
+[pins]
+# The cuBLAS / CUDA runtime wheels setup.py installs for the Strata engine (CUDA_WHEELS at PS_REF), as pip requirements.
+cuda_wheels = "nvidia-cublas==13.0.2.14 nvidia-cuda-runtime==13.0.96"
+# The set whose tuned DFlash2 drafter `strata drafting fetch --model` installs (drafting.TUNED_NAME, pinned SHA-256).
+drafter_set = "qwen3.8-flash-next-iq3_s"
+
+[paths]  # under the state folder
+folder = "polystrata"  # the checkout of PS_REF
+data = "polystrata-data"  # packs, run configs, the drafter
+pid_file = ".polystrata.pid"
+engine_store = "polystrata/terminal/engine-feed"  # the Strata engine, from `strata update --no-control`
+drafter = "polystrata-data/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack"
+# EXPERIMENTAL: the refusal-direction projection of the stock Flash-Next (setup's --experimental-speed-projection on)
+refusal_projection = "polystrata/terminal/data/experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf"
+
+[[env]]
+name = "PS_REPO"
+default = "https://github.com/r0yfire/PolyStrata.git"
+
+[[env]]
+name = "PS_REF"
+default = "34e454bbefe03ddd0cd449bce85c1fd2f8ba4029"
+
+[[env]]
+# on: the refusal projection, for the builds with the option refusal_projection only (the oracle refuses it with any
+# other build on every start: "PS_REFUSAL_PROJECTION=on is for <model> on <engine> only (the projection was made for
+# the stock model)", the builds named from the ones that carry the option).
+name = "PS_REFUSAL_PROJECTION"
+default = "off"
+choices = ["on", "off"]
+message = "PS_REFUSAL_PROJECTION must be on or off, not '{PS_REFUSAL_PROJECTION}'"
+
+[[options]]
+name = "engine_program"  # ps_kind: poly (strata-poly) or strata (the Strata engine)
+type = "str"
+required = true
+choices = ["poly", "strata"]
+
+[[options]]
+name = "pack_args"  # ps_pack_args: tools/iq_pack.py's extra arguments for the build's pack (none when absent)
+type = "list"
+
+[[options]]
+name = "ple_shard"  # ps_ple_gguf: the GGUF shard that holds the PLE (n-gram) table, for --ple-gguf
+type = "str"
+choices = ["first", "last"]
+
+[[options]]
+name = "set_name"  # ps_set_name: PolyStrata's name for the model's set (the run config's model_name)
+type = "str"
+
+[[options]]
+name = "engine_env"  # ps_engine_env: the engine's variables (the run config's "env"; none when absent)
+type = "map"
+
+[[options]]
+name = "refusal_projection"  # ps_projection: the build PS_REFUSAL_PROJECTION=on applies to
+type = "bool"

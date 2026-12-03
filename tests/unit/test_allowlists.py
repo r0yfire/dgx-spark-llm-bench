@@ -9,8 +9,9 @@ from pathlib import Path
 
 from spark_llm.core.allowlists import NATIVE, RECIPE, AllowList, native_env, recipe_env
 
-# The oracle the allow-lists are checked against. The one place its path is named: the integration tests import it.
-ORACLE_SCRIPT = Path(__file__).resolve().parents[2] / "spark-llm.sh"
+# The oracle the allow-lists are checked against: the frozen copy in tests/oracle/. The one place its path is named:
+# the integration tests import it.
+ORACLE_SCRIPT = Path(__file__).resolve().parents[1] / "oracle" / "spark-llm.sh"
 
 
 def oracle_function(name: str) -> str:

@@ -1,0 +1,36 @@
+# veloGB10 (sf-stav/veloGB10), the native release for the GB10 (sm_121), pinned by version AND by the tarball's SHA-256
+# recorded here (the same value as the release's SHA256SUMS line; the release's own file is never what the download is
+# checked against). It has no API-key option, so it listens on 127.0.0.1:VG_PORT only and auth-proxy.py serves
+# BIND:PORT, refusing any request without the key.
+name = "velogb10"
+title = "veloGB10 native release (GB10 only)"
+order = 40
+kind = "native"
+formats = ["EXL3"]
+auth = "proxy"
+max_ctx = 262144  # it serves Flash-Next up to its native 262,144 tokens (no YaRN)
+
+[pins]
+version = "v0.8.1"
+# The tarball is velogb10-<version>-gb10-sm121.tar.gz (the engine names it), from <releases>/<version>/.
+tarball_sha256 = "109a53c41e0d79e0b740bf0bb4efee074026275750fc9ba7c4f373c8c92d635b"
+releases = "https://github.com/sf-stav/veloGB10/releases/download"
+
+[paths]  # under the state folder
+folder = "velogb10"
+pid_file = ".velogb10.pid"
+proxy_pid_file = ".velogb10-proxy.pid"
+
+[[env]]
+name = "VG_PORT"  # the engine's own port, on 127.0.0.1 only
+default = "8001"
+pattern = "[0-9]+"
+differs_from = "PORT"
+message = "VG_PORT must be a port number other than PORT ({PORT}), not '{VG_PORT}'"
+checked = "engine_start"
+
+[[env]]
+name = "VG_PREFIX_CACHE"  # reuse a conversation's prefix on its next turn (off is veloGB10's own default)
+default = "on"
+choices = ["on", "off"]
+message = "VG_PREFIX_CACHE must be on or off, not '{VG_PREFIX_CACHE}'"

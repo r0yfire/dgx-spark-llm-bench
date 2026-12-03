@@ -1,0 +1,82 @@
+# DeepSeek-V4.1-Flash-1017, the 2.00 bpw IQ2_XXS sets: ISTA-DASLab's (stock, the revision Strata v0.2.13 pins) and
+# AtomicChat's abliterated one, whose shards 1-3 are ISTA's byte for byte. The include pattern names the shards; the
+# strata engine fetches every file one by one and hashes it against its pin (Strata v0.2.13's setup.py DSV41_ISTA_FILES
+# and DSV41_FILES for ISTA's set and the shared files; for AtomicChat's shard 4 the Hub's SHA-256 at the revision here).
+# The shared files, read by both sets: ISTA's Engram table (110.6 GB), the metadata (shard 1 of Unsloth's UD-Q8_K_XL
+# set, 5.8 MB: pack_gguf reads only its header), and DSpark, the speculative drafter (Q8_0, 8 GB).
+# No Cybench sampling: the Bash tool has none for DeepSeek (it refuses to write Cybench's settings for it).
+# disk_gb is the default: the strata engine computes what an install still downloads (st_need_gb).
+#
+# Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
+
+[[models]]
+id = "deepseek41"
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+
+[[models.builds]]
+engine = "strata"
+title = "DeepSeek-V4.1-Flash-1017 IQ2_XXS (GSQ-RCO)"
+repo = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF"
+revision = "cb02422c900df489cea5833e8a92171224059b3c"
+include = ["DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-0000?-of-00004.gguf"]
+folder = "deepseek41/ista-iq2xxs"
+served = "DeepSeek-V4.1-Flash-1017"
+
+[models.builds.options]
+files = [
+    "d46efb67ccffd8fb5d7f18b423896381b9e06d8491e161c370ddf3b05b07e050 39075714624 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00004.gguf",
+    "cec1b2c3da429dc768b8bb9bc4dc4403d81f74d34db660a6a34ee3e555bf2c70 39388449504 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00004.gguf",
+    "9d9c2140fcb134a0b9a74dedd0e5167e68077af6d08ce7f856bce112f0a35dd3 39246891616 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00004.gguf",
+    "9b790a2297ed3cdede379fc984f4a52bb95f3b23724c797af11d1fa6a69db059 20527837312 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00004.gguf",
+]
+shared_files = [
+    "eb19f30d368d393784e1fc54fdfaffc427ebb2110bf3762fdf5a8fbb9a2d740a 110595290816 DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf",
+    "cc15d470afcb030558bbc4d8e2ccd840182e2e95de1a95198138efe63a5fd99f 5780589 UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf",
+    "6ba6ac1b331c540691a209e7fc97dec2a24e295acb1e755c84c7d24a4373927a 7976914240 dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf",
+]
+shared_folder = "deepseek41/shared"
+engram = "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"
+engram_meta = "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf"
+dspark = "dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf"
+arch = "deepseek41"
+
+[models.builds.options.file_sources]
+"DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf" = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF@cb02422c900df489cea5833e8a92171224059b3c"
+"UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf" = "unsloth/DeepSeek-V4.1-Flash-1017-GGUF@8a6ec9cf118e785a362ea94ee123c61c70553be6"
+"dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf" = "unsloth/DeepSeek-V4.1-Flash-1017-GGUF@8a6ec9cf118e785a362ea94ee123c61c70553be6"
+
+[[models]]
+id = "deepseek41-abl"
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+
+[[models.builds]]
+engine = "strata"
+title = "DeepSeek-V4.1-Flash-1017 Uncensored IQ2_XXS"
+repo = "AtomicChat/DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-GGUF"
+revision = "4f1d2f730cff977961db81789e81bfc0d3e6dd2e"
+include = ["DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-0000?-of-00004.gguf"]
+folder = "deepseek41/atomic-iq2xxs"
+served = "DeepSeek-V4.1-Flash-1017-Uncensored"
+
+[models.builds.options]
+files = [
+    "d46efb67ccffd8fb5d7f18b423896381b9e06d8491e161c370ddf3b05b07e050 39075714624 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00004.gguf",
+    "cec1b2c3da429dc768b8bb9bc4dc4403d81f74d34db660a6a34ee3e555bf2c70 39388449504 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00004.gguf",
+    "9d9c2140fcb134a0b9a74dedd0e5167e68077af6d08ce7f856bce112f0a35dd3 39246891616 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00004.gguf",
+    "92e1b7aac2c27451977f093b89207a877221bba909424309450420f66fa42bf9 20527837312 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00004.gguf",
+]
+shared_files = [
+    "eb19f30d368d393784e1fc54fdfaffc427ebb2110bf3762fdf5a8fbb9a2d740a 110595290816 DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf",
+    "cc15d470afcb030558bbc4d8e2ccd840182e2e95de1a95198138efe63a5fd99f 5780589 UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf",
+    "6ba6ac1b331c540691a209e7fc97dec2a24e295acb1e755c84c7d24a4373927a 7976914240 dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf",
+]
+shared_folder = "deepseek41/shared"
+engram = "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"
+engram_meta = "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf"
+dspark = "dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf"
+arch = "deepseek41"
+
+[models.builds.options.file_sources]
+"DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf" = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF@cb02422c900df489cea5833e8a92171224059b3c"
+"UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf" = "unsloth/DeepSeek-V4.1-Flash-1017-GGUF@8a6ec9cf118e785a362ea94ee123c61c70553be6"
+"dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf" = "unsloth/DeepSeek-V4.1-Flash-1017-GGUF@8a6ec9cf118e785a362ea94ee123c61c70553be6"

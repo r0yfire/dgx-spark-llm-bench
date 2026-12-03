@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 
 from spark_llm import __version__
 from spark_llm.errors import SparkLlmError, UsageError
+from spark_llm.registry import Registry
 
 PROG = "spark-llm"
 
@@ -19,8 +20,17 @@ def build_parser() -> argparse.ArgumentParser:
         prog=PROG, description="Install, serve, benchmark and clean up open-weight models on an NVIDIA DGX Spark."
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    listing = commands.add_parser("list", help="models and the engines each one runs on")
+    listing.set_defaults(handler=_list)
     return parser
+
+
+def _list(_args: argparse.Namespace) -> int:
+    # Reads only the packaged declarations: no Docker, no state folder, no settings.
+    for line in Registry.load().list_lines():
+        print(line)
+    return 0
 
 
 def _dispatch(args: argparse.Namespace) -> int:

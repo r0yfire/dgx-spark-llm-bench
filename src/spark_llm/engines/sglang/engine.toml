@@ -1,0 +1,33 @@
+# SGLang's Inkling build, pinned by digest (the multi-arch index of lmsysorg/sglang:inkling-2-mini that the spark-arena
+# recipe measured). SGLang takes its API key only as a command-line argument, so it listens on 127.0.0.1:SG_PORT and
+# auth-proxy.py serves BIND:PORT, as for veloGB10.
+name = "sglang"
+title = "SGLang (Inkling build), Docker"
+order = 80
+kind = "docker"
+formats = ["NVFP4 + MXFP8"]
+auth = "proxy"
+
+[images]
+server = "lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de"
+
+[paths]  # under the state folder
+proxy_pid_file = ".sglang-proxy.pid"
+
+[[env]]
+name = "SG_PORT"  # SGLang's own port, on 127.0.0.1 only
+default = "8002"
+pattern = "[0-9]+"
+differs_from = "PORT"
+message = "SG_PORT must be a port number other than PORT ({PORT}), not '{SG_PORT}'"
+checked = "engine_start"
+
+[[options]]
+name = "server_args"  # sg_flags: the recipe's flags, less the model path, served name, host, port and context
+type = "list"
+required = true
+
+[[options]]
+name = "model_max_ctx"  # sg_max_ctx: the model's max_position_embeddings, the most CTX it takes
+type = "int"
+required = true

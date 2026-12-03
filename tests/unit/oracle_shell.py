@@ -1,0 +1,109 @@
+"""Read facts out of the oracle (tests/oracle/spark-llm.sh) by running its own Bash code.
+
+Everything above the script's argument parsing is assignments and function definitions, so a test can run that part
+followed by its own commands: the constants get their values exactly as the script gives them, and a function such as
+`disk_gb` or `ps_kind` answers for any model. Nothing here retypes a value from the oracle.
+"""
+
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from tests.unit.test_allowlists import ORACLE_SCRIPT
+
+ORACLE = ORACLE_SCRIPT.parent
+BASH = shutil.which("bash") or "/bin/bash"
+# The oracle's HOME in these runs: a folder that does not exist, so nothing it reads is there and nothing is written.
+HOME = "/nonexistent/spark-llm-oracle-home"
+BASE = f"{HOME}/spark-llm"
+ARGS_MARKER = "# ---------------------------------------------------------------- args"
+RECORD = "\x1e"
+
+
+def oracle_lines() -> list[str]:
+    return ORACLE_SCRIPT.read_text().splitlines()
+
+
+def definitions() -> str:
+    """The oracle up to its argument parsing: `set -euo pipefail`, the constants and every function, none run."""
+    lines = oracle_lines()
+    return "\n".join(lines[: lines.index(ARGS_MARKER)])
+
+
+def settings_block() -> str:
+    """The constants block: the lines between `set -euo pipefail` and the first function (`say(){`)."""
+    lines = oracle_lines()
+    start = lines.index("set -euo pipefail") + 1
+    end = next(i for i, line in enumerate(lines) if line.startswith("say(){"))
+    return "\n".join(lines[start:end])
+
+
+def run_bash(script: str, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run `script` from a file (so BASH_SOURCE is set, as when the oracle runs) with a minimal environment."""
+    full_env = {"HOME": HOME, "PATH": os.environ["PATH"], "LC_ALL": "C", **(env or {})}
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work) / "oracle-run.sh"
+        path.write_text(script)
+        return subprocess.run([BASH, str(path)], env=full_env, capture_output=True, text=True, cwd=work, timeout=60)
+
+
+def run_oracle(body: str, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run `body` after the oracle's definitions."""
+    return run_bash(f"{definitions()}\n{body}\n", env)
+
+
+def oracle_calls(
+    calls: Sequence[str], env: Mapping[str, str] | None = None, prelude: str = ""
+) -> list[tuple[int, str]]:
+    """Run each Bash command after the oracle's definitions (and `prelude`), all in one process: for each, its exit
+    status and its output (stdout and stderr together, trailing newlines dropped, as `$(...)` gives it).
+
+    A function with a `case` in it goes in `prelude`: bash 3.2 (the Mac's) cannot parse a `case` inside `$(...)`."""
+    body = "\n".join(
+        f'if out=$( {{ {call}\n}} 2>&1 ); then rc=0; else rc=$?; fi; printf "%s %s\\036" "$rc" "$out"' for call in calls
+    )
+    result = run_oracle(f"{prelude}\n{body}", env)
+    assert result.returncode == 0, result.stderr
+    records = result.stdout.split(RECORD)
+    assert records[-1] == ""
+    answers = []
+    for record in records[:-1]:
+        status, _, output = record.partition(" ")
+        answers.append((int(status), output))
+    assert len(answers) == len(calls)
+    return answers
+
+
+def call(function: str, *args: str) -> str:
+    """A Bash call of `function` with each argument quoted."""
+    return " ".join([function, *(shlex.quote(arg) for arg in args)])
+
+
+def oracle_variables(names: Sequence[str], env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The values the oracle gives `names` (plain variables, not arrays)."""
+    answers = oracle_calls([f'printf "%s" "${{{name}}}"' for name in names], env)
+    assert all(status == 0 for status, _ in answers)
+    return {name: output for name, (_, output) in zip(names, answers, strict=True)}
+
+
+def oracle_array(name: str) -> list[str]:
+    result = run_oracle(f'printf "%s\\n" "${{{name}[@]}}"')
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()
+
+
+def assigned_by_settings_block() -> set[str]:
+    """Every variable the constants block assigns: the shell variables after it that were not there before."""
+    listing = "compgen -v | LC_ALL=C sort"
+    script = (
+        f"before=$({listing})\nset -euo pipefail\n{settings_block()}\nafter=$({listing})\n"
+        'comm -13 <(printf "%s\\n" "$before") <(printf "%s\\n" "$after")\n'
+    )
+    result = run_bash(script)
+    assert result.returncode == 0, result.stderr
+    # bash's own: `before`, and PIPESTATUS, which bash sets once the block has run a pipeline
+    return set(result.stdout.split()) - {"before", "PIPESTATUS", "BASH_REMATCH"}

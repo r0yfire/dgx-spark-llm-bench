@@ -1,0 +1,23 @@
+# myllmbox's qwen38-flash-next-recipe with their image (vLLM 0.32 + their patches: the n-gram table read from NVMe,
+# Marlin NVFP4 experts with compressed scales, dynamic MTP draft depth, prefill checkpoints), started by the kit's own
+# run.sh. Pinned: the recipe's commit and the image's digest (the recipe names its tag, v5.4; this is the digest its
+# README gives for v5.4).
+name = "vllm-myllmbox"
+title = "vLLM 0.32, myllmbox's Flash-Next kit"
+order = 70
+kind = "docker"
+formats = ["hibrid48 NVFP4"]
+auth = "middleware"
+must_refuse_extra = ["/invocations"]
+max_ctx = 262144  # the model's native window (the recipe's 409,600 needs YaRN, not used here)
+
+[pins]
+recipe_repo = "https://github.com/myllmbox/qwen38-flash-next-recipe.git"
+recipe_ref = "1668358481edb7c07e06be39c7416920d687b467"
+container = "qwen38-flash-next"  # the container name run.sh gives
+
+[images]
+server = "myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f"
+
+[paths]  # under the state folder
+folder = "myllmbox"  # recipe/ (the checkout), models/ (links to the model folders), cache/ (its table map, compile caches)

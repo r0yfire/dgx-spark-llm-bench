@@ -1,0 +1,131 @@
+# Qwen3.8-Flash-Next. The stock model: ISTA-DASLab's GSQ-RCO GGUF at the revision PolyStrata's setup.py pins
+# (HF_REVISIONS), so they are the bytes it checks. The abliterated model (OrcaRouter's abliteration) in the formats one
+# engine each reads, pinned to the revisions measured: OrcaRouter's GGUF; yikoudazhong's MLX affine 4-bit (group size
+# 32) with the model's MTP head, on TensorFold; Lygodactylus's EXL3 3.05 bpw (5-bit output layer, 3-bit MTP head and
+# n-gram table), on veloGB10; jpezzulli's ModelOpt NVFP4 (routed experts in NVFP4, the rest BF16, the n-gram table FP8,
+# in RadixArk's layout), on blazux's vLLM recipe; myllmbox's hibrid48-uncensored (OrcaRouter's abliterated body with
+# myllmbox's NVFP4 output layer and re-quantized MTP head; gated on Hugging Face), on myllmbox's kit.
+#
+# Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
+
+[[models]]
+id = "flashnext"
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 0.6
+cybench_extra = { top_k = 20, top_p = 0.95 }
+
+[[models.builds]]
+engine = "polystrata"
+title = "Qwen3.8-Flash-Next IQ3_S (GSQ-RCO) + DFlash2"
+repo = "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"
+revision = "ed59f92082b1e93c0e96d60a8b11aab089b52f09"
+include = ["IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-0000*"]
+folder = "flashnext-iq3s"
+served = "Qwen3.8-Flash-Next"
+disk_gb = 90  # 85 GB of GGUF, a pack, the engine
+
+[models.builds.options]
+engine_program = "strata"
+ple_shard = "last"  # setup.py's config: the last shard of the GSQ-RCO files
+set_name = "qwen3.8-flash-next-iq3_s"
+refusal_projection = true  # the projection was made for the stock model
+
+[[models.builds]]
+engine = "llamacpp"
+title = "Qwen3.8-Flash-Next IQ3_S (GSQ-RCO)"
+repo = "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"
+revision = "ed59f92082b1e93c0e96d60a8b11aab089b52f09"
+include = ["IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-0000*"]
+folder = "flashnext-iq3s"
+served = "Qwen3.8-Flash-Next"
+disk_gb = 90
+
+[models.builds.options]
+# the weights are read into memory, not mapped (this llama.cpp build refuses --no-mmap and takes --load-mode none)
+server_args = ["--load-mode", "none"]
+drafting = "no drafter"
+
+[[models]]
+id = "flashnext-abl"
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 0.6
+cybench_extra = { top_k = 20, top_p = 0.95 }
+
+[[models.builds]]
+engine = "polystrata"
+title = "Qwen3.8-Flash-Next Uncensored IQ3_XXS + DFlash2"
+repo = "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF"
+include = ["Qwen3.8-Flash-Next-Uncensored-IQ3_XXS-0000*"]
+folder = "flashnext-abl-iq3xxs"
+served = "Qwen3.8-Flash-Next-Uncensored"
+disk_gb = 90
+
+[models.builds.options]
+engine_program = "strata"
+# docs/ORCA.md packs OrcaRouter's files with --compat-bf16: its quantized hyper-connection, attention and PLE
+# projections become the BF16 the kernels read
+pack_args = ["--compat-bf16"]
+ple_shard = "first"  # docs/ORCA.md: "Orca's PLE table is in shard 1"
+set_name = "qwen3.8-flash-next-iq3_xxs"
+# The GGUF carries its hyper-connection projections as Q8_0, so the engine would turn its STRATA_HC_Q8 read on, and on
+# the GB10 that path exits on the first request; the pack holds BF16 copies (--compat-bf16): keep to them.
+engine_env = { STRATA_HC_Q8 = "0" }
+
+[[models.builds]]
+engine = "llamacpp"
+title = "Qwen3.8-Flash-Next Uncensored IQ3_XXS"
+repo = "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF"
+include = ["Qwen3.8-Flash-Next-Uncensored-IQ3_XXS-0000*", "Qwen3.8-Flash-Next-Uncensored-MTP-draft.gguf"]
+folder = "flashnext-abl-iq3xxs"
+served = "Qwen3.8-Flash-Next-Uncensored"
+disk_gb = 90
+
+[models.builds.options]
+server_args = ["--load-mode", "none"]
+drafting = "MTP draft model"
+# OrcaRouter's separate MTP draft model, with the draft depth its model card recommends (LLAMA_ABL_MTP)
+draft_model = "Qwen3.8-Flash-Next-Uncensored-MTP-draft.gguf"
+draft_args = ["-ngld", "99", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
+
+[[models.builds]]
+engine = "tensorfold"
+title = "Qwen3.8-Flash-Next Uncensored, MLX 4-bit + MTP"
+repo = "yikoudazhong/Qwen3.8-Flash-Next-Uncensored-TF-4bit-MTP"
+revision = "ac9302764c83c737da4ea9984cf434a41fea0082"
+folder = "flashnext-abl-tf4bit-mtp"
+served = "Qwen3.8-Flash-Next-Uncensored"
+disk_gb = 115  # 107 GB of MLX 4-bit shards, the engine
+
+[models.builds.options]
+# Flash-Next on TensorFold's CUDA build keeps a conversation's state only in its prompt cache: 8 GiB holds one full
+# 262,144-token stream's state and leaves the page cache to the 29.8 GiB of n-gram tables (spark-llm.sh, tf_env).
+prompt_cache_gib = 8
+# the prompt pass size --parallel 1 gives on one GPU anyway, set so the run does not depend on that default
+engine_env = { TF_FLASHNEXT_CHUNK_SOLO = "8192" }
+
+[[models.builds]]
+engine = "velogb10"
+title = "Qwen3.8-Flash-Next Uncensored, EXL3 3.05 bpw + MTP"
+repo = "Lygodactylus/Qwen3.8-Flash-Next-Uncensored-exl3-3bpw"
+revision = "fe57295cac48562c0de8dc5cbf4d7b26c0ebd26d"
+folder = "flashnext-abl-exl3-3bpw"
+served = "Qwen3.8-Flash-Next-Uncensored"
+disk_gb = 75  # 68 GB of EXL3, the engine
+
+[[models.builds]]
+engine = "vllm-flash"
+title = "Qwen3.8-Flash-Next Uncensored, ModelOpt NVFP4 + MTP"
+repo = "jpezzulli/OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4"
+revision = "f24d2b68ff2814f24455ae86717be276619b5664"
+folder = "flashnext-abl-modelopt-nvfp4"
+served = "Qwen3.8-Flash-Next-Uncensored"
+disk_gb = 175  # 135 GB of ModelOpt NVFP4, 13 GB of fp8 side layers, the image (26 GB)
+
+[[models.builds]]
+engine = "vllm-myllmbox"
+title = "Qwen3.8-Flash-Next Uncensored, hibrid48 NVFP4 + MTP"
+repo = "myllmbox/Qwen3.8-Flash-Next-hibrid48-uncensored"
+revision = "572e216abdc523306fa9e1ded741b26b59d1169e"
+folder = "flashnext-abl-hibrid48"
+served = "Qwen3.8-Flash-Next-Uncensored"
+disk_gb = 165  # 105 GB of hibrid48, the image (25 GB), the kit's table map and caches (~31 GB)

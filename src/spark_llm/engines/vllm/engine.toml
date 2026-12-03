@@ -1,0 +1,33 @@
+# vLLM, the Spark build (the AEON image). Its own key check guards only /v1, /v2, /inference and /cohere, so every
+# vLLM server here also loads the key-checking middleware, and POST /invocations must refuse a request without the key.
+name = "vllm"
+title = "vLLM, Spark build (AEON image)"
+order = 50
+kind = "docker"
+formats = ["NVFP4"]
+auth = "middleware"
+must_refuse_extra = ["/invocations"]
+
+[[env]]
+name = "VLLM_IMAGE"  # by tag: a later task pins the digest the Spark holds
+default = "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"
+
+[[env]]
+name = "VLLM_GPU_UTIL"  # unified memory: stay at or below 0.8
+default = "0.70"
+
+[[env]]
+# --speculative-config. MTP with 4 draft tokens, measured on the Spark against 2 and 6 (Qwen3.8-27B NVFP4: +10% decode
+# over 2, 6 no better). VLLM_SPEC= (empty) turns speculative decoding off.
+name = "VLLM_SPEC"
+default = '{"method":"mtp","num_speculative_tokens":4}'
+keep_empty = true
+
+[[options]]
+name = "server_args"  # set_model_args: the flags the model adds to `vllm serve`
+type = "list"
+required = true
+
+[[options]]
+name = "drafter"  # needs_drafter: the DFlash2 drafter's folder under models/, mounted when VLLM_SPEC names dflash
+type = "str"

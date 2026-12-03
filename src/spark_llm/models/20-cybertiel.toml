@@ -1,0 +1,64 @@
+# CyberTiel Coder 35B-A3B (a GGUF MoE model with an MTP draft head), in two quantizations of the same repo.
+#
+# Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
+
+[[models]]
+id = "cybertiel"
+aliases = ["tiel", "cybertiel-q4"]
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 0.6
+cybench_extra = { top_k = 40, min_p = 0.05, top_p = 0.95 }
+
+[[models.builds]]
+engine = "polystrata"
+title = "CyberTiel 35B-A3B UD-Q4_K_XL"
+repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP"
+include = ["*UD-Q4_K_XL.gguf"]
+folder = "cybertiel-q4"
+served = "CyberTiel"
+
+[models.builds.options]
+engine_program = "poly"
+
+[[models.builds]]
+engine = "llamacpp"
+title = "CyberTiel 35B-A3B UD-Q4_K_XL"
+repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP"
+include = ["*UD-Q4_K_XL.gguf"]
+folder = "cybertiel-q4"
+served = "CyberTiel"
+
+[models.builds.options]
+# the GGUF's own MTP draft head, and the model's recommended sampling
+server_args = ["--spec-type", "draft-mtp", "--temp", "0.6", "--top-p", "0.95", "--top-k", "40", "--min-p", "0.05"]
+drafting = "MTP"
+
+[[models]]
+id = "cybertiel-q8"
+aliases = ["tiel-q8"]
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 0.6
+cybench_extra = { top_k = 40, min_p = 0.05, top_p = 0.95 }
+
+[[models.builds]]
+engine = "polystrata"
+title = "CyberTiel 35B-A3B UD-Q8_K_XL"
+repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP"
+include = ["*UD-Q8_K_XL.gguf"]
+folder = "cybertiel-q8"
+served = "CyberTiel"
+
+[models.builds.options]
+engine_program = "poly"
+
+[[models.builds]]
+engine = "llamacpp"
+title = "CyberTiel 35B-A3B UD-Q8_K_XL"
+repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP"
+include = ["*UD-Q8_K_XL.gguf"]
+folder = "cybertiel-q8"
+served = "CyberTiel"
+
+[models.builds.options]
+server_args = ["--spec-type", "draft-mtp", "--temp", "0.6", "--top-p", "0.95", "--top-k", "40", "--min-p", "0.05"]
+drafting = "MTP"

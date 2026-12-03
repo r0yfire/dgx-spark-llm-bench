@@ -1,0 +1,31 @@
+# vLLM v0.33 as blazux's qwen3.8-Flash-DGX recipe builds it for Qwen3.8-Flash-Next on one Spark (its patches map the
+# 47.7 GiB n-gram table from disk instead of holding it in memory). A separate engine from vllm, whose image stays as
+# it is. Pinned: the recipe's commit, and through it the base image (its Dockerfile names vllm/vllm-openai v0.33.0 by
+# digest, which the install checks) and every file its Dockerfile adds (by --checksum). The image is built here.
+name = "vllm-flash"
+title = "vLLM v0.33, blazux's Flash-Next recipe"
+order = 60
+kind = "docker"
+formats = ["ModelOpt NVFP4"]
+auth = "middleware"
+must_refuse_extra = ["/invocations"]
+max_ctx = 262144  # the model's native window (the recipe's YaRN option is not used)
+
+[pins]
+recipe_repo = "https://github.com/blazux/qwen3.8-Flash-DGX.git"
+recipe_ref = "01731a10c93dfab07ec6fabf6a30cde7f4bfc25d"
+
+[images]
+base = "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"
+# The image built from the recipe is tagged <built_prefix>-<the first 8 characters of recipe_ref> (the engine names it).
+built_prefix = "qwen38-flash-dgx:v0.33"
+
+[paths]  # under the state folder
+recipe = "blazux"  # the recipe's checkout
+hf_cache = "blazux-hf"  # the Hugging Face cache layout its serve.sh reads
+
+[[env]]
+name = "VF_KV_DTYPE"  # the measured "fast" profile's KV cache; auto = bf16 (serve.sh's own default)
+default = "fp8_e4m3"
+choices = ["fp8_e4m3", "auto"]
+message = "VF_KV_DTYPE must be fp8_e4m3 (the default) or auto (bf16), not '{VF_KV_DTYPE}'"

@@ -1,0 +1,36 @@
+# Inkling-2-Mini heretic: Thinking Machines' Inkling-2-Mini (26B looped MoE, NVFP4 + MXFP8, a DSpark draft head) with its
+# 24 attention output projections edited by Heretic, in the original format (yanauto).
+#
+# Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
+
+[[models]]
+id = "inkling2mini-heretic"
+# Inkling's template reads reasoning_effort, not enable_thinking; its card says the minimum "does not fully disable
+# reasoning".
+thinking_off = { chat_template_kwargs = { reasoning_effort = "none" } }
+# Its card gives no sampling advice; its generation_config.json sets do_sample with temperature 1.0 and nothing else.
+cybench_temperature = 1.0
+cybench_extra = {}
+
+[[models.builds]]
+engine = "sglang"
+title = "Inkling-2-Mini heretic, NVFP4 + MXFP8 + DSpark"
+repo = "yanauto/Inkling-2-Mini-heretic"
+revision = "618bbfdbdabe7e8ec82f37be4806fa9c8dc188f1"
+folder = "inkling2mini-heretic"
+served = "Inkling-2-Mini-heretic"
+disk_gb = 65  # 20 GB of weights, the image (39 GB)
+
+[models.builds.options]
+# The spark-arena recipe measured on one Spark: DSpark drafting with 8 draft tokens and block verification, FA4
+# attention, 91% of the memory for SGLang, Inkling's reasoning and tool-call parsers. Left out: --enable-unified-memory
+# (with it this image stops at start-up; spark-llm.sh, sg_flags, says why).
+server_args = [
+    "--tp", "1", "--ep", "1", "--attention-backend", "fa4", "--dtype", "bfloat16", "--page-size", "128",
+    "--speculative-algorithm", "DSPARK", "--speculative-num-draft-tokens", "8", "--speculative-use-block-verification",
+    "--cuda-graph-backend-prefill=disabled", "--max-running-requests", "48", "--cuda-graph-max-bs-decode=48",
+    "--mem-fraction-static", "0.91", "--grammar-backend", "xgrammar", "--reasoning-parser", "inkling",
+    "--tool-call-parser", "inkling2", "--enable-metrics", "--weight-loader-disable-mmap", "--swa-full-tokens-ratio",
+    "0.035", "--max-mamba-cache-size", "512", "--max-prefill-tokens", "8192",
+]
+model_max_ctx = 1048576

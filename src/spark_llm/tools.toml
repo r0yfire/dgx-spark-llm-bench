@@ -1,0 +1,5 @@
+# Tools spark-llm installs from PyPI, each to be pinned to the version on the Spark. "" means not pinned yet: today the
+# Bash tool installs the latest (huggingface_hub[cli] into the state folder's venv; ninja into PolyStrata's venv).
+[pypi]
+huggingface_hub = ""
+ninja = ""

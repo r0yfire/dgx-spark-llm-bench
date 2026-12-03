@@ -4,7 +4,7 @@
 #   tools/gate.sh [--mac | --spark] [-- <extra pytest args>]
 #
 # The Mac half: uv sync --locked (fails on a stale uv.lock), ruff check, ruff format --check, mypy, the unit
-# tests with coverage, the secret scan.
+# tests with coverage, the secret scan, the oracle drift check (tests/oracle/ against origin/main, never fetched).
 # The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, under the benchmark lock
 # (~/spark-llm/.bench.lock), installs the locked environment with the system Python and runs the integration and
 # parity tests with a temporary SPARK_LLM_HOME and free high ports, so the Spark's real state and the model it may
@@ -71,6 +71,8 @@ mac_half() {
     --ignore=tests/integration --ignore=tests/parity --cov=spark_llm --cov-report=term-missing \
     ${pytest_args[@]+"${pytest_args[@]}"}
   step "secret scan" "${scan[@]}"
+  # Offline: compares with what origin/main already is here (fetch first to compare with GitHub's main).
+  step "oracle drift (tests/oracle/ matches origin/main)" uv run --frozen python tools/oracle_drift.py --against origin/main
 }
 
 # The part that runs on the Spark, fed to `bash -s` over ssh. Everything is inside one function, called on the
