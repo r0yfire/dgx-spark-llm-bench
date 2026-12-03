@@ -1,0 +1,42 @@
+"""The spark-llm command line."""
+
+import argparse
+import sys
+from collections.abc import Callable, Sequence
+
+from spark_llm import __version__
+from spark_llm.errors import SparkLlmError, UsageError
+
+PROG = "spark-llm"
+
+Handler = Callable[[argparse.Namespace], int]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=PROG, description="Install, serve, benchmark and clean up open-weight models on an NVIDIA DGX Spark."
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_subparsers(dest="command", metavar="COMMAND")
+    return parser
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    handler: Handler | None = getattr(args, "handler", None)
+    if handler is None:
+        raise UsageError(f"no command given (see {PROG} --help)")
+    return handler(args)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run spark-llm and return its exit status."""
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:  # --help, --version and argparse's own usage errors (status 2)
+        return exc.code if isinstance(exc.code, int) else 0
+    try:
+        return _dispatch(args)
+    except SparkLlmError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return exc.exit_code

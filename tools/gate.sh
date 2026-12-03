@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# The local gate, run before every commit.
+#
+#   tools/gate.sh [--mac | --spark] [-- <extra pytest args>]
+#
+# The Mac half: uv sync --locked (fails on a stale uv.lock), ruff check, ruff format --check, mypy, the unit
+# tests with coverage, the secret scan.
+# The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, under the benchmark lock
+# (~/spark-llm/.bench.lock), installs the locked environment with the system Python and runs the integration and
+# parity tests with a temporary SPARK_LLM_HOME and free high ports, so the Spark's real state and the model it may
+# be serving are never touched. With no option both halves run; extra pytest args go to both test runs.
+#
+# Settings (the Spark's address is not committed):
+#   SPARK_LLM_GATE_HOST           ssh destination of the Spark, for example user@host (needed by the Spark half)
+#   SPARK_LLM_GATE_SSH_OPTS       extra ssh options, split on spaces
+#   SPARK_LLM_GATE_LITERALS_FILE  optional file of secret values (one per line) the secret scan must not find
+#
+# Works with the Mac's bash 3.2.
+set -euo pipefail
+
+REMOTE_DIR=spark-llm-pkg-test
+REMOTE_UV_VERSION=0.13.12
+
+usage() {
+  printf 'usage: tools/gate.sh [--mac | --spark] [-- <extra pytest args>]\n' >&2
+  exit 2
+}
+
+halves=both
+while [ $# -gt 0 ]; do
+  case $1 in
+    --mac | --spark)
+      [ "$halves" = both ] || usage
+      halves=${1#--}
+      ;;
+    --) shift; break ;;
+    -h | --help) sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d'; exit 0 ;;
+    *) usage ;;
+  esac
+  shift
+done
+pytest_args=("$@")
+
+cd "$(dirname "$0")/.."
+
+failed() {
+  printf '\ngate: FAILED: %s\n' "$1" >&2
+  exit 1
+}
+
+# step NAME CMD...: run CMD; stop the gate, naming the step, when it fails.
+step() {
+  local name=$1
+  shift
+  printf '\n== gate: %s\n' "$name"
+  "$@" || failed "$name"
+}
+
+mac_half() {
+  local scan=(uv run --frozen python tools/secret_scan.py)
+  if [ -n "${SPARK_LLM_GATE_LITERALS_FILE:-}" ]; then
+    scan+=(--literals-file "$SPARK_LLM_GATE_LITERALS_FILE")
+  fi
+  step "uv sync --locked (the lockfile matches pyproject.toml)" uv sync --locked
+  step "ruff check" uv run --frozen ruff check
+  step "ruff format --check" uv run --frozen ruff format --check
+  step "mypy" uv run --frozen mypy
+  step "unit tests" uv run --frozen pytest tests/unit --cov=spark_llm --cov-report=term-missing \
+    ${pytest_args[@]+"${pytest_args[@]}"}
+  step "secret scan" "${scan[@]}"
+}
+
+# The part that runs on the Spark, fed to `bash -s` over ssh. Everything is inside one function, called on the
+# last line with stdin from /dev/null, so no command in it can read the rest of the script from stdin.
+read -r -d '' REMOTE_SCRIPT <<'REMOTE' || true
+set -euo pipefail
+gate_remote() {
+  local dir=$HOME/$1 want_uv=$2 uv=$HOME/.local/bin/uv lock=$HOME/spark-llm/.bench.lock
+  shift 2
+  cd "$dir"
+
+  local have_uv
+  have_uv=$("$uv" --version) || { echo "gate: cannot run $uv" >&2; return 1; }
+  have_uv=${have_uv#uv }
+  have_uv=${have_uv%% *}
+  if [ "$have_uv" != "$want_uv" ]; then
+    echo "gate: the Spark has uv $have_uv at $uv; the gate needs $want_uv" >&2
+    return 1
+  fi
+
+  # Opened for append: the lock file is never truncated, even while another holder has it.
+  exec 9>>"$lock"
+  if ! flock -n 9; then
+    echo "gate: waiting for the benchmark lock $lock"
+    flock 9
+  fi
+  echo "gate: holding the benchmark lock $lock"
+
+  export UV_PYTHON_DOWNLOADS=never
+  echo "== gate: uv sync (Spark, uv $have_uv, system Python)"
+  "$uv" sync --frozen --no-python-downloads --python /usr/bin/python3
+  .venv/bin/python --version
+
+  local tiers=() tier
+  for tier in tests/integration tests/parity; do
+    if [ -d "$tier" ]; then tiers+=("$tier"); fi
+  done
+  local count=0
+  if [ ${#tiers[@]} -gt 0 ]; then
+    count=$(find "${tiers[@]}" -type f -name 'test_*.py' | wc -l)
+  fi
+  if [ "$count" -eq 0 ]; then
+    echo "gate: no integration or parity tests yet (no test_*.py under tests/integration or tests/parity)"
+    return 0
+  fi
+
+  local ports port vg_port sg_port
+  ports=$(/usr/bin/python3 -I -c '
+import socket
+socks = [socket.socket() for _ in range(3)]
+for s in socks:
+    s.bind(("", 0))
+print(" ".join(str(s.getsockname()[1]) for s in socks))
+')
+  read -r port vg_port sg_port <<<"$ports"
+  GATE_WORK=$(mktemp -d)
+  trap 'rm -rf "$GATE_WORK"' EXIT
+  mkdir "$GATE_WORK/home"
+  echo "== gate: integration and parity tests"
+  echo "SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port"
+  local status=0
+  SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
+    "$uv" run --no-sync pytest -m "integration or parity" "${tiers[@]}" "$@" || status=$?
+  if [ "$status" -eq 5 ]; then
+    echo "gate: tests/integration and tests/parity hold $count test_*.py file(s)," \
+      "but no integration or parity test was collected" >&2
+    return 1
+  fi
+  return "$status"
+}
+gate_remote "$@" </dev/null
+REMOTE
+
+spark_half() {
+  local host=${SPARK_LLM_GATE_HOST:-}
+  if [ -z "$host" ]; then
+    failed "SPARK_LLM_GATE_HOST is not set, so the Spark tiers (integration, parity) did not run;\
+ set it, or pass --mac to run only the Mac half"
+  fi
+  local ssh_opts=()
+  read -r -a ssh_opts <<<"${SPARK_LLM_GATE_SSH_OPTS:-}"
+  # An exact copy: whatever is not in the working tree is deleted there, ignored files and caches included. That
+  # takes the Spark's .venv too (an rsync protect rule is not honored by macOS's openrsync); uv rebuilds it from its
+  # cache in about a second.
+  step "copy the working tree to the Spark (~/$REMOTE_DIR)" \
+    rsync -a --delete --delete-excluded -e "ssh ${SPARK_LLM_GATE_SSH_OPTS:-}" \
+    --exclude-from=.gitignore --exclude=/.git/ --exclude=.venv/ --exclude=__pycache__/ --exclude=.mypy_cache/ \
+    --exclude=.ruff_cache/ --exclude=.pytest_cache/ --exclude=.coverage ./ "$host:$REMOTE_DIR/"
+  local remote_cmd="bash -s -- $REMOTE_DIR $REMOTE_UV_VERSION" arg
+  for arg in ${pytest_args[@]+"${pytest_args[@]}"}; do
+    remote_cmd+=" $(printf '%q' "$arg")"
+  done
+  step "Spark tiers" ssh ${ssh_opts[@]+"${ssh_opts[@]}"} "$host" "$remote_cmd" <<<"$REMOTE_SCRIPT"
+}
+
+case $halves in
+  mac) mac_half ;;
+  spark) spark_half ;;
+  both) mac_half; spark_half ;;
+esac
+printf '\ngate: passed (%s)\n' "$halves"
