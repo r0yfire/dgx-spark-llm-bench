@@ -2,12 +2,13 @@
 
 Layout, inside the package:
   engines/<folder>/engine.toml        one engine; <folder> is its name with "-" as "_" (vllm-flash: engines/vllm_flash/)
-  models/<NN-family>.toml             a family's models and their builds, read in file-name order
+  models/<NN-family>.toml             a family's models and their builds, read in file-name order, and the settings
+                                      its builds name (DRAFTER_27B_REPO)
   benchmarks/<folder>/benchmark.toml  one benchmark (none yet)
   tools.toml                          the tools installed from PyPI
 
-A file that does not fit its schema, a build on an engine that has no folder, or a build whose options do not match its
-engine's declared options stops the load with a message naming the file and the field.
+A file that does not fit its schema, a build on an engine that has no folder, a build whose options do not match its
+engine's declared options, or a setting declared twice stops the load with a message naming the file and the field.
 """
 
 import tomllib
@@ -73,6 +74,9 @@ class Registry:
     models: Mapping[str, Model]
     benchmarks: Mapping[str, BenchmarkSpec] = field(default_factory=dict)
     tools: Mapping[str, str] = field(default_factory=dict)
+    # Every environment setting by name (engines in order, benchmarks, then model files), and the file declaring it.
+    settings: Mapping[str, EnvSetting] = field(default_factory=dict)
+    declared_in: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, root: Traversable | None = None) -> "Registry":
@@ -80,17 +84,21 @@ class Registry:
         root = files("spark_llm") if root is None else root
         engines = _load_engines(root)
         benchmarks = _load_benchmarks(root)
-        _check_settings(
+        model_files = _load_model_files(root)
+        settings, declared_in = _check_settings(
             [(f"engines/{_folder(e.name)}/engine.toml", e.env) for e in engines.values()]
             + [(f"benchmarks/{_folder(b.name)}/benchmark.toml", b.env) for b in benchmarks.values()]
+            + [(file, model_file.env) for file, model_file in model_files]
         )
-        models = _load_models(root, engines)
+        models = _check_models(model_files, engines, settings)
         tools = _validate(ToolPins, _read_toml(root.joinpath("tools.toml"), "tools.toml"), "tools.toml")
         return cls(
             engines=MappingProxyType(engines),
             models=MappingProxyType(models),
             benchmarks=MappingProxyType(benchmarks),
             tools=MappingProxyType(dict(tools.pypi)),
+            settings=MappingProxyType(settings),
+            declared_in=MappingProxyType(declared_in),
         )
 
     def builds(self) -> list[Build]:
@@ -113,13 +121,8 @@ class Registry:
         raise SparkLlmError(f"{model.id} does not run on '{engine}' (it runs on: {runs_on})")
 
     def setting(self, name: str) -> EnvSetting:
-        """The environment setting `name`, whichever engine or benchmark declares it."""
-        declared = [setting for engine in self.engines.values() for setting in engine.env]
-        declared += [setting for benchmark in self.benchmarks.values() for setting in benchmark.env]
-        for setting in declared:
-            if setting.name == name:
-                return setting
-        raise KeyError(name)
+        """The environment setting `name`, whichever engine, benchmark or model file declares it (KeyError if none)."""
+        return self.settings[name]
 
     def list_lines(self) -> list[str]:
         """The oracle's `--list` (list_models): a header, then one line per build."""
@@ -162,9 +165,13 @@ def _load_benchmarks(root: Traversable) -> dict[str, BenchmarkSpec]:
     return benchmarks
 
 
-def _check_settings(declared: list[tuple[str, list[EnvSetting]]]) -> None:
-    """Each variable is declared once, and each message shows only variables that exist."""
+def _check_settings(
+    declared: list[tuple[str, list[EnvSetting]]],
+) -> tuple[dict[str, EnvSetting], dict[str, str]]:
+    """Each variable is declared once, and each message shows only variables that exist. Returns the settings by name
+    and the file declaring each."""
     owner: dict[str, str] = {}
+    by_name: dict[str, EnvSetting] = {}
     for file, settings in declared:
         for index, setting in enumerate(settings):
             if setting.name in owner:
@@ -172,6 +179,7 @@ def _check_settings(declared: list[tuple[str, list[EnvSetting]]]) -> None:
                     f"{file}: env[{index}].name: {setting.name} is also declared in {owner[setting.name]}"
                 )
             owner[setting.name] = file
+            by_name[setting.name] = setting
     known = set(owner) | GLOBAL_SETTINGS
     for file, settings in declared:
         for index, setting in enumerate(settings):
@@ -180,17 +188,27 @@ def _check_settings(declared: list[tuple[str, list[EnvSetting]]]) -> None:
                 raise RegistryError(f"{file}: env[{index}].message: {{{unknown[0]}}} names no setting")
             if setting.differs_from is not None and setting.differs_from not in known:
                 raise RegistryError(f"{file}: env[{index}].differs_from: {setting.differs_from} names no setting")
+    return by_name, owner
 
 
-def _load_models(root: Traversable, engines: Mapping[str, EngineSpec]) -> dict[str, Model]:
-    loaded: list[tuple[str, int, Model]] = []  # file, index in it, model
+def _load_model_files(root: Traversable) -> list[tuple[str, ModelFile]]:
     folder = root.joinpath("models")
     nodes = [node for node in folder.iterdir() if node.name.endswith(".toml")] if folder.is_dir() else []
+    loaded = []
     for node in sorted(nodes, key=lambda node: node.name):
         file = f"models/{node.name}"
         data = _read_toml(node, file)
         _give_builds_their_model(data, file)
-        for index, model in enumerate(_validate(ModelFile, data, file).models):
+        loaded.append((file, _validate(ModelFile, data, file)))
+    return loaded
+
+
+def _check_models(
+    model_files: list[tuple[str, ModelFile]], engines: Mapping[str, EngineSpec], settings: Mapping[str, EnvSetting]
+) -> dict[str, Model]:
+    loaded: list[tuple[str, int, Model]] = []  # file, index in it, model
+    for file, model_file in model_files:
+        for index, model in enumerate(model_file.models):
             where = f"{file}: models[{index}]"
             for other_file, _, other in loaded:
                 if other.id == model.id:
@@ -203,7 +221,7 @@ def _load_models(root: Traversable, engines: Mapping[str, EngineSpec]) -> dict[s
                 if build.engine in engines_seen:
                     raise RegistryError(f"{place}.engine: {model.id} has two builds on '{build.engine}'")
                 engines_seen.add(build.engine)
-                _check_options(build, engines[build.engine], place)
+                _check_options(build, engines[build.engine], place, settings)
             loaded.append((file, index, model))
     ids = {model.id for _, _, model in loaded}
     alias_of: dict[str, str] = {}
@@ -235,8 +253,9 @@ def _give_builds_their_model(data: dict[str, Any], file: str) -> None:
                 build["model"] = model.get("id")
 
 
-def _check_options(build: Build, engine: EngineSpec, place: str) -> None:
-    """The build's options are the engine's: no unknown name, each of its declared type, every required one there."""
+def _check_options(build: Build, engine: EngineSpec, place: str, settings: Mapping[str, EnvSetting]) -> None:
+    """The build's options are the engine's: no unknown name, each of its declared type (a "setting" naming a declared
+    setting), every required one there."""
     specs = {option.name: option for option in engine.options}
     for name, value in build.options.items():
         spec = specs.get(name)
@@ -248,6 +267,8 @@ def _check_options(build: Build, engine: EngineSpec, place: str) -> None:
         problem = spec.problem(value)
         if problem is not None:
             raise RegistryError(f"{place}.options.{name}: engine '{engine.name}' takes {name} as {problem}")
+        if spec.type == "setting" and value not in settings:
+            raise RegistryError(f"{place}.options.{name}: {value} names no setting")
     for spec in engine.options:
         if spec.required and spec.name not in build.options:
             raise RegistryError(f"{place}.options.{spec.name}: engine '{engine.name}' needs option {spec.name}")

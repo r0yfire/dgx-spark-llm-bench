@@ -12,7 +12,8 @@ from typing import Annotated, Literal, Self, assert_never, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, PlainValidator, model_validator
 
-OptionType = Literal["str", "int", "bool", "list", "map"]
+# "setting" is a str that names a declared environment setting (the registry checks it names one).
+OptionType = Literal["str", "int", "bool", "list", "map", "setting"]
 OptionValue = str | int | bool | list[str] | dict[str, str]
 
 
@@ -29,12 +30,14 @@ def value_has_type(value: object, type_: OptionType) -> bool:
             return isinstance(value, list) and all(isinstance(item, str) for item in value)
         case "map":
             return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+        case "setting":
+            return isinstance(value, str)
         case _:
             assert_never(type_)
 
 
 def option_type_of(value: object) -> OptionType | None:
-    """The option type `value` has, or None when it has none of them."""
+    """The option type `value` has, or None when it has none of them (a str is "str", the first that fits)."""
     return next((type_ for type_ in get_args(OptionType) if value_has_type(value, type_)), None)
 
 
@@ -89,12 +92,6 @@ class Model(_Schema):
             if build.model != self.id:
                 raise ValueError(f"build of model '{build.model}' listed under '{self.id}'")
         return self
-
-
-class ModelFile(_Schema):
-    """A models/<family>.toml file."""
-
-    models: list[Model] = Field(min_length=1)
 
 
 class EnvSetting(_Schema):
@@ -154,6 +151,13 @@ class EnvSetting(_Schema):
         if self.message is None:
             return set()
         return {field for _, field, _, _ in string.Formatter().parse(self.message) if field is not None}
+
+
+class ModelFile(_Schema):
+    """A models/<family>.toml file: the family's models, and the settings its builds name (a drafter's repo)."""
+
+    env: list[EnvSetting] = []
+    models: list[Model] = Field(min_length=1)
 
 
 class OptionSpec(_Schema):

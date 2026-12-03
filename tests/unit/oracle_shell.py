@@ -3,9 +3,14 @@
 Everything above the script's argument parsing is assignments and function definitions, so a test can run that part
 followed by its own commands: the constants get their values exactly as the script gives them, and a function such as
 `disk_gb` or `ps_kind` answers for any model. Nothing here retypes a value from the oracle.
+
+The oracle-comparison tests ask only about what the oracle knows (its MODELS rows, the engines its start_model wires,
+the variables its constants block reads), so a new engine folder or model file does not make them fail.
 """
 
+import functools
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -13,7 +18,9 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from tests.unit.test_allowlists import ORACLE_SCRIPT
+from spark_llm.registry import Registry
+from spark_llm.schema import Build
+from tests.unit.test_allowlists import ORACLE_SCRIPT, oracle_function
 
 ORACLE = ORACLE_SCRIPT.parent
 BASH = shutil.which("bash") or "/bin/bash"
@@ -107,3 +114,33 @@ def assigned_by_settings_block() -> set[str]:
     assert result.returncode == 0, result.stderr
     # bash's own: `before`, and PIPESTATUS, which bash sets once the block has run a pipeline
     return set(result.stdout.split()) - {"before", "PIPESTATUS", "BASH_REMATCH"}
+
+
+@functools.cache
+def oracle_rows() -> tuple[tuple[str, ...], ...]:
+    """The oracle's MODELS rows, each split into its seven fields (key, engine, title, repo[@rev], include, folder,
+    served)."""
+    return tuple(tuple(row.split("|")) for row in oracle_array("MODELS"))
+
+
+def oracle_models() -> list[str]:
+    """The oracle's model keys, in MODELS order."""
+    return list(dict.fromkeys(row[0] for row in oracle_rows()))
+
+
+@functools.cache
+def oracle_engines() -> tuple[str, ...]:
+    """The engines the oracle wires: the arms of start_model's `case "$e"`."""
+    return tuple(re.findall(r'^\s+([\w-]+)\) \w+ "\$m"', oracle_function("start_model"), re.MULTILINE))
+
+
+@functools.cache
+def oracle_settings() -> dict[str, str]:
+    """The variables the oracle's constants block reads from the environment, each with its form: ":-" for
+    ${NAME:-default}, "-" for ${NAME-default}."""
+    return dict(re.findall(r'\b([A-Z][A-Z0-9_]*)="\$\{\1(:?-)', settings_block()))
+
+
+def oracle_builds(registry: Registry) -> list[Build]:
+    """The registry's builds of the oracle's MODELS rows, in the oracle's order (a missing one fails the test)."""
+    return [registry.resolve(row[0], row[1]) for row in oracle_rows()]

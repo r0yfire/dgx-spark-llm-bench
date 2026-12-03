@@ -28,7 +28,11 @@ disk_gb = 90  # 85 GB of GGUF, a pack, the engine
 engine_program = "strata"
 ple_shard = "last"  # setup.py's config: the last shard of the GSQ-RCO files
 set_name = "qwen3.8-flash-next-iq3_s"
-refusal_projection = true  # the projection was made for the stock model
+# PolyStrata's tuned DFlash2 drafter of Qwen3.8-Flash-Next IQ3_S, which both Flash-Next builds draft with
+drafter_set = "qwen3.8-flash-next-iq3_s"
+drafter_file = "dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack"
+# EXPERIMENTAL (PS_REFUSAL_PROJECTION=on): the refusal-direction projection, made for the stock model
+refusal_projection_file = "terminal/data/experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf"
 
 [[models.builds]]
 engine = "llamacpp"
@@ -67,6 +71,9 @@ engine_program = "strata"
 pack_args = ["--compat-bf16"]
 ple_shard = "first"  # docs/ORCA.md: "Orca's PLE table is in shard 1"
 set_name = "qwen3.8-flash-next-iq3_xxs"
+# The stock model's drafter: PolyStrata has none tuned for IQ3_XXS on CUDA (the run passes it as --draft-model).
+drafter_set = "qwen3.8-flash-next-iq3_s"
+drafter_file = "dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack"
 # The GGUF carries its hyper-connection projections as Q8_0, so the engine would turn its STRATA_HC_Q8 read on, and on
 # the GB10 that path exits on the first request; the pack holds BF16 copies (--compat-bf16): keep to them.
 engine_env = { STRATA_HC_Q8 = "0" }

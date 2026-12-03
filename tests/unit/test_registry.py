@@ -1,4 +1,8 @@
-"""The registry: the packaged model and engine files, loaded and checked, against the oracle's MODELS table."""
+"""The registry: the packaged model and engine files, loaded and checked, against the oracle's MODELS table.
+
+The oracle comparisons cover the oracle's own models, builds and engines (tests/unit/oracle_shell.py), so a new model
+file or engine folder does not fail them.
+"""
 
 import shutil
 from collections.abc import Callable
@@ -9,7 +13,7 @@ import pytest
 import spark_llm
 from spark_llm.errors import SparkLlmError
 from spark_llm.registry import Registry, RegistryError
-from tests.unit.oracle_shell import call, oracle_array, oracle_calls
+from tests.unit.oracle_shell import call, oracle_builds, oracle_calls, oracle_engines, oracle_models, oracle_rows
 
 PACKAGE = Path(spark_llm.__file__).resolve().parent
 
@@ -19,42 +23,43 @@ def registry() -> Registry:
     return Registry.load()
 
 
-@pytest.fixture(scope="module")
-def oracle_rows() -> list[list[str]]:
-    return [row.split("|") for row in oracle_array("MODELS")]
-
-
-def test_nineteen_builds_in_oracle_order(registry: Registry, oracle_rows: list[list[str]]) -> None:
-    builds = registry.builds()
+def test_nineteen_builds_in_oracle_order(registry: Registry) -> None:
+    # The oracle's nineteen (model, engine) rows, in the registry in the same order (other builds may come between).
+    keys = {(row[0], row[1]) for row in oracle_rows()}
+    builds = [(build.model, build.engine) for build in registry.builds() if (build.model, build.engine) in keys]
 
     assert len(builds) == 19
-    assert [(build.model, build.engine) for build in builds] == [(row[0], row[1]) for row in oracle_rows]
+    assert builds == [(row[0], row[1]) for row in oracle_rows()]
 
 
-def test_every_build_field_matches_oracle_row(registry: Registry, oracle_rows: list[list[str]]) -> None:
+def test_every_build_field_matches_oracle_row(registry: Registry) -> None:
     # key|engine|title|HF repo[@revision]|--include patterns, "," between them|folder under models/|served name
-    for build, row in zip(registry.builds(), oracle_rows, strict=True):
+    for build, row in zip(oracle_builds(registry), oracle_rows(), strict=True):
         spec = build.repo if build.revision is None else f"{build.repo}@{build.revision}"
         ours = [build.model, build.engine, build.title, spec, ",".join(build.include), build.folder, build.served]
-        assert ours == row
+        assert ours == list(row)
 
 
 def test_revisions_split_at_the_at_sign(registry: Registry) -> None:
     builds = registry.builds()
 
     assert all("@" not in build.repo for build in builds)
-    assert sum(build.revision is None for build in builds) == 8  # the design's count of unpinned builds today
     assert all(build.include == [p for p in build.include if p] for build in builds)  # no empty pattern
+    # the design's count of the oracle's unpinned builds today
+    assert sum(build.revision is None for build in oracle_builds(registry)) == 8
 
 
 def test_resolve_unknown_model(registry: Registry) -> None:
-    with pytest.raises(SparkLlmError) as error:
-        registry.resolve("x")
+    names = ["x", "", "qwen27", "QWEN", "tiel-q4"]
 
-    assert str(error.value) == "unknown model 'x' (see --list)"
-    assert error.value.exit_code == 1
-    with pytest.raises(SparkLlmError, match=r"^unknown model '' \(see --list\)$"):
-        registry.resolve("")
+    answers = oracle_calls([call("norm", name) for name in names])  # the oracle's own message (its line 221)
+
+    for name, answer in zip(names, answers, strict=True):
+        with pytest.raises(SparkLlmError) as error:
+            registry.resolve(name)
+        assert error.value.exit_code == 1
+        assert answer == (1, f"error: {error.value}")
+    assert answers[0] == (1, "error: unknown model 'x' (see --list)")
 
 
 def test_resolve_wrong_engine(registry: Registry) -> None:
@@ -78,8 +83,9 @@ def test_aliases(registry: Registry) -> None:
 
 
 def test_aliases_are_the_oracles(registry: Registry) -> None:
-    aliases = {alias: model.id for model in registry.models.values() for alias in model.aliases}
-    names = [*aliases, *registry.models]
+    models = [registry.models[key] for key in oracle_models()]
+    aliases = {alias: model.id for model in models for alias in model.aliases}
+    names = [*aliases, *oracle_models()]
 
     answers = oracle_calls([call("norm", name) for name in names])
 
@@ -95,7 +101,7 @@ def test_resolve_takes_the_first_build_without_an_engine(registry: Registry) -> 
 
 
 def test_resolve_matches_engine_for(registry: Registry) -> None:
-    pairs = [(model, engine) for model in registry.models for engine in ["", *registry.engines, "nope"]]
+    pairs = [(model, engine) for model in oracle_models() for engine in ["", *oracle_engines(), "nope"]]
 
     answers = oracle_calls([call("engine_for", model, engine) for model, engine in pairs])
 
@@ -109,10 +115,14 @@ def test_resolve_matches_engine_for(registry: Registry) -> None:
 
 
 def test_list_lines_match_oracle_format(registry: Registry) -> None:
-    (status, output), *_ = oracle_calls(["list_models"])
+    # Byte for byte: the header, then the lines of the oracle's builds, in its order (a new build only adds lines).
+    ((status, output),) = oracle_calls(["list_models"])
+    keys = {(row[0], row[1]) for row in oracle_rows()}
+    header, *lines = registry.list_lines()
+    ours = [line for line, build in zip(lines, registry.builds(), strict=True) if (build.model, build.engine) in keys]
 
     assert status == 0
-    assert "\n".join(registry.list_lines()) == output
+    assert "\n".join([header, *ours]) == output
 
 
 # ---------------------------------------------------------------- load errors name the file and the field
@@ -177,8 +187,7 @@ BREAKAGES: list[tuple[str, Breakage, str]] = [
     (
         "a build on an engine with no folder",
         lambda d: edit(d / "models/40-inkling.toml", 'engine = "sglang"', 'engine = "sglang2"'),
-        "models/40-inkling.toml: models[0].builds[0].engine: no engine 'sglang2' (engines: polystrata strata "
-        "tensorfold velogb10 vllm vllm-flash vllm-myllmbox sglang llamacpp)",
+        "models/40-inkling.toml: models[0].builds[0].engine: no engine 'sglang2' (engines: polystrata strata ...",
     ),
     (
         "a field of the wrong type",
@@ -207,7 +216,7 @@ BREAKAGES: list[tuple[str, Breakage, str]] = [
     (
         "not TOML",
         lambda d: edit(d / "engines/sglang/engine.toml", 'name = "sglang"', 'name = "sglang'),
-        "engines/sglang/engine.toml: not valid TOML: ",
+        "engines/sglang/engine.toml: not valid TOML: ...",
     ),
     (
         "a model in two files",
@@ -247,6 +256,18 @@ BREAKAGES: list[tuple[str, Breakage, str]] = [
         "models/40-inkling.toml: models[0].builds[0]: Input should be a valid dictionary or instance of Build",
     ),
     (
+        "an option naming no setting",
+        lambda d: edit(d / "models/10-qwen27b.toml", 'name = "DRAFTER_27B_REPO"', 'name = "DRAFTER_REPO"'),
+        "models/10-qwen27b.toml: models[0].builds[0].options.drafter_repo: DRAFTER_27B_REPO names no setting",
+    ),
+    (
+        "a family setting declared twice",
+        lambda d: (d / "models/30-flashnext.toml").write_text(
+            '[[env]]\nname = "DRAFTER_27B_REPO"\ndefault = "x"\n\n' + (d / "models/30-flashnext.toml").read_text()
+        ),
+        "models/30-flashnext.toml: env[0].name: DRAFTER_27B_REPO is also declared in models/10-qwen27b.toml",
+    ),
+    (
         "an engine in a folder of another name",
         lambda d: edit(d / "engines/vllm_flash/engine.toml", 'name = "vllm-flash"', 'name = "vllm-fast"'),
         "engines/vllm_flash/engine.toml: name: engine 'vllm-fast' must be in engines/vllm_fast/",
@@ -275,7 +296,8 @@ def test_load_names_file_and_field(data: Path, breakage: Breakage, expected: str
 
     message = load_error(data)
 
-    assert message.startswith(expected) if expected.endswith(": ") else message == expected
+    # "..." at the end: the message starts so (the rest is a list or tomllib's own words)
+    assert message.startswith(expected.removesuffix("...")) if expected.endswith("...") else message == expected
 
 
 def test_a_folder_without_its_file_is_not_an_engine(data: Path, registry: Registry) -> None:

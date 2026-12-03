@@ -36,15 +36,15 @@ default = ""
 pattern = "[0-9]*"
 message = "TF_PROMPT_CACHE_GIB must be a whole number of GiB (0 = off), not '{TF_PROMPT_CACHE_GIB}'"
 
-[[env]]
-# The DFlash2 drafter of the Qwen3.8-27B family, downloaded into models/<the build's option drafter>. TensorFold
-# drafts with it; vLLM does too when VLLM_SPEC names dflash (the vllm builds carry the same option).
-name = "DRAFTER_27B_REPO"
-default = "z-lab/Qwen3.8-27B-DFlash2"
-
 [[options]]
 name = "drafter"  # needs_drafter: the DFlash2 drafter's folder under models/ (--drafter); no drafter when absent
 type = "str"
+
+[[options]]
+# The setting holding the Hugging Face repo the drafter is downloaded from; the model file declares it, its default
+# being the pinned repo (DRAFTER_27B_REPO for the Qwen3.8-27B family).
+name = "drafter_repo"
+type = "setting"
 
 [[options]]
 name = "prompt_cache_gib"  # tf_prompt_cache: --prompt-cache-gib unless TF_PROMPT_CACHE_GIB is set

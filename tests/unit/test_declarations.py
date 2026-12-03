@@ -1,7 +1,9 @@
 """Every fact in the model and engine files, checked against the oracle by running its own Bash code.
 
 The oracle keys many choices on model-name patterns (`case "$1" in flashnext*)`); the package states them as typed
-options on the builds they apply to. Each test here asks the oracle's function for every build and compares.
+options on the builds they apply to. Each test here asks the oracle's function for every build the oracle has and
+compares. The tests ask only about what the oracle knows (its MODELS rows, the engines its start_model wires, the
+variables its constants block reads): a new engine folder or model file is not the oracle's, and does not fail them.
 """
 
 import re
@@ -15,11 +17,14 @@ from tests.unit.oracle_shell import (
     BASE,
     assigned_by_settings_block,
     call,
+    oracle_builds,
     oracle_calls,
+    oracle_engines,
     oracle_lines,
+    oracle_models,
+    oracle_settings,
     oracle_variables,
     run_oracle,
-    settings_block,
 )
 from tests.unit.test_allowlists import oracle_function
 
@@ -28,6 +33,8 @@ PREFIX = {
     "PS": "polystrata", "ST": "strata", "TF": "tensorfold", "VG": "velogb10", "VLLM": "vllm", "VF": "vllm-flash",
     "VM": "vllm-myllmbox", "SG": "sglang", "LLAMA": "llamacpp",
 }  # fmt: skip
+# The variables of the constants block that are not an engine's or a model's: settings.py's and the benchmarks'.
+NOT_ENGINE_SETTINGS = {"PORT", "BIND", "CTX"} | {name for name in oracle_settings() if name.startswith("CYBENCH_")}
 
 
 @pytest.fixture(scope="module")
@@ -36,7 +43,13 @@ def registry() -> Registry:
 
 
 def on(registry: Registry, engine: str) -> list[Build]:
-    return [build for build in registry.builds() if build.engine == engine]
+    """The oracle's builds on `engine`."""
+    return [build for build in oracle_builds(registry) if build.engine == engine]
+
+
+def engines(registry: Registry) -> list[EngineSpec]:
+    """The oracle's engines, in the registry's order."""
+    return [engine for engine in registry.engines.values() if engine.name in oracle_engines()]
 
 
 def ask(
@@ -59,11 +72,21 @@ def array(name: str) -> str:
     return f'printf "%s\\n" ${{{name}[@]+"${{{name}[@]}}"}}'
 
 
+def test_the_oracle_knows_nineteen_builds_nine_engines_and_its_settings(registry: Registry) -> None:
+    # What every test below is scoped to, all of it in the registry.
+    assert len(oracle_builds(registry)) == 19
+    assert sorted(oracle_engines()) == sorted(
+        ["vllm", "llamacpp", "polystrata", "strata", "tensorfold", "velogb10", "vllm-flash", "vllm-myllmbox", "sglang"]
+    )
+    assert set(oracle_engines()) <= set(registry.engines)
+    assert set(oracle_settings()) - NOT_ENGINE_SETTINGS <= set(registry.settings)
+
+
 # ---------------------------------------------------------------- per-build facts
 
 
 def test_disk_gb_matches_oracle(registry: Registry) -> None:
-    builds = registry.builds()
+    builds = oracle_builds(registry)
 
     answers = ask(builds, lambda b: call("disk_gb", b.model, b.engine))
 
@@ -102,14 +125,30 @@ def test_polystrata_pack_options_match_oracle(registry: Registry) -> None:
     assert all("set_name" not in b.options and "ple_shard" not in b.options for b in builds if b not in strata)
 
 
-def test_refusal_projection_matches_oracle(registry: Registry) -> None:
-    builds = registry.builds()
-    carriers = [b for b in builds if b.options.get("refusal_projection") is True]
+def test_polystrata_drafter_matches_oracle(registry: Registry) -> None:
+    # ps_strata_install fetches PS_DRAFTER_SET's tuned DFlash2 drafter into PS_DRAFTER, under PS_DATA, for every build
+    # on the Strata engine program; strata-poly drafts with the GGUF's own MTP head (no drafter).
+    builds = on(registry, "polystrata")
+    data = registry.engines["polystrata"].paths["data"]
+    oracle = oracle_variables(["PS_DRAFTER_SET", "PS_DRAFTER"])
 
-    answers = oracle_calls([call("check_options", b.model, b.engine) for b in builds], {"PS_REFUSAL_PROJECTION": "on"})
-    projections = ask(
-        on(registry, "polystrata"), lambda b: call("ps_projection", b.model), {"PS_REFUSAL_PROJECTION": "on"}
-    )
+    for build in builds:
+        if build.options["engine_program"] == "strata":
+            assert build.options["drafter_set"] == oracle["PS_DRAFTER_SET"]
+            assert f"{BASE}/{data}/{build.options['drafter_file']}" == oracle["PS_DRAFTER"]
+        else:
+            assert "drafter_set" not in build.options and "drafter_file" not in build.options
+
+
+def test_refusal_projection_matches_oracle(registry: Registry) -> None:
+    builds = oracle_builds(registry)
+    carriers = [b for b in builds if "refusal_projection_file" in b.options]
+    env = {"PS_REFUSAL_PROJECTION": "on"}
+    folder = registry.engines["polystrata"].paths["folder"]
+
+    answers = oracle_calls([call("check_options", b.model, b.engine) for b in builds], env)
+    projections = ask(on(registry, "polystrata"), lambda b: call("ps_projection", b.model), env)
+    (projection_file,) = oracle_variables(["PS_PROJECTION_FILE"]).values()
 
     assert [status == 0 for status, _ in answers] == [b in carriers for b in builds]
     refused = {output for status, output in answers if status != 0}
@@ -119,6 +158,7 @@ def test_refusal_projection_matches_oracle(registry: Registry) -> None:
     }
     assert all(f"{b.model} on {b.engine}" in output for b in carriers for output in refused)
     assert projections == ["on" if b in carriers else "off" for b in on(registry, "polystrata")]
+    assert {f"{BASE}/{folder}/{b.options['refusal_projection_file']}" for b in carriers} == {projection_file}
 
 
 def test_tensorfold_options_match_oracle(registry: Registry) -> None:
@@ -132,6 +172,7 @@ def test_tensorfold_options_match_oracle(registry: Registry) -> None:
 
 def test_drafter_matches_needs_drafter(registry: Registry) -> None:
     tensorfold, vllm = on(registry, "tensorfold"), on(registry, "vllm")
+    carriers = [b for b in tensorfold + vllm if "drafter" in b.options]
     needs = "if needs_drafter {} {}; then echo yes; else echo no; fi"
 
     on_tensorfold = ask(tensorfold, lambda b: needs.format(b.model, "tensorfold"))
@@ -142,12 +183,18 @@ def test_drafter_matches_needs_drafter(registry: Registry) -> None:
     assert on_tensorfold == ["yes" if "drafter" in b.options else "no" for b in tensorfold]
     assert with_dflash == ["yes" if "drafter" in b.options else "no" for b in vllm]
     assert with_mtp == ["no"] * len(vllm)
-    assert {f"{BASE}/models/{b.options['drafter']}" for b in tensorfold + vllm if "drafter" in b.options} == {folder}
+    assert {f"{BASE}/models/{b.options['drafter']}" for b in carriers} == {folder}
+    # Where it is downloaded from: install_model reads the setting each build names, with the oracle's default, and
+    # the setting is the family's (declared in its model file), so another family brings its own.
+    (repo_setting,) = {str(b.options["drafter_repo"]) for b in carriers}
+    assert f'download "${repo_setting}" --local-dir "$(drafter_27b)"' in oracle_function("install_model")
+    assert oracle_variables([repo_setting])[repo_setting] == registry.setting(repo_setting).default
+    assert registry.declared_in[repo_setting].startswith("models/")
 
 
 @pytest.mark.parametrize("mtp", ["on", "off"])
 def test_server_args_match_set_model_args(registry: Registry, mtp: str) -> None:
-    builds = registry.builds()
+    builds = oracle_builds(registry)
 
     answers = ask(
         builds, lambda b: f"set_model_args {b.engine} {b.model}; {array('MODEL_ARGS')}", {"LLAMA_ABL_MTP": mtp}
@@ -175,14 +222,14 @@ def test_llamacpp_drafting_label_matches_llama_start(registry: Registry) -> None
 
 
 def test_llamacpp_draft_model_matches_oracle(registry: Registry) -> None:
-    carriers = {b.model for b in on(registry, "llamacpp") if "draft_model" in b.options}
+    carriers = [b for b in on(registry, "llamacpp") if "draft_model" in b.options]
     (fn_abl_draft,) = oracle_variables(["FN_ABL_DRAFT"]).values()
 
     # missing_for and write_active key the draft model's file check and the llama_abl_mtp record on these models
     for function in ("missing_for", "write_active"):
-        assert set(re.findall(r'\[ "\$m" = ([\w-]+) \]', oracle_function(function))) == carriers
-    assert {b.options["draft_model"] for b in on(registry, "llamacpp") if "draft_model" in b.options} == {fn_abl_draft}
-    assert all(fn_abl_draft in b.include for b in on(registry, "llamacpp") if "draft_model" in b.options)
+        assert set(re.findall(r'\[ "\$m" = ([\w-]+) \]', oracle_function(function))) == {b.model for b in carriers}
+    assert {b.options["draft_model"] for b in carriers} == {fn_abl_draft}
+    assert all(fn_abl_draft in b.include for b in carriers)
 
 
 def test_sglang_options_match_oracle(registry: Registry) -> None:
@@ -213,7 +260,7 @@ def test_strata_options_match_oracle(registry: Registry) -> None:
 
 
 def test_thinking_off_matches_oracle(registry: Registry) -> None:
-    models = list(registry.models.values())
+    models = [registry.models[key] for key in oracle_models()]
 
     answers = oracle_calls([call("thinking_off", model.id) for model in models])
 
@@ -225,7 +272,7 @@ def test_cybench_sampling_matches_write_env(registry: Registry) -> None:
     start = text.index('  case "$1" in')
     block = text[start : text.index("  esac", start) + len("  esac")]
     sampling = f'sampling(){{ local extra temp=0.6\n{block}\nprintf \'%s %s\' "$temp" "$extra"; }}'
-    models = list(registry.models.values())
+    models = [registry.models[key] for key in oracle_models()]
 
     answers = oracle_calls([call("sampling", model.id) for model in models], prelude=sampling)
 
@@ -239,23 +286,50 @@ def test_cybench_sampling_matches_write_env(registry: Registry) -> None:
 # ---------------------------------------------------------------- engines
 
 
-def test_engine_titles_match_the_oracle_header(registry: Registry) -> None:
+def oracle_header() -> dict[str, tuple[str, str]]:
+    """The engine table at the top of the oracle: each engine's title, and what it reads (the column's text with its
+    continuation lines)."""
     header = oracle_lines()[: oracle_lines().index("set -euo pipefail")]
-    titles = {}
+    table: dict[str, tuple[str, str]] = {}
+    last = None
     for line in header:
-        match = re.fullmatch(r"#   (\S+)\s{2,}(.+?)\s{2,}\S.*", line)
-        if match and match[1] in registry.engines:
-            titles[match[1]] = match[2]
+        entry = re.fullmatch(r"#   (\S+)\s{2,}(.+?)\s{2,}(\S.*)", line)
+        if entry and entry[1] in oracle_engines():
+            last = entry[1]
+            table[last] = (entry[2], entry[3])
+        elif last and re.fullmatch(r"#\s{20,}\S.*", line):  # a continuation of the column
+            title, reads = table[last]
+            table[last] = (title, f"{reads} {line[1:].strip()}")
+        else:
+            last = None
+    return table
 
-    assert titles == {name: engine.title for name, engine in registry.engines.items()}
+
+def test_engine_titles_match_the_oracle_header(registry: Registry) -> None:
+    header = oracle_header()
+
+    assert set(header) == set(oracle_engines())
+    for engine in engines(registry):
+        assert engine.title == header[engine.name][0], engine.name
+
+
+def test_engine_formats_match_the_oracle(registry: Registry) -> None:
+    # Each format is named by the oracle: in the engine's column of the header table ("NVFP4 checkpoints", "GGUF MoE
+    # models", "EXL3 checkpoints", ...), or, where that column names the model rather than its format (SGLang's says
+    # "Inkling-2-Mini"), in the title of every oracle build on the engine ("... NVFP4 + MXFP8 + DSpark").
+    header = oracle_header()
+
+    for engine in engines(registry):
+        assert engine.formats, engine.name
+        titles = [build.title for build in on(registry, engine.name)]
+        for form in engine.formats:
+            assert form in header[engine.name][1] or all(form in title for title in titles), (engine.name, form)
 
 
 def test_engine_kinds_match_is_docker_engine(registry: Registry) -> None:
-    engines = list(registry.engines.values())
+    answers = oracle_calls([call("is_docker_engine", engine.name) for engine in engines(registry)])
 
-    answers = oracle_calls([call("is_docker_engine", engine.name) for engine in engines])
-
-    assert [status == 0 for status, _ in answers] == [engine.kind == "docker" for engine in engines]
+    assert [status == 0 for status, _ in answers] == [engine.kind == "docker" for engine in engines(registry)]
 
 
 def test_engine_auth_matches_oracle(registry: Registry) -> None:
@@ -263,14 +337,13 @@ def test_engine_auth_matches_oracle(registry: Registry) -> None:
     (middleware,) = re.findall(r"\|?([\w|-]+)\) vllm_auth_module", oracle_function("start_model"))
     (refuse,) = re.findall(r'case "\$e" in ([\w|-]+)\) must\+=\(([^)]*)\)', oracle_function("auth_check"))
 
-    assert set(starts) == set(registry.engines)
-    for name, engine in registry.engines.items():
+    for engine in engines(registry):
         expected = (
-            "proxy" if "kp_start" in oracle_function(starts[name]) else
-            "middleware" if name in middleware.split("|") else "native"
+            "proxy" if "kp_start" in oracle_function(starts[engine.name]) else
+            "middleware" if engine.name in middleware.split("|") else "native"
         )  # fmt: skip
-        assert engine.auth == expected, name
-        assert engine.must_refuse_extra == (refuse[1].split() if name in refuse[0].split("|") else [])
+        assert engine.auth == expected, engine.name
+        assert engine.must_refuse_extra == (refuse[1].split() if engine.name in refuse[0].split("|") else [])
 
 
 def test_engine_order_matches_oracle(registry: Registry) -> None:
@@ -294,7 +367,7 @@ def test_engine_order_matches_oracle(registry: Registry) -> None:
         "status disk": prefixes(r'"\$([A-Z]+)_(?:DIR|DATA|HF)"', disk),
         "cleanup weights": prefixes(r'"\$([A-Z]+)_(?:DIR|DATA|HF)', weights),
     }
-    order = list(registry.engines)
+    order = [engine.name for engine in engines(registry)]  # a new engine may go anywhere among them
 
     assert sequences == {
         "status": ["polystrata", "strata", "tensorfold", "velogb10", "sglang"],
@@ -316,7 +389,6 @@ def test_engine_order_matches_oracle(registry: Registry) -> None:
 # Each variable the constants block assigns (the lines between `set -euo pipefail` and `say(){`), and where it went.
 PINS = {  # engine, table, key: the value as it is
     "PS_CUDA_WHEELS": ("polystrata", "pins", "cuda_wheels"),
-    "PS_DRAFTER_SET": ("polystrata", "pins", "drafter_set"),
     "ST_REPO": ("strata", "pins", "repo"),
     "ST_TAG": ("strata", "pins", "tag"),
     "ST_REF": ("strata", "pins", "ref"),
@@ -339,8 +411,6 @@ PATHS = {  # engine, key: under the state folder
     "PS_DATA": ("polystrata", "data"),
     "PS_PID": ("polystrata", "pid_file"),
     "PS_STORE": ("polystrata", "engine_store"),
-    "PS_DRAFTER": ("polystrata", "drafter"),
-    "PS_PROJECTION_FILE": ("polystrata", "refusal_projection"),
     "ST_DIR": ("strata", "folder"),
     "ST_SRC": ("strata", "source"),
     "ST_PID": ("strata", "pid_file"),
@@ -372,9 +442,22 @@ COMPUTED: dict[str, Callable[[Registry], str]] = {
     "VG_TARBALL": lambda r: f"velogb10-{pins(r, 'velogb10')['version']}-gb10-sm121.tar.gz",
     "VF_IMAGE": lambda r: f"{r.engines['vllm-flash'].images['built_prefix']}-{pins(r, 'vllm-flash')['recipe_ref'][:8]}",
     "VLLM_SPEC_DEFAULT": lambda r: r.setting("VLLM_SPEC").default,
-    "FN_ABL_DRAFT": lambda r: next(
-        str(b.options["draft_model"]) for b in on(r, "llamacpp") if "draft_model" in b.options
-    ),
+}
+
+
+def option_values(registry: Registry, engine: str, option: str, under: str = "") -> set[str]:
+    """The values the oracle's builds on `engine` give `option`, each as `<state folder>/<under>/<value>` if `under`
+    names one of the engine's paths."""
+    root = f"{BASE}/{registry.engines[engine].paths[under]}/" if under else ""
+    return {f"{root}{b.options[option]}" for b in on(registry, engine) if option in b.options}
+
+
+# A constant of one model's (or one model family's) build: on the builds it applies to, every one with this value.
+BUILD_OPTIONS: dict[str, Callable[[Registry], set[str]]] = {
+    "PS_DRAFTER_SET": lambda r: option_values(r, "polystrata", "drafter_set"),
+    "PS_DRAFTER": lambda r: option_values(r, "polystrata", "drafter_file", under="data"),
+    "PS_PROJECTION_FILE": lambda r: option_values(r, "polystrata", "refusal_projection_file", under="folder"),
+    "FN_ABL_DRAFT": lambda r: option_values(r, "llamacpp", "draft_model"),
 }
 ELSEWHERE = {
     # settings.py, paths.py and the command line (Tasks 2 to 4)
@@ -388,15 +471,17 @@ ELSEWHERE = {
 
 
 def test_every_constant_of_the_settings_block_is_placed(registry: Registry) -> None:
-    settings = {setting.name for engine in registry.engines.values() for setting in engine.env}
-    placed = [set(PINS), set(PATHS), set(CONTEXTS), set(COMPUTED), ELSEWHERE, settings]
+    assigned = assigned_by_settings_block()
+    settings = set(registry.settings) & assigned  # the oracle's settings, whoever declares them
+    placed = [set(PINS), set(PATHS), set(CONTEXTS), set(COMPUTED), set(BUILD_OPTIONS), ELSEWHERE, settings]
 
-    assert sum(len(group) for group in placed) == len(set().union(*placed))  # each in one place only
-    assert set().union(*placed) == assigned_by_settings_block()
+    for name in assigned:
+        assert sum(name in group for group in placed) == 1, name  # each in exactly one place
+    assert set().union(*placed) <= assigned  # and no stale entry here
 
 
 def test_engine_constants_match_oracle(registry: Registry) -> None:
-    values = oracle_variables([*PINS, *PATHS, *CONTEXTS, *COMPUTED])
+    values = oracle_variables([*PINS, *PATHS, *CONTEXTS, *COMPUTED, *BUILD_OPTIONS])
 
     for name, (engine, table, key) in PINS.items():
         assert getattr(registry.engines[engine], table)[key] == values[name], name
@@ -406,17 +491,15 @@ def test_engine_constants_match_oracle(registry: Registry) -> None:
         assert str(getattr(registry.engines[engine], field)) == values[name], name
     for name, compute in COMPUTED.items():
         assert compute(registry) == values[name], name
+    for name, gather in BUILD_OPTIONS.items():
+        assert gather(registry) == {values[name]}, name
     assert registry.engines["strata"].default_ctx == registry.engines["strata"].max_ctx  # ST_CTX is both
-    assert all(engine.default_ctx is None for name, engine in registry.engines.items() if name != "strata")
-    assert all(
-        not engine.max_ctx for name, engine in registry.engines.items() if (name, "max_ctx") not in CONTEXTS.values()
-    )
+    assert all(engine.default_ctx is None for engine in engines(registry) if engine.name != "strata")
+    assert all(not engine.max_ctx for engine in engines(registry) if (engine.name, "max_ctx") not in CONTEXTS.values())
 
 
 def test_release_urls_match_oracle(registry: Registry) -> None:
-    releases = {
-        name: engine.pins.get("releases") for name, engine in registry.engines.items() if "releases" in engine.pins
-    }
+    releases = {engine.name: engine.pins["releases"] for engine in engines(registry) if "releases" in engine.pins}
 
     assert releases == {
         "strata": "https://github.com/Niko1221/Strata/releases/download",
@@ -431,30 +514,34 @@ def test_release_urls_match_oracle(registry: Registry) -> None:
 # ---------------------------------------------------------------- environment settings
 
 
-def every_setting(registry: Registry) -> list[tuple[EngineSpec, EnvSetting]]:
-    return [(engine, setting) for engine in registry.engines.values() for setting in engine.env]
+def oracle_declared(registry: Registry) -> list[EnvSetting]:
+    """The settings the oracle reads from the environment for its engines and models, as the registry declares them."""
+    return [setting for name, setting in registry.settings.items() if name in oracle_settings()]
 
 
 def test_every_engine_variable_is_declared(registry: Registry) -> None:
-    read = dict(re.findall(r'\b([A-Z][A-Z0-9_]*)="\$\{\1(:?-)', settings_block()))
-    globals_and_benchmarks = {"PORT", "BIND", "CTX"} | {name for name in read if name.startswith("CYBENCH_")}
+    read = oracle_settings()
 
-    assert {name for name, _ in read.items() if name not in globals_and_benchmarks} == {
-        setting.name for _, setting in every_setting(registry)
-    }
-    for engine, setting in every_setting(registry):
+    assert set(read) - NOT_ENGINE_SETTINGS == {setting.name for setting in oracle_declared(registry)}
+    for setting in oracle_declared(registry):
         assert setting.keep_empty == (read[setting.name] == "-"), setting.name
-        assert setting.name == "DRAFTER_27B_REPO" or PREFIX[setting.name.split("_")[0]] == engine.name, setting.name
+        file = registry.declared_in[setting.name]
+        if file.startswith("engines/"):  # an engine's variable: the engine its prefix names (TF_ -> tensorfold)
+            owner = PREFIX[setting.name.split("_")[0]]
+            assert file == f"engines/{owner.replace('-', '_')}/engine.toml", setting.name
+        else:  # a model family's: named by an option of its builds
+            builds = [b for m in registry.models.values() for b in m.builds]
+            assert any(setting.name in b.options.values() for b in builds), setting.name
 
 
 def test_setting_defaults_match_oracle(registry: Registry) -> None:
-    names = [setting.name for _, setting in every_setting(registry)]
+    names = [setting.name for setting in oracle_declared(registry)]
     tf_pin = pins(registry, "tensorfold")["tarball_sha256"]
 
     unset = oracle_variables(names)
     empty = oracle_variables(names, dict.fromkeys(names, ""))
 
-    for _, setting in every_setting(registry):
+    for setting in oracle_declared(registry):
         if setting.name == "TF_SHA256":  # computed: the pinned SHA-256 when TF_VERSION is its default
             assert (setting.default, unset[setting.name], empty[setting.name]) == ("", tf_pin, tf_pin)
             assert registry.setting("TF_VERSION").default == "1.3.6"  # the version `TF_SHA256_1_3_6` is for
@@ -480,14 +567,18 @@ def oracle_check(body: str, env: dict[str, str]) -> str:
 
 
 def test_setting_rules_match_oracle(registry: Registry) -> None:
-    ruled = [(engine, setting) for engine, setting in every_setting(registry) if setting.message is not None]
-    carrier = next(b for b in registry.builds() if b.options.get("refusal_projection") is True)  # takes every default
+    ruled = [(e, s) for e in engines(registry) for s in e.env if s.name in oracle_settings() and s.message is not None]
+    builds = oracle_builds(registry)
+    carrier = next(b for b in builds if "refusal_projection_file" in b.options)  # takes every default
     context = {"PORT": "8000", "TF_VERSION": "9.9.9"}  # a TensorFold version without a pinned SHA-256
 
     assert {setting.name for _, setting in ruled} == {
         "PS_REFUSAL_PROJECTION", "LLAMA_ABL_MTP", "VG_PREFIX_CACHE", "VF_KV_DTYPE", "TF_PROMPT_CACHE_GIB", "VG_PORT",
         "SG_PORT", "TF_SHA256",
     }  # fmt: skip
+    assert all(
+        s.message is None for s in oracle_declared(registry) if registry.declared_in[s.name].startswith("models/")
+    )
     for engine, setting in ruled:
         if setting.checked == "install":
             own = INSTALL_CHECKS[engine.name]
@@ -499,6 +590,6 @@ def test_setting_rules_match_oracle(registry: Registry) -> None:
             problem = setting.problem(setting.value_in(env), context)
             assert oracle_check(own, env) == ("" if problem is None else f"error: {problem}\n"), (setting.name, value)
         # Checked only where it applies: on every start, or on this engine's own start or install.
-        other = next(b for b in registry.builds() if b.engine != engine.name)
+        other = next(b for b in builds if b.engine != engine.name)
         elsewhere = oracle_check(call("check_options", other.model, other.engine), {setting.name: "bogus"})
         assert (elsewhere != "") == (setting.checked == "start"), setting.name

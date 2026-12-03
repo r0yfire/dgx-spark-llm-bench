@@ -2,7 +2,8 @@
 # two engine programs behind the same server (serve/server.py --engine strata), the same key, PID file and stop; each
 # build names its program in the option engine_program:
 #   poly    strata-poly, built here from the pinned fork for the GB10 (sm_121); it drafts with the GGUF's own MTP head
-#   strata  the Strata project's engine from PolyStrata's signed release, with PolyStrata's tuned DFlash2 drafter
+#   strata  the Strata project's engine from PolyStrata's signed release, with a tuned DFlash2 drafter PolyStrata
+#           fetches (the build's options drafter_set and drafter_file)
 name = "polystrata"
 title = "PolyStrata (r0yfire fork), natively"
 order = 10
@@ -13,17 +14,12 @@ auth = "native"  # serve/server.py takes the key from STRATA_API_KEY
 [pins]
 # The cuBLAS / CUDA runtime wheels setup.py installs for the Strata engine (CUDA_WHEELS at PS_REF), as pip requirements.
 cuda_wheels = "nvidia-cublas==13.0.2.14 nvidia-cuda-runtime==13.0.96"
-# The set whose tuned DFlash2 drafter `strata drafting fetch --model` installs (drafting.TUNED_NAME, pinned SHA-256).
-drafter_set = "qwen3.8-flash-next-iq3_s"
 
 [paths]  # under the state folder
 folder = "polystrata"  # the checkout of PS_REF
-data = "polystrata-data"  # packs, run configs, the drafter
+data = "polystrata-data"  # packs, run configs, the drafters
 pid_file = ".polystrata.pid"
 engine_store = "polystrata/terminal/engine-feed"  # the Strata engine, from `strata update --no-control`
-drafter = "polystrata-data/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack"
-# EXPERIMENTAL: the refusal-direction projection of the stock Flash-Next (setup's --experimental-speed-projection on)
-refusal_projection = "polystrata/terminal/data/experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf"
 
 [[env]]
 name = "PS_REPO"
@@ -34,9 +30,10 @@ name = "PS_REF"
 default = "34e454bbefe03ddd0cd449bce85c1fd2f8ba4029"
 
 [[env]]
-# on: the refusal projection, for the builds with the option refusal_projection only (the oracle refuses it with any
-# other build on every start: "PS_REFUSAL_PROJECTION=on is for <model> on <engine> only (the projection was made for
-# the stock model)", the builds named from the ones that carry the option).
+# EXPERIMENTAL. on: PolyStrata's refusal-direction projection (setup's --experimental-speed-projection on), for the
+# builds with the option refusal_projection_file only (the oracle refuses it with any other build on every start:
+# "PS_REFUSAL_PROJECTION=on is for <model> on <engine> only (the projection was made for the stock model)", the builds
+# named from the ones that carry the option).
 name = "PS_REFUSAL_PROJECTION"
 default = "off"
 choices = ["on", "off"]
@@ -66,5 +63,17 @@ name = "engine_env"  # ps_engine_env: the engine's variables (the run config's "
 type = "map"
 
 [[options]]
-name = "refusal_projection"  # ps_projection: the build PS_REFUSAL_PROJECTION=on applies to
-type = "bool"
+# The set whose tuned DFlash2 drafter `strata drafting fetch --model` installs (drafting.TUNED_NAME, pinned SHA-256),
+# for the Strata engine program.
+name = "drafter_set"
+type = "str"
+
+[[options]]
+name = "drafter_file"  # where that fetch puts the drafter, under the data folder (paths.data); the run's --draft-model
+type = "str"
+
+[[options]]
+# ps_projection: the build PS_REFUSAL_PROJECTION=on applies to, and its projection file, in the PolyStrata checkout
+# (paths.folder) at PS_REF.
+name = "refusal_projection_file"
+type = "str"

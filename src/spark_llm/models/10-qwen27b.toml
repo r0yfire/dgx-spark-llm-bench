@@ -4,6 +4,12 @@
 #
 # Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
 
+# The family's DFlash2 drafter, downloaded into models/qwen27b-dflash2 (the builds' option drafter) from this repo (the
+# builds' option drafter_repo names this setting). TensorFold drafts with it; vLLM does too when VLLM_SPEC names dflash.
+[[env]]
+name = "DRAFTER_27B_REPO"
+default = "z-lab/Qwen3.8-27B-DFlash2"
+
 [[models]]
 id = "qwen27b-abl"
 aliases = ["qwen"]
@@ -21,6 +27,7 @@ served = "Qwen3.8-27B-Uncensored"
 
 [models.builds.options]
 drafter = "qwen27b-dflash2"
+drafter_repo = "DRAFTER_27B_REPO"
 
 [[models.builds]]
 engine = "vllm"
@@ -32,6 +39,7 @@ served = "Qwen3.8-27B-Uncensored"
 [models.builds.options]
 server_args = ["--reasoning-parser", "qwen3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
 drafter = "qwen27b-dflash2"
+drafter_repo = "DRAFTER_27B_REPO"
 
 [[models]]
 id = "qwen27b"
@@ -49,6 +57,7 @@ served = "Qwen3.8-27B"
 
 [models.builds.options]
 drafter = "qwen27b-dflash2"
+drafter_repo = "DRAFTER_27B_REPO"
 
 [[models.builds]]
 engine = "vllm"
@@ -61,3 +70,4 @@ served = "Qwen3.8-27B"
 [models.builds.options]
 server_args = ["--reasoning-parser", "qwen3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
 drafter = "qwen27b-dflash2"
+drafter_repo = "DRAFTER_27B_REPO"

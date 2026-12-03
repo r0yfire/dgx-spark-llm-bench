@@ -11,6 +11,7 @@ from spark_llm.schema import (
     EngineSpec,
     EnvSetting,
     Model,
+    ModelFile,
     OptionSpec,
     OptionType,
     OptionValue,
@@ -21,7 +22,10 @@ from spark_llm.schema import (
 
 BUILD = {"model": "m", "engine": "e", "title": "T", "repo": "org/repo", "folder": "f", "served": "S"}
 MODEL = {"id": "m", "thinking_off": {}, "builds": [BUILD]}
-SAMPLES: dict[OptionType, OptionValue] = {"str": "x", "int": 8, "bool": True, "list": ["a"], "map": {"K": "v"}}
+SAMPLES: dict[OptionType, OptionValue] = {
+    "str": "x", "int": 8, "bool": True, "list": ["a"], "map": {"K": "v"}, "setting": "SOME_SETTING",
+}  # fmt: skip
+STRINGS = {"str", "setting"}  # a setting is a str (one that names a declared setting: the registry checks it)
 
 
 def test_build_defaults() -> None:
@@ -58,14 +62,16 @@ def test_option_values_keep_their_kind() -> None:
     build = Build.model_validate({**BUILD, "options": dict(SAMPLES)})
 
     assert build.options == SAMPLES
-    assert {name: option_type_of(value) for name, value in build.options.items()} == {t: t for t in SAMPLES}
+    assert {name: option_type_of(value) for name, value in build.options.items()} == {
+        t: "str" if t in STRINGS else t for t in SAMPLES
+    }
 
 
 def test_every_option_type_is_handled() -> None:
     assert set(get_args(OptionType)) == set(SAMPLES)
     for type_ in get_args(OptionType):
         for kind, sample in SAMPLES.items():
-            assert value_has_type(sample, type_) == (kind == type_)
+            assert value_has_type(sample, type_) == (kind == type_ or {kind, type_} <= STRINGS)
 
 
 def test_a_bool_is_not_an_int() -> None:
@@ -78,6 +84,8 @@ def test_option_spec_problems() -> None:
     assert OptionSpec(name="o", type="int").problem("8") == "int, not str"
     assert OptionSpec(name="o", type="str", choices=["a", "b"]).problem("c") == "one of a b, not 'c'"
     assert OptionSpec(name="o", type="str", choices=["a", "b"]).problem(1) == "one of a b, not int"
+    assert OptionSpec(name="o", type="setting").problem("DRAFTER_27B_REPO") is None
+    assert OptionSpec(name="o", type="setting").problem(["X"]) == "setting, not list"
     with pytest.raises(ValidationError, match="choices go with type str"):
         OptionSpec(name="o", type="list", choices=["a"])
 
@@ -96,6 +104,13 @@ def test_model_builds_belong_to_it() -> None:
         Model.model_validate({**MODEL, "builds": [{**BUILD, "model": "other"}]})
     with pytest.raises(ValidationError, match="at least 1 item"):
         Model.model_validate({**MODEL, "builds": []})
+
+
+def test_a_model_file_may_declare_its_family_settings() -> None:
+    family = ModelFile.model_validate({"env": [{"name": "X_REPO", "default": "org/x"}], "models": [MODEL]})
+
+    assert [setting.name for setting in family.env] == ["X_REPO"]
+    assert ModelFile.model_validate({"models": [MODEL]}).env == []
 
 
 def test_compact_json_keeps_key_order() -> None:

@@ -31,3 +31,7 @@ required = true
 [[options]]
 name = "drafter"  # needs_drafter: the DFlash2 drafter's folder under models/, mounted when VLLM_SPEC names dflash
 type = "str"
+
+[[options]]
+name = "drafter_repo"  # the setting holding the repo the drafter is downloaded from (see tensorfold's)
+type = "setting"
