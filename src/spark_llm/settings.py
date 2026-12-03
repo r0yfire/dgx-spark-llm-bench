@@ -3,9 +3,10 @@
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Self
+from types import MappingProxyType
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from spark_llm.errors import SparkLlmError
 
@@ -28,11 +29,17 @@ def _whole_number(value: str, message: str) -> int:
         raise SparkLlmError(message) from None
 
 
+def _read_only(env: Mapping[str, str]) -> Mapping[str, str]:
+    # A view of a copy that nothing else holds, so the environment cannot change after it was read.
+    return MappingProxyType(dict(env))
+
+
 class Settings(BaseModel):
     """What the user asked for, from the environment and the command line."""
 
-    # env may hold secrets (HF_TOKEN, API keys): repr=False keeps it out of repr() and str(), and
-    # hide_input_in_errors keeps pydantic from printing the input of a failed validation.
+    # env may hold secrets (HF_TOKEN, API keys): repr=False keeps it out of repr() and str(), exclude=True out of
+    # model_dump() and model_dump_json(), and hide_input_in_errors keeps pydantic from printing the input of a failed
+    # validation.
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     home: Path
@@ -42,7 +49,12 @@ class Settings(BaseModel):
     ctx_asked: bool
     yes: bool
     dry_run: bool
-    env: Mapping[str, str] = Field(repr=False)
+    env: Annotated[Mapping[str, str], AfterValidator(_read_only)] = Field(repr=False, exclude=True)
+
+    def __hash__(self) -> int:
+        # A frozen model's default hash hashes every field, and a mapping is not hashable: env goes in as its items.
+        fields = tuple((name, value) for name, value in self.__dict__.items() if name != "env")
+        return hash((fields, frozenset(self.env.items())))
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], *, yes: bool, dry_run: bool) -> Self:

@@ -1,0 +1,313 @@
+"""The interfaces (ports) for everything that touches the machine.
+
+Engines, benchmarks and the shared building blocks receive these through their constructors and never create them;
+cli.py builds the real adapters, and the unit tests pass the fakes in tests/fakes.py. Paths are absolute. Each
+docstring is the contract both the adapter and the fake follow; where it names a Bash function, it is the one in
+spark-llm.sh whose behavior the method keeps.
+"""
+
+import enum
+import fnmatch
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Protocol
+
+from spark_llm.environment import Environment
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """What a query printed and how it exited. Output is text (UTF-8, undecodable bytes replaced)."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+class Quiet(enum.Enum):
+    """What `Commands.run` keeps off the terminal: Bash `run` (NONE), `run -q` (STDOUT), `run -qq` (ALL)."""
+
+    NONE = "none"
+    STDOUT = "stdout"
+    ALL = "all"
+
+
+@dataclass(frozen=True)
+class HttpResponse:
+    """`status` 0 means no HTTP response at all (refused, reset or timed out), as curl's `%{http_code}` is 000."""
+
+    status: int
+    body: str
+
+
+class Commands(Protocol):
+    """Running programs, always as an argv list (no shell). `env` None means the environment the adapter was built
+    with: cli.py gives it the run's own (`Environment.inherit(settings.env)`), which is what a plain command in the
+    Bash script gets. A given `env` is the whole environment of the program, never added to another."""
+
+    def query(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Environment | None = None,
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        """Run a program that only reads, and capture its output. It runs under dry run too. Never raises: a program
+        that is missing, cannot run or runs out of `timeout` gives returncode 127, 126 or 124 (the shell's and
+        timeout(1)'s codes)."""
+        ...
+
+    def run(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Environment | None = None,
+        input: str | None = None,
+        log: Path | None = None,
+        append: bool = False,
+        quiet: Quiet = Quiet.NONE,
+        check: bool = True,
+    ) -> int:
+        """Run a program that changes something, and return its exit status (Bash `run`). Under dry run it only
+        prints `+ ` and the argv joined with single spaces, and returns 0. Output goes to the terminal less what
+        `quiet` drops or, with `log`, stdout and stderr both stream to `log` (truncated, or appended with `append`).
+        `log` with a `quiet` other than NONE, or `append` without `log`, is a ValueError. Raises CommandFailed when
+        `check` and the status is not 0."""
+        ...
+
+    def describe(self, text: str) -> None:
+        """Print `+ <text>` under dry run and nothing otherwise: a step a dry run describes instead of showing a
+        command (`+ check sha256 of X is Y`)."""
+        ...
+
+    def which(self, name: str) -> str | None:
+        """The path `command -v name` prints, or None when the program is not installed."""
+        ...
+
+
+class Files(Protocol):
+    """The file system, with the shell's test semantics: everything follows symbolic links except `is_symlink`,
+    `readlink`, `remove`, `remove_tree` and `rename`, which act on the link itself. So a dangling link does not
+    exist, as with `[ -e ]`. Reads of a missing path raise FileNotFoundError."""
+
+    def exists(self, path: Path) -> bool:
+        """`[ -e path ]`."""
+        ...
+
+    def is_file(self, path: Path) -> bool:
+        """`[ -f path ]`."""
+        ...
+
+    def is_dir(self, path: Path) -> bool:
+        """`[ -d path ]`."""
+        ...
+
+    def is_executable(self, path: Path) -> bool:
+        """`[ -x path ]`."""
+        ...
+
+    def is_symlink(self, path: Path) -> bool:
+        """`[ -L path ]`: true for a link, dangling or not."""
+        ...
+
+    def size(self, path: Path) -> int:
+        """Bytes, `stat -L -c %s`."""
+        ...
+
+    def mtime(self, path: Path) -> float:
+        """Seconds since the epoch; `stat -L -c %Y` is its whole part."""
+        ...
+
+    def read_text(self, path: Path) -> str:
+        """The file's contents, decoded as UTF-8."""
+        ...
+
+    def read_bytes(self, path: Path) -> bytes: ...
+
+    def resolve(self, path: Path) -> Path:
+        """The path with every link followed and `.`/`..` removed (`readlink -f`); a missing tail is kept as
+        written, like `Path.resolve()`."""
+        ...
+
+    def readlink(self, path: Path) -> Path:
+        """The target stored in link `path`, as written (`readlink`). OSError when `path` is not a link."""
+        ...
+
+    def glob(self, directory: Path, pattern: str) -> list[Path]:
+        """The paths under `directory` that `pattern` matches, as the shell expands `"$directory"/pattern`: one
+        level per `/`-separated part, links to folders followed, dangling links listed, a name with a leading dot
+        only matched by a part with a leading dot, and sorted by `glob_sort_key`. Nothing matching (or no
+        `directory`) is an empty list, never the pattern itself. `glob_parts` says which patterns are refused."""
+        ...
+
+    def iterdir(self, directory: Path) -> list[Path]:
+        """Every entry of `directory`, hidden ones included (`ls -A`), sorted by `glob_sort_key`."""
+        ...
+
+    def write_text(self, path: Path, text: str, *, mode: int | None = None) -> None:
+        """Create or truncate the file and write `text` as UTF-8 (`printf > path`); the folder must exist. A new file
+        gets `mode` from the start (never wider in between), or 0o666 less the umask; with `mode` an existing file is
+        set to it, without it keeps its own."""
+        ...
+
+    def mkdir(self, path: Path) -> None:
+        """`mkdir -p path`: parents too, and an existing folder is fine; FileExistsError when a file is in the way."""
+        ...
+
+    def remove(self, path: Path) -> None:
+        """`rm -f path`: a file or a link (not what it points to); nothing there is fine; IsADirectoryError for a
+        folder."""
+        ...
+
+    def remove_tree(self, path: Path) -> None:
+        """`rm -rf path`: a folder and everything in it, a file, or a link (never what it points to); nothing there
+        is fine."""
+        ...
+
+    def rename(self, source: Path, target: Path) -> None:
+        """`mv -f source target` within one file system (`os.replace`): replaces a file or link at `target`."""
+        ...
+
+    def symlink(self, target: Path, link: Path) -> None:
+        """`ln -s target link`: FileExistsError when anything, even a dangling link, is at `link`. To replace one
+        (`ln -sfn`), `remove` it first."""
+        ...
+
+    def chmod(self, path: Path, mode: int) -> None:
+        """`chmod mode path` (follows a link)."""
+        ...
+
+
+_GLOB_MAGIC = frozenset("*?[")
+
+
+def glob_parts(pattern: str) -> list[str]:
+    """The `/`-separated parts of a `Files.glob` pattern. Refused (ValueError), because the shell and Python's fnmatch
+    read them differently or they leave `directory`: an empty or absolute pattern, an empty, `.` or `..` part, a
+    backslash (an escape in the shell, a plain character in fnmatch) and `[^` (negation in bash; write `[!`)."""
+    parts = pattern.split("/")
+    if (
+        not pattern
+        or pattern.startswith("/")
+        or any(part in ("", ".", "..") for part in parts)
+        or "\\" in pattern
+        or "[^" in pattern
+    ):
+        raise ValueError(f"glob pattern not supported: {pattern!r}")
+    return parts
+
+
+def has_magic(part: str) -> bool:
+    """Whether a pattern part has a wildcard; a part without one is a plain name."""
+    return not _GLOB_MAGIC.isdisjoint(part)
+
+
+def glob_match(name: str, part: str) -> bool:
+    """Whether a folder entry `name` matches one pattern part, as the shell matches it: case-sensitive, and a name
+    with a leading dot only when the part has one too (bash without dotglob)."""
+    if name.startswith(".") and not part.startswith("."):
+        return False
+    return fnmatch.fnmatchcase(name, part)
+
+
+def glob_sort_key(path: Path) -> str:
+    """The order of `Files.glob` and `Files.iterdir` results, over the whole path as bash sorts a glob's expansions.
+    Bash uses the locale's collation (en_US.UTF-8 on the Spark, where `qwen-nvfp4` sorts after `qwen27b-*`); this is
+    codepoint order until an adapter needs the shell's exact order. The real adapter and MemoryFiles both use this
+    function, so they cannot disagree."""
+    return str(path)
+
+
+class Processes(Protocol):
+    """Native servers: started detached in their own session and named by a PID file holding "PID START" (the PID
+    and its start time from /proc) and by a marker, a piece of their command line. A process is ours only when both
+    match, so a PID file that outlived its server never gets an unrelated process signaled. The PID file belongs to
+    this port: nothing else reads or writes it."""
+
+    def launch(self, argv: list[str], *, cwd: Path | None, env: Environment, pid_file: Path, log: Path) -> None:
+        """Start `argv` in a new session with exactly `env`, stdin from /dev/null and stdout and stderr to `log`
+        (truncated); remove `pid_file` first, then have it written, and wait up to 5 s for it (native_launch)."""
+        ...
+
+    def pid_of(self, pid_file: Path, marker: str) -> int | None:
+        """The PID `pid_file` names while that process runs, started when the file says (a file without a start time
+        skips that check), with `marker` in its command line read as arguments joined by spaces; else None
+        (native_pid)."""
+        ...
+
+    def stop(self, pid_file: Path, label: str, marker: str) -> None:
+        """native_stop. For a process of ours: SIGTERM its whole session, SIGKILL after 60 s, SparkLlmError if it
+        still runs 15 s later; then remove `pid_file`. For a gone one: remove the stale `pid_file` and report the
+        processes of its session still running, never signaling them. No `pid_file`: nothing. Messages name
+        `label`. Under dry run it only says what it would do."""
+        ...
+
+    def session_members(self, pid: int) -> list[int]:
+        """The PIDs of the processes in session `pid` (`pgrep -s pid`), in ascending order; empty when none."""
+        ...
+
+    def port_listening(self, port: int) -> bool:
+        """Whether a TCP socket listens on `port`, on any address."""
+        ...
+
+
+class Http(Protocol):
+    """HTTP requests, mostly to the local server. `key`, when given, is sent as `Authorization: Bearer <key>` and
+    never printed or logged. Never raises: any status comes back as it is, and no response at all is status 0."""
+
+    def get(self, url: str, *, key: str | None = None, timeout: float) -> HttpResponse: ...
+
+    def post_json(
+        self,
+        url: str,
+        body: str,
+        *,
+        key: str | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float,
+    ) -> HttpResponse:
+        """POST `body` (JSON text) with `Content-Type: application/json` and any `headers`."""
+        ...
+
+
+class Clock(Protocol):
+    def monotonic(self) -> float:
+        """Seconds from an arbitrary start, never going back: for timeouts and durations."""
+        ...
+
+    def sleep(self, seconds: float) -> None: ...
+
+    def now(self) -> datetime:
+        """The current time, timezone-aware (the local zone on the real clock, as `date` uses)."""
+        ...
+
+
+class Console(Protocol):
+    """What the user sees and answers."""
+
+    def say(self, text: str) -> None:
+        """A bold line on stdout: ESC `[1m`, `text`, ESC `[0m`, newline (Bash `say`)."""
+        ...
+
+    def info(self, text: str) -> None:
+        """A plain line on stdout (Bash `echo`)."""
+        ...
+
+    def warn(self, text: str) -> None:
+        """A plain line on stderr."""
+        ...
+
+    def confirm(self, question: str) -> bool:
+        """True at once when the run has `--yes`. Otherwise print `<question> [y/N] `, read a line, and answer True
+        only for `y` or `Y`; at end of input, False (Bash `confirm`)."""
+        ...
+
+    def ask(self, prompt: str) -> str:
+        """Print `prompt`, read one line and return it without its newline (Bash `read -r -p`). EOFError at end of
+        input, where Bash's `read` fails."""
+        ...

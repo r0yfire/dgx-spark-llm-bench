@@ -33,7 +33,7 @@ extend-exclude = ["speedtest.py", "auth-proxy.py"]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.mypy]
-files = ["src"]
+files = ["src", "tests/fakes"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]

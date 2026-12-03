@@ -200,3 +200,34 @@ def test_env_never_appears_in_an_error_message() -> None:
         load({"HOME": "/home/ada", "HF_TOKEN": secret, "PORT": "http"})
 
     assert secret not in str(invalid.value)
+
+
+def test_env_is_read_only() -> None:
+    settings = load({"HOME": "/home/ada", "PATH": "/usr/bin"})
+
+    with pytest.raises(TypeError):
+        settings.env["PATH"] = "/tmp/evil"  # type: ignore[index]  # a Mapping has no item assignment
+    with pytest.raises(TypeError):
+        del settings.env["PATH"]  # type: ignore[attr-defined]
+    assert not hasattr(settings.env, "clear")
+    assert settings.env == {"HOME": "/home/ada", "PATH": "/usr/bin"}
+
+
+def test_settings_are_hashable() -> None:
+    first = load({"HOME": "/home/ada", "PORT": "8100"})
+    second = load({"HOME": "/home/ada", "PORT": "8100"})
+
+    assert first == second
+    assert hash(first) == hash(second)
+    assert len({first, second}) == 1
+
+
+def test_env_never_appears_in_a_dump() -> None:
+    secret = secrets.token_hex(16)  # built at runtime: no token-shaped literal in the file
+    settings = load({"HOME": "/home/ada", "HF_TOKEN": secret, "PORT": "8100"})
+
+    assert secret not in settings.model_dump_json()
+    assert secret not in settings.model_dump_json(include={"env"})
+    assert "env" not in settings.model_dump()
+    assert "env" not in settings.model_dump(include={"env"})
+    assert settings.model_dump()["port"] == 8100
