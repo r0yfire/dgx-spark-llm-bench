@@ -37,6 +37,10 @@ class Answers[K: Hashable, V]:
         scripted = self._scripted.get(key, 0)
         return f" (asked {self._asked[key]} times, {scripted} answers scripted)" if scripted else ""
 
+    def scripted(self) -> list[K]:
+        """Every key scripted so far, in the order first scripted."""
+        return list(self._scripted)
+
     def unused(self) -> list[K]:
         left: list[K] = []
         for key in self._scripted:

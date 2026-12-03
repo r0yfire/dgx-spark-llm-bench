@@ -5,8 +5,7 @@ as the mapping cli.py puts in `Settings.env`, and only when a caller passes it t
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Self
+from typing import NoReturn, Self
 
 
 def _checked(name: object, value: object) -> tuple[str, str]:
@@ -20,16 +19,41 @@ def _checked(name: object, value: object) -> tuple[str, str]:
     return name, value
 
 
-@dataclass(frozen=True, init=False, repr=False)
 class Environment:
-    """A set of environment variables, immutable. Its repr and str show the names only."""
+    """A set of environment variables, immutable. Values never show: repr and str give the names only, and it is a
+    plain class with slots, not a dataclass, so pytest's assertion diffs (which drill into a dataclass's fields),
+    `dataclasses.asdict` and `vars()` cannot reach them either. Compare `names()` in tests where values may be real."""
 
+    __slots__ = ("_pairs",)
     _pairs: tuple[tuple[str, str], ...]  # sorted by name, so equal environments compare and hash equal
 
     def __init__(self, variables: Mapping[str, str] | None = None) -> None:
         """`Environment()` is empty; `Environment(mapping)` holds a copy of `mapping`."""
         pairs = (_checked(name, value) for name, value in (variables or {}).items())
         object.__setattr__(self, "_pairs", tuple(sorted(pairs)))
+
+    def __setattr__(self, name: str, value: object) -> NoReturn:
+        raise AttributeError("an Environment cannot be changed: with_() makes a new one")
+
+    def __delattr__(self, name: str) -> NoReturn:
+        raise AttributeError("an Environment cannot be changed: with_() makes a new one")
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Environment):
+            return NotImplemented
+        return self._pairs == other._pairs
+
+    def __hash__(self) -> int:
+        return hash(self._pairs)
+
+    def __copy__(self) -> Self:
+        return self  # immutable: a copy is the same value
+
+    def __deepcopy__(self, memo: dict[int, object]) -> Self:
+        return self
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("an Environment is not pickled: its values can be secrets")
 
     @classmethod
     def inherit(cls, source: Mapping[str, str]) -> Self:

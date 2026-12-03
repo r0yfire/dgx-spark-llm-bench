@@ -1,10 +1,16 @@
 """Environment: the exact environment a process gets, always an explicit value and never an overlay of the caller's."""
 
+import copy
+import dataclasses
+import pickle
 import secrets
+from pathlib import Path
 
 import pytest
 
 from spark_llm.environment import Environment
+from spark_llm.ports import Quiet
+from tests.fakes import RunCall
 
 # The allow-lists of spark-llm.sh, used here as data: scrub_env (native engines) and vf_env_keep (serve.sh, run.sh).
 SCRUB_NAMES = frozenset(
@@ -123,6 +129,7 @@ def test_equal_environments_hash_equal_whatever_the_order() -> None:
     assert first == second
     assert hash(first) == hash(second)
     assert first != first.with_(A="other")
+    assert first != {"A": "1", "B": "2"}  # an Environment is not a mapping
 
 
 @pytest.mark.parametrize("name", ["", "A=B", "A\0B"])
@@ -143,3 +150,75 @@ def test_a_value_with_a_nul_is_refused_without_printing_it() -> None:
 def test_a_value_that_is_not_text_is_refused() -> None:
     with pytest.raises(TypeError, match="PORT"):
         Environment.inherit({"PORT": 8000})  # type: ignore[dict-item]
+
+
+# A failing test must not print a value: the Spark tiers run in the operator's real environment, so a value there can
+# be a real HF_TOKEN or API key. The values come from the process environment, as real ones would, so the test's own
+# source lines (which pytest shows) hold only variable names.
+LEAK_TEST = """
+import os
+from pathlib import Path
+
+from spark_llm.environment import Environment
+from spark_llm.ports import Quiet
+from tests.fakes import FakeCommands, FakeProcesses, Launch, RunCall
+
+
+def env(variable):
+    return Environment.inherit({"HF_TOKEN": os.environ[variable], "PATH": "/usr/bin"})
+
+
+def test_environments() -> None:
+    assert env("LEAK_FIRST") == env("LEAK_SECOND")
+
+
+def test_run_records() -> None:
+    commands = FakeCommands()
+    commands.run(["x"], env=env("LEAK_FIRST"))
+    assert commands.runs[0] == RunCall(["x"], None, env("LEAK_SECOND"), None, None, False, Quiet.NONE, True)
+
+
+def test_launch_records() -> None:
+    processes = FakeProcesses()
+    processes.launch(["x"], cwd=None, env=env("LEAK_FIRST"), pid_file=Path("/p"), log=Path("/l"))
+    assert processes.launches == [Launch(["x"], None, env("LEAK_SECOND"), Path("/p"), Path("/l"))]
+
+
+def test_in_a_list() -> None:
+    assert [env("LEAK_FIRST")] == [env("LEAK_SECOND")]
+"""
+
+
+@pytest.mark.parametrize("verbosity", ["-q", "-vv"])
+def test_a_failing_comparison_never_prints_a_value(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, verbosity: str
+) -> None:
+    first, second = secrets.token_hex(16), secrets.token_hex(16)
+    monkeypatch.setenv("LEAK_FIRST", first)
+    monkeypatch.setenv("LEAK_SECOND", second)
+    pytester.makepyfile(test_leak=LEAK_TEST)
+
+    result = pytester.runpytest(verbosity, "-p", "no:cacheprovider")
+
+    result.assert_outcomes(failed=4)
+    output = "\n".join(result.outlines + result.errlines)
+    assert "HF_TOKEN" in output  # the names are shown
+    assert first not in output
+    assert second not in output
+
+
+def test_values_are_out_of_reach_of_introspection() -> None:
+    secret = secrets.token_hex(16)
+    env = Environment.inherit({"HF_TOKEN": secret})
+    call = RunCall(["x"], Path("/src"), env, None, None, False, Quiet.NONE, True)
+
+    assert not dataclasses.is_dataclass(env)
+    with pytest.raises(TypeError):
+        vars(env)
+    assert secret not in str(dataclasses.asdict(call))
+    assert copy.copy(env) is env
+    assert copy.deepcopy(env) is env
+    with pytest.raises(TypeError, match="secret"):
+        pickle.dumps(env)
+    with pytest.raises(AttributeError):
+        del env._pairs

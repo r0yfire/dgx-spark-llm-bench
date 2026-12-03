@@ -10,6 +10,7 @@ from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
 from spark_llm.ports import CommandResult, Quiet
 from tests.fakes.answers import Answers
+from tests.fakes.files import MemoryFiles
 
 
 @dataclass(frozen=True)
@@ -45,28 +46,62 @@ class WhichCall:
 
 type CommandCall = QueryCall | RunCall | DescribeCall | WhichCall
 
+# What an answer is scripted for: the exact argv, working folder and standard input (None included). The environment is
+# recorded, never matched.
+type _Key = tuple[tuple[str, ...], Path | None, str | None]
+
+
+def _shown(cwd: Path | None, input: str | None) -> str:
+    text = repr(input) if input is None or len(input) <= 80 else f"{input[:80]!r}... ({len(input)} characters)"
+    return f"cwd={cwd!r} input={text}"
+
 
 class FakeCommands:
-    """Commands with scripted answers. A query is answered only for its exact argv (the whole list) and fails the test
-    otherwise. A run succeeds (status 0) unless a status was scripted for its argv. `which` answers from the mapping
-    given; a name not in it is not installed."""
+    """Commands with scripted answers. A query is answered only when its argv (the whole list), `cwd` and `input` are
+    exactly those of a scripted answer (None included) and fails the test otherwise; the environment is recorded, not
+    matched. A run exits 0 unless a status was scripted for the same three. `which` answers from the mapping given; a
+    name not in it is not installed.
 
-    def __init__(self, *, which: Mapping[str, str] | None = None) -> None:
+    With `files`, the MemoryFiles the other fakes of the test share, it acts on that machine: a `cwd` must be a folder
+    there and a run's log is created, truncated or appended there with the scripted output, raising what the real
+    calls raise when a folder is missing. Without it nothing is checked or written."""
+
+    def __init__(self, *, which: Mapping[str, str] | None = None, files: MemoryFiles | None = None) -> None:
         self.calls: list[CommandCall] = []
         self._which = dict(which or {})
-        self._queries: Answers[tuple[str, ...], CommandResult] = Answers()
-        self._runs: Answers[tuple[str, ...], CommandResult] = Answers()
+        self._files = files
+        self._queries: Answers[_Key, CommandResult] = Answers()
+        self._runs: Answers[_Key, CommandResult] = Answers()
 
     def answer(
-        self, argv: list[str], stdout: str = "", *, stderr: str = "", returncode: int = 0, repeat: bool = False
+        self,
+        argv: list[str],
+        stdout: str = "",
+        *,
+        cwd: Path | None = None,
+        input: str | None = None,
+        stderr: str = "",
+        returncode: int = 0,
+        repeat: bool = False,
     ) -> None:
-        """Script one answer to the query `argv`. Several for one argv are given out in order; with `repeat`, this
-        one answers every later time too."""
-        self._queries.add(tuple(argv), CommandResult(returncode, stdout, stderr), repeat=repeat)
+        """Script one answer to the query `argv` run in `cwd` with `input` on stdin. Several for the same three are
+        given out in order; with `repeat`, this one answers every later time too."""
+        self._queries.add((tuple(argv), cwd, input), CommandResult(returncode, stdout, stderr), repeat=repeat)
 
-    def run_returns(self, argv: list[str], returncode: int, *, stderr: str = "", repeat: bool = False) -> None:
-        """Script the exit status of one run of `argv` (in order, like `answer`); `stderr` goes into CommandFailed."""
-        self._runs.add(tuple(argv), CommandResult(returncode, "", stderr), repeat=repeat)
+    def run_returns(
+        self,
+        argv: list[str],
+        returncode: int,
+        *,
+        cwd: Path | None = None,
+        input: str | None = None,
+        stdout: str = "",
+        stderr: str = "",
+        repeat: bool = False,
+    ) -> None:
+        """Script one run of `argv` in `cwd` with `input` (in order, like `answer`): its exit status, the output a log
+        gets (`stdout` then `stderr`, with `files`), and the `stderr` CommandFailed carries."""
+        self._runs.add((tuple(argv), cwd, input), CommandResult(returncode, stdout, stderr), repeat=repeat)
 
     @property
     def queries(self) -> list[QueryCall]:
@@ -80,10 +115,10 @@ class FakeCommands:
     def descriptions(self) -> list[str]:
         return [call.text for call in self.calls if isinstance(call, DescribeCall)]
 
-    def unused(self) -> list[tuple[str, list[str]]]:
-        """Scripted answers never given out, one entry each: ("query" or "run", argv)."""
-        return [("query", list(key)) for key in self._queries.unused()] + [
-            ("run", list(key)) for key in self._runs.unused()
+    def unused(self) -> list[tuple[str, list[str], Path | None, str | None]]:
+        """Scripted answers never given out, one entry each: ("query" or "run", argv, cwd, input)."""
+        return [("query", list(argv), cwd, input) for argv, cwd, input in self._queries.unused()] + [
+            ("run", list(argv), cwd, input) for argv, cwd, input in self._runs.unused()
         ]
 
     def query(
@@ -96,9 +131,15 @@ class FakeCommands:
         timeout: float | None = None,
     ) -> CommandResult:
         self.calls.append(QueryCall(list(argv), cwd, env, input, timeout))
-        result = self._queries.take(tuple(argv))
+        self._enter(cwd)
+        key = (tuple(argv), cwd, input)
+        result = self._queries.take(key)
         if result is None:
-            pytest.fail(f"unscripted query: {list(argv)!r}{self._queries.why_none(tuple(argv))}")
+            near = [_shown(c, i) for a, c, i in self._queries.scripted() if a == key[0] and (c, i) != (cwd, input)]
+            pytest.fail(
+                f"unscripted query: {list(argv)!r} {_shown(cwd, input)}{self._queries.why_none(key)}"
+                + (f"; scripted for this argv: {'; '.join(near)}" if near else "")
+            )
         return result
 
     def run(
@@ -118,7 +159,11 @@ class FakeCommands:
         if append and log is None:
             raise ValueError("append needs a log")
         self.calls.append(RunCall(list(argv), cwd, env, input, log, append, quiet, check))
-        result = self._runs.take(tuple(argv)) or CommandResult(0, "", "")
+        self._enter(cwd)
+        before = self._open_log(log, append)
+        result = self._runs.take((tuple(argv), cwd, input)) or CommandResult(0, "", "")
+        if self._files is not None and log is not None and result.stdout + result.stderr:
+            self._files.write_text(log, before + result.stdout + result.stderr)
         if check and result.returncode != 0:
             raise CommandFailed(list(argv), result.returncode, result.stderr)
         return result.returncode
@@ -129,3 +174,17 @@ class FakeCommands:
     def which(self, name: str) -> str | None:
         self.calls.append(WhichCall(name))
         return self._which.get(name)
+
+    def _enter(self, cwd: Path | None) -> None:
+        """A program cannot start in a folder that is not there: subprocess raises before it runs."""
+        if self._files is not None and cwd is not None:
+            self._files.require_folder(cwd)
+
+    def _open_log(self, log: Path | None, append: bool) -> str:
+        """Open the log as the adapter does before the program starts (create, truncate unless `append`); returns what
+        it holds then."""
+        if self._files is None or log is None:
+            return ""
+        before = self._files.read_text(log) if append and self._files.is_file(log) else ""
+        self._files.write_text(log, before)
+        return before

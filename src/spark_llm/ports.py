@@ -1,7 +1,7 @@
 """The interfaces (ports) for everything that touches the machine.
 
 Engines, benchmarks and the shared building blocks receive these through their constructors and never create them;
-cli.py builds the real adapters, and the unit tests pass the fakes in tests/fakes.py. Paths are absolute. Each
+cli.py builds the real adapters, and the unit tests pass the fakes in tests/fakes/. Paths are absolute. Each
 docstring is the contract both the adapter and the fake follow; where it names a Bash function, it is the one in
 spark-llm.sh whose behavior the method keeps.
 """
@@ -56,9 +56,10 @@ class Commands(Protocol):
         input: str | None = None,
         timeout: float | None = None,
     ) -> CommandResult:
-        """Run a program that only reads, and capture its output. It runs under dry run too. Never raises: a program
-        that is missing, cannot run or runs out of `timeout` gives returncode 127, 126 or 124 (the shell's and
-        timeout(1)'s codes)."""
+        """Run a program that only reads, and capture its output. It runs under dry run too. Never raises for what
+        the program does: a program that is missing, cannot run or runs out of `timeout` gives returncode 127, 126 or
+        124 (the shell's and timeout(1)'s codes). A `cwd` that is not a folder is the caller's mistake and raises
+        FileNotFoundError (NotADirectoryError for a file), as subprocess does."""
         ...
 
     def run(
@@ -76,7 +77,9 @@ class Commands(Protocol):
         """Run a program that changes something, and return its exit status (Bash `run`). Under dry run it only
         prints `+ ` and the argv joined with single spaces, and returns 0. Output goes to the terminal less what
         `quiet` drops or, with `log`, stdout and stderr both stream to `log` (truncated, or appended with `append`).
-        `log` with a `quiet` other than NONE, or `append` without `log`, is a ValueError. Raises CommandFailed when
+        `log` with a `quiet` other than NONE, or `append` without `log`, is a ValueError. A `cwd` that is not a
+        folder, or a `log` whose folder is missing, raises what subprocess and open() raise, before the program
+        starts (the state folders come from the caller's own mkdir, Bash `make_dirs`). Raises CommandFailed when
         `check` and the status is not 0."""
         ...
 
@@ -231,7 +234,9 @@ class Processes(Protocol):
 
     def launch(self, argv: list[str], *, cwd: Path | None, env: Environment, pid_file: Path, log: Path) -> None:
         """Start `argv` in a new session with exactly `env`, stdin from /dev/null and stdout and stderr to `log`
-        (truncated); remove `pid_file` first, then have it written, and wait up to 5 s for it (native_launch)."""
+        (truncated); remove `pid_file` first, then have it written, and wait up to 5 s for it (native_launch).
+        Raises FileNotFoundError (NotADirectoryError for a file) before starting anything when `cwd`, or the folder
+        of `log` or of `pid_file`, is missing."""
         ...
 
     def pid_of(self, pid_file: Path, marker: str) -> int | None:
@@ -258,7 +263,9 @@ class Processes(Protocol):
 
 class Http(Protocol):
     """HTTP requests, mostly to the local server. `key`, when given, is sent as `Authorization: Bearer <key>` and
-    never printed or logged. Never raises: any status comes back as it is, and no response at all is status 0."""
+    never printed or logged. It is the only way a bearer value is sent: the auth check's wrong-key probe passes its
+    wrong key (spark-llm.sh's `spark-llm-probe-wrong-key`) as `key`, and `headers` holding Authorization is a
+    ValueError. Never raises: any status comes back as it is, and no response at all is status 0."""
 
     def get(self, url: str, *, key: str | None = None, timeout: float) -> HttpResponse: ...
 

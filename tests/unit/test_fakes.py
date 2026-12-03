@@ -46,7 +46,7 @@ UNSCRIPTED = pytest.fail.Exception  # what a strict fake raises: a test failure,
     ],
 )
 def test_fake_has_the_exact_signatures_of_its_port(port: type, fake: type) -> None:
-    # mypy proves each fake is assignable to its port (tests/fakes.py), but it does not compare the names of
+    # mypy proves each fake is assignable to its port (tests/fakes/__init__.py), but it does not compare the names of
     # positional parameters, which callers may pass by keyword. This compares names, kinds, defaults and types.
     methods = [name for name, value in vars(port).items() if inspect.isfunction(value) and not name.startswith("_")]
 
@@ -98,9 +98,9 @@ def test_fake_commands_reports_unused() -> None:
     commands.query(["df", "-B1", "/data"])
 
     assert commands.unused() == [
-        ("query", ["nvidia-smi"]),
-        ("query", ["df", "-B1", "/data"]),
-        ("run", ["docker", "pull", "img:1"]),
+        ("query", ["nvidia-smi"], None, None),
+        ("query", ["df", "-B1", "/data"], None, None),
+        ("run", ["docker", "pull", "img:1"], None, None),
     ]
 
 
@@ -129,7 +129,7 @@ def test_fake_commands_a_repeating_answer_is_the_last_one() -> None:
 
 def test_fake_commands_records_queries_with_their_context() -> None:
     commands = FakeCommands()
-    commands.answer(["git", "rev-parse", "HEAD"], "abc\n")
+    commands.answer(["git", "rev-parse", "HEAD"], "abc\n", cwd=Path("/src"), input="x")
     env = Environment.inherit({"PATH": "/usr/bin"})
 
     commands.query(["git", "rev-parse", "HEAD"], cwd=Path("/src"), env=env, input="x", timeout=5.0)
@@ -137,6 +137,54 @@ def test_fake_commands_records_queries_with_their_context() -> None:
     assert commands.queries == [
         QueryCall(argv=["git", "rev-parse", "HEAD"], cwd=Path("/src"), env=env, input="x", timeout=5.0)
     ]
+
+
+TF_DIR = Path("/home/spark-llm/tensorfold")
+SHA_CHECK = ["sha256sum", "-c", "--quiet", "-"]
+
+
+def test_fake_commands_match_cwd_and_input_exactly() -> None:
+    # spark-llm.sh 865: ( cd "$TF_DIR" && printf '%s  %s\n' "$TF_SHA256" "$a" | sha256sum -c --quiet - )
+    pin = "ab" * 32
+    commands = FakeCommands()
+    commands.answer(SHA_CHECK, cwd=TF_DIR, input=f"{pin}  tf.tar.gz\n", repeat=True)
+    commands.answer(["git", "rev-parse", "HEAD"], "abc\n", repeat=True)  # no cwd, no input
+
+    assert commands.query(SHA_CHECK, cwd=TF_DIR, input=f"{pin}  tf.tar.gz\n").returncode == 0
+    for cwd, stdin in (
+        (TF_DIR, f"{'cd' * 32}  tf.tar.gz\n"),  # another pin
+        (TF_DIR, None),  # no input at all
+        (Path("/home/spark-llm/velogb10"), f"{pin}  tf.tar.gz\n"),  # another folder
+        (None, f"{pin}  tf.tar.gz\n"),
+    ):
+        with pytest.raises(UNSCRIPTED, match="unscripted query"):
+            commands.query(SHA_CHECK, cwd=cwd, input=stdin)
+    with pytest.raises(UNSCRIPTED, match="unscripted query"):
+        commands.query(["git", "rev-parse", "HEAD"], input="")  # a script without input never answers one with it
+    with pytest.raises(UNSCRIPTED, match="unscripted query"):
+        commands.query(["git", "rev-parse", "HEAD"], cwd=Path("/src"))
+
+
+def test_fake_commands_unscripted_query_shows_the_near_misses() -> None:
+    commands = FakeCommands()
+    commands.answer(SHA_CHECK, cwd=TF_DIR, input="pin  a\n")
+
+    with pytest.raises(UNSCRIPTED) as raised:
+        commands.query(SHA_CHECK, cwd=TF_DIR, input="other  a\n")
+
+    message = str(raised.value)
+    assert "cwd=PosixPath('/home/spark-llm/tensorfold') input='other  a\\n'" in message
+    assert "scripted for this argv: cwd=PosixPath('/home/spark-llm/tensorfold') input='pin  a\\n'" in message
+
+
+def test_fake_commands_run_returns_matches_cwd_and_input() -> None:
+    commands = FakeCommands()
+    commands.run_returns(["make", "install"], 2, cwd=Path("/src/a"))
+
+    assert commands.run(["make", "install"], cwd=Path("/src/b")) == 0  # unmatched: an unscripted run succeeds
+    assert commands.unused() == [("run", ["make", "install"], Path("/src/a"), None)]
+    assert commands.run(["make", "install"], cwd=Path("/src/a"), check=False) == 2
+    assert commands.unused() == []
 
 
 def test_fake_commands_records_runs() -> None:
@@ -597,7 +645,7 @@ def test_fake_http_answers_scripted_requests_and_records_them() -> None:
     http = FakeHttp()
     key = secrets.token_hex(16)
     http.answer("GET", "http://127.0.0.1:8000/v1/models", 401)
-    http.answer("GET", "http://127.0.0.1:8000/v1/models", 200, '{"data": []}')
+    http.answer("GET", "http://127.0.0.1:8000/v1/models", 200, '{"data": []}', key=key)
     http.answer("POST", "http://127.0.0.1:8000/v1/chat/completions", 0)  # a refused connection
 
     assert http.get("http://127.0.0.1:8000/v1/models", timeout=2) == HttpResponse(status=401, body="")
@@ -625,7 +673,51 @@ def test_fake_http_unscripted_request_fails() -> None:
 
     with pytest.raises(UNSCRIPTED, match=r"unscripted request: GET http://127.0.0.1:8000/v1/models"):
         http.get("http://127.0.0.1:8000/v1/models", timeout=1)
-    assert http.unused() == [("POST", "http://127.0.0.1:8000/v1/models")]
+    assert http.unused() == [("POST", "http://127.0.0.1:8000/v1/models", None)]
+
+
+CHAT = "http://127.0.0.1:8000/v1/chat/completions"
+WRONG_KEY = "spark-llm-probe-wrong-key"  # spark-llm.sh noauth_status
+
+
+def test_fake_http_matches_the_key_exactly() -> None:
+    key = secrets.token_hex(16)
+    http = FakeHttp()
+    http.answer("POST", CHAT, 200, '{"choices": []}', key=key)  # readiness, with the key
+    http.answer("POST", CHAT, 401)  # the probe without a key
+    http.answer("POST", CHAT, 401, key=WRONG_KEY)  # the probe with a wrong key
+
+    # in another order than scripted, each request still gets its own answer
+    assert http.post_json(CHAT, "{}", key=WRONG_KEY, timeout=60).status == 401
+    assert http.post_json(CHAT, "{}", timeout=60).status == 401
+    assert http.post_json(CHAT, "{}", key=key, timeout=600).status == 200
+    assert http.unused() == []
+
+
+def test_fake_http_a_keyed_request_never_takes_a_keyless_answer() -> None:
+    key = secrets.token_hex(16)
+    http = FakeHttp()
+    http.answer("POST", CHAT, 401)
+    http.answer("GET", "http://127.0.0.1:8000/v1/models", 200, key=key)
+
+    with pytest.raises(UNSCRIPTED, match=r"unscripted request: POST .*/v1/chat/completions with a key"):
+        http.post_json(CHAT, "{}", key=key, timeout=60)
+    http.answer("POST", CHAT, 401, key=WRONG_KEY)
+    with pytest.raises(UNSCRIPTED, match=r"scripted for this URL: without a key, with another key$") as raised:
+        http.post_json(CHAT, "{}", key=key, timeout=60)
+    assert key not in str(raised.value)  # a key is described, never printed
+    http.post_json(CHAT, "{}", key=WRONG_KEY, timeout=60)
+    with pytest.raises(UNSCRIPTED, match=r"unscripted request: GET .*/v1/models without a key"):
+        http.get("http://127.0.0.1:8000/v1/models", timeout=5)
+    assert http.unused() == [("POST", CHAT, None), ("GET", "http://127.0.0.1:8000/v1/models", key)]
+
+
+def test_fake_http_refuses_a_bearer_value_in_headers() -> None:
+    http = FakeHttp()
+
+    with pytest.raises(ValueError, match="key="):
+        http.post_json(CHAT, "{}", headers={"authorization": f"Bearer {WRONG_KEY}"}, timeout=60)
+    assert http.requests == []
 
 
 def test_fake_http_repeating_answer() -> None:
@@ -733,3 +825,96 @@ def test_fake_console_ask_can_meet_the_end_of_input() -> None:
     with pytest.raises(EOFError):
         console.ask("> ")
     assert console.lines == [ConsoleLine("ask", "> ")]
+
+
+# ---------------------------------------------------------------- fakes sharing one MemoryFiles: one machine
+
+HOME = Path("/home/ada/spark-llm")
+
+
+def machine() -> tuple[MemoryFiles, FakeCommands, FakeProcesses]:
+    files = MemoryFiles()
+    files.add_dir(HOME / "logs")
+    files.add_dir(HOME / "tensorfold")
+    return files, FakeCommands(files=files), FakeProcesses(files=files)
+
+
+def test_fake_commands_on_a_machine_need_the_folders() -> None:
+    files, commands, _ = machine()
+    commands.answer(["ls"], cwd=HOME / "missing")
+
+    with pytest.raises(FileNotFoundError):
+        commands.run(["make"], cwd=HOME / "missing")
+    with pytest.raises(FileNotFoundError):
+        commands.query(["ls"], cwd=HOME / "missing")
+    files.add_file(HOME / "notes.txt")
+    with pytest.raises(NotADirectoryError):
+        commands.run(["make"], cwd=HOME / "notes.txt")
+    with pytest.raises(FileNotFoundError):
+        commands.run(["make"], log=HOME / "no-logs" / "build.log")  # make_dirs was forgotten
+    with pytest.raises(IsADirectoryError):
+        commands.run(["make"], log=HOME / "logs")
+
+
+def test_fake_commands_on_a_machine_write_the_log() -> None:
+    files, commands, _ = machine()
+    log = HOME / "logs" / "build.log"
+    commands.run_returns(["make"], 0, cwd=HOME / "tensorfold", stdout="built\n")
+    commands.run_returns(["make", "check"], 2, stdout="1 failed\n", stderr="error: x\n")
+
+    commands.run(["make"], cwd=HOME / "tensorfold", log=log)
+    assert files.read_text(log) == "built\n"
+    commands.run(["make", "check"], log=log, append=True, check=False)
+    assert files.read_text(log) == "built\n1 failed\nerror: x\n"
+    commands.run(["make", "clean"], log=log)  # unscripted: no output, but the log is still truncated
+    assert files.read_text(log) == ""
+
+
+def test_fake_commands_standalone_check_no_folders() -> None:
+    commands = FakeCommands()
+
+    assert commands.run(["make"], cwd=Path("/nowhere"), log=Path("/nowhere/logs/x.log")) == 0
+
+
+def test_fake_processes_on_a_machine_need_the_folders() -> None:
+    files, _, processes = machine()
+
+    for cwd, pid_file, log in (
+        (HOME / "missing", HOME / ".velogb10.pid", HOME / "logs" / "vg.log"),
+        (None, HOME / "missing" / ".velogb10.pid", HOME / "logs" / "vg.log"),
+        (None, HOME / ".velogb10.pid", HOME / "no-logs" / "vg.log"),
+    ):
+        with pytest.raises(FileNotFoundError):
+            processes.launch([MARKER], cwd=cwd, env=Environment(), pid_file=pid_file, log=log)
+    assert processes.pid_files() == []
+    assert not files.exists(HOME / "logs" / "vg.log")  # nothing happened before the check failed
+
+
+def test_fake_processes_on_a_machine_keep_the_pid_file_and_log_there() -> None:
+    files, _, processes = machine()
+    pid_file, log = HOME / ".velogb10.pid", HOME / "logs" / "vg.log"
+    files.write_text(log, "the last run's output\n")
+
+    processes.launch([MARKER], cwd=HOME, env=Environment(), pid_file=pid_file, log=log)
+
+    pid = processes.pid_of(pid_file, MARKER)
+    assert pid is not None
+    assert files.read_text(log) == ""  # truncated, as >"$log" does
+    assert files.read_text(pid_file).split()[0] == str(pid)  # "PID START"
+    processes.stop(pid_file, "veloGB10", MARKER)
+    assert not files.exists(pid_file)
+
+
+def test_fake_processes_on_a_machine_seed_their_pid_files_there() -> None:
+    files, _, processes = machine()
+    processes.running(HOME / ".strata.pid", ["/x/spark-llm-serve"])
+    processes.stale(HOME / ".tensorfold.pid", pid=555)
+
+    assert files.is_file(HOME / ".strata.pid")
+    assert files.read_text(HOME / ".tensorfold.pid").split()[0] == "555"
+    assert processes.pid_files() == [HOME / ".strata.pid", HOME / ".tensorfold.pid"]
+
+    files.remove(HOME / ".strata.pid")  # gone from the machine, so gone for pid_of too
+
+    assert processes.pid_of(HOME / ".strata.pid", "spark-llm-") is None
+    assert processes.pid_files() == [HOME / ".tensorfold.pid"]

@@ -82,6 +82,15 @@ class MemoryFiles:
     def add_symlink(self, link: Path, target: Path) -> None:
         self._add(link, _Link(target))
 
+    def require_folder(self, path: Path) -> None:
+        """Raise what starting a program in `path` raises when it is not a folder (FileNotFoundError, or
+        NotADirectoryError for a file): for the fakes that share this MemoryFiles."""
+        node = self._stat(path)
+        if node is None:
+            raise _oserror(FileNotFoundError, errno.ENOENT, path)
+        if not isinstance(node, _Dir):
+            raise _oserror(NotADirectoryError, errno.ENOTDIR, path)
+
     def mode(self, path: Path) -> int:
         """The permission bits of what `path` names (following links)."""
         node = self._existing(path)
