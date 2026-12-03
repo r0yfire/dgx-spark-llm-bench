@@ -62,9 +62,10 @@ class FakeCommands:
     matched. A run exits 0 unless a status was scripted for the same three. `which` answers from the mapping given; a
     name not in it is not installed.
 
-    With `files`, the MemoryFiles the other fakes of the test share, it acts on that machine: a `cwd` must be a folder
-    there and a run's log is created, truncated or appended there with the scripted output, raising what the real
-    calls raise when a folder is missing. Without it nothing is checked or written."""
+    With `files`, the MemoryFiles the other fakes of the test share, it acts on that machine: a query whose `cwd` is
+    not a folder there fails as `cd` does (status 1, nothing scripted needed), a run raises what the real call raises,
+    and a run's log is created, truncated or appended there with the scripted output, raising what the real calls
+    raise when a folder is missing. Without it nothing is checked or written."""
 
     def __init__(self, *, which: Mapping[str, str] | None = None, files: MemoryFiles | None = None) -> None:
         self.calls: list[CommandCall] = []
@@ -131,7 +132,10 @@ class FakeCommands:
         timeout: float | None = None,
     ) -> CommandResult:
         self.calls.append(QueryCall(list(argv), cwd, env, input, timeout))
-        self._enter(cwd)
+        try:
+            self._enter(cwd)
+        except OSError as error:  # ( cd "$DIR" && ... ): the cd fails and the program never runs
+            return CommandResult(1, "", f"cd: {cwd}: {error.strerror}\n")
         key = (tuple(argv), cwd, input)
         result = self._queries.take(key)
         if result is None:

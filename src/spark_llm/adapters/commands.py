@@ -1,0 +1,180 @@
+"""Running programs: SubprocessCommands runs them; DryRunCommands prints the runs a dry run skips and lets the queries
+run."""
+
+import contextlib
+import errno
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+from spark_llm.environment import Environment
+from spark_llm.errors import CommandFailed
+from spark_llm.ports import CommandResult, Commands, Console, Quiet
+
+
+def check_output_options(log: Path | None, append: bool, quiet: Quiet) -> None:
+    """The `run` options that contradict each other (Commands.run)."""
+    if log is not None and quiet is not Quiet.NONE:
+        raise ValueError("a run with a log has nothing on the terminal to quiet")
+    if append and log is None:
+        raise ValueError("append needs a log")
+
+
+def _text(data: bytes | None) -> str:
+    return (data or b"").decode("utf-8", errors="replace")
+
+
+def _status(returncode: int) -> int:
+    """The shell's `$?`: 128 + N for a program killed by signal N, which subprocess reports as -N."""
+    return 128 - returncode if returncode < 0 else returncode
+
+
+def _cannot_start(program: str, error: OSError) -> tuple[int, str]:
+    """The shell's status and message for a program it cannot start: 127 when it is not there, else 126."""
+    if isinstance(error, FileNotFoundError):
+        return 127, f"{program}: {'No such file or directory' if '/' in program else 'command not found'}\n"
+    return 126, f"{program}: {error.strerror or error}\n"
+
+
+def _folder_error(folder: Path) -> OSError | None:
+    """What changing into `folder` fails with, checked before a program starts there; None when it can."""
+    try:
+        is_dir = stat.S_ISDIR(os.stat(folder).st_mode)
+    except OSError as error:
+        return error
+    if not is_dir:
+        return NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(folder))
+    if not os.access(folder, os.X_OK):
+        return PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(folder))
+    return None
+
+
+class SubprocessCommands:
+    """Programs run with subprocess, as the Bash script runs them: an argv (no shell), exactly the environment given
+    (or the one this was built with; os.environ is never read), output decoded as UTF-8 with undecodable bytes
+    replaced and nothing else changed (no newline translation, as `$(...)` keeps CR), and the shell's statuses."""
+
+    def __init__(self, env: Environment) -> None:
+        self._env = env
+
+    def _environment(self, env: Environment | None) -> dict[str, str]:
+        return (self._env if env is None else env).as_dict()
+
+    def query(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Environment | None = None,
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        if cwd is not None and (error := _folder_error(cwd)) is not None:
+            return CommandResult(1, "", f"cd: {cwd}: {error.strerror}\n")
+        try:
+            done = subprocess.run(
+                argv,
+                cwd=cwd,
+                env=self._environment(env),
+                input=None if input is None else input.encode(),  # None: stdin stays the caller's, as in Bash
+                capture_output=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as expired:  # killed and waited for, as timeout(1) would
+            return CommandResult(124, _text(expired.stdout), _text(expired.stderr))
+        except OSError as error:
+            status, message = _cannot_start(argv[0], error)
+            return CommandResult(status, "", message)
+        return CommandResult(_status(done.returncode), _text(done.stdout), _text(done.stderr))
+
+    def run(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Environment | None = None,
+        input: str | None = None,
+        log: Path | None = None,
+        append: bool = False,
+        quiet: Quiet = Quiet.NONE,
+        check: bool = True,
+    ) -> int:
+        check_output_options(log, append, quiet)
+        if cwd is not None and (error := _folder_error(cwd)) is not None:
+            raise error
+        # `> log 2>&1` or `>> log 2>&1`: opened here, before the program starts, which then writes into it as it runs
+        with open(log, "ab" if append else "wb") if log is not None else contextlib.nullcontext() as output:
+            stdout = output if output is not None else subprocess.DEVNULL if quiet is not Quiet.NONE else None
+            stderr = subprocess.STDOUT if output is not None else subprocess.DEVNULL if quiet is Quiet.ALL else None
+            message = ""
+            try:
+                done = subprocess.run(
+                    argv,
+                    cwd=cwd,
+                    env=self._environment(env),
+                    input=None if input is None else input.encode(),
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+                status = _status(done.returncode)
+            except OSError as error:  # the shell prints this where the program's stderr would have gone
+                status, message = _cannot_start(argv[0], error)
+                if output is not None:
+                    output.write(message.encode())
+                elif quiet is not Quiet.ALL:
+                    sys.stderr.write(message)
+                    sys.stderr.flush()
+        if check and status != 0:
+            raise CommandFailed(list(argv), status, message)
+        return status
+
+    def describe(self, text: str) -> None:
+        """Nothing: a description is printed only under dry run (DryRunCommands)."""
+
+    def which(self, name: str) -> str | None:
+        return shutil.which(name, path=os.pathsep.join(os.get_exec_path(self._env.as_dict())))
+
+
+class DryRunCommands:
+    """The Bash script under --dry-run: a run prints `+ ` and its argv joined with single spaces (Bash `run`:
+    printf '+ %s\\n' "$*") on stdout and returns 0; queries and `which` still run, through `inner`."""
+
+    def __init__(self, inner: Commands, console: Console) -> None:
+        self._inner = inner
+        self._console = console
+
+    def query(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Environment | None = None,
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        return self._inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout)
+
+    def run(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Environment | None = None,
+        input: str | None = None,
+        log: Path | None = None,
+        append: bool = False,
+        quiet: Quiet = Quiet.NONE,
+        check: bool = True,
+    ) -> int:
+        check_output_options(log, append, quiet)
+        self._console.info("+ " + " ".join(argv))
+        return 0
+
+    def describe(self, text: str) -> None:
+        self._console.info(f"+ {text}")
+
+    def which(self, name: str) -> str | None:
+        return self._inner.which(name)

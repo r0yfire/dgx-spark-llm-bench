@@ -8,6 +8,7 @@ spark-llm.sh whose behavior the method keeps.
 
 import enum
 import fnmatch
+import locale
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -56,10 +57,12 @@ class Commands(Protocol):
         input: str | None = None,
         timeout: float | None = None,
     ) -> CommandResult:
-        """Run a program that only reads, and capture its output. It runs under dry run too. Never raises for what
-        the program does: a program that is missing, cannot run or runs out of `timeout` gives returncode 127, 126 or
-        124 (the shell's and timeout(1)'s codes). A `cwd` that is not a folder is the caller's mistake and raises
-        FileNotFoundError (NotADirectoryError for a file), as subprocess does."""
+        """Run a program the Bash script calls directly rather than through its `run` helper, and capture its
+        output. It runs under dry run too, so it is for programs that only read, and for the few changes the script
+        makes under its own dry-run check (native_stop's pkill, which LinuxProcesses guards the same way). Never
+        raises: a program that is missing, cannot run or runs out of `timeout` gives returncode 127, 126 or 124 (the
+        shell's and timeout(1)'s codes), and a `cwd` that is not a folder gives returncode 1 and `cd: <cwd>: <reason>`
+        on stderr without running anything, as `( cd "$DIR" && ... )` does."""
         ...
 
     def run(
@@ -133,8 +136,10 @@ class Files(Protocol):
     def read_bytes(self, path: Path) -> bytes: ...
 
     def resolve(self, path: Path) -> Path:
-        """The path with every link followed and `.`/`..` removed (`readlink -f`); a missing tail is kept as
-        written, like `Path.resolve()`."""
+        """The path as `Path.resolve()` gives it: absolute, every link followed and `.` removed, each `..` taking
+        off the part before it once that part is resolved. From the first part that is missing (or not a folder) on,
+        the rest is kept as written, `..` still taking off a part: a missing path is not an error. A link loop raises
+        OSError (ELOOP)."""
         ...
 
     def readlink(self, path: Path) -> Path:
@@ -218,12 +223,14 @@ def glob_match(name: str, part: str) -> bool:
     return fnmatch.fnmatchcase(name, part)
 
 
-def glob_sort_key(path: Path) -> str:
-    """The order of `Files.glob` and `Files.iterdir` results, over the whole path as bash sorts a glob's expansions.
-    Bash uses the locale's collation (en_US.UTF-8 on the Spark, where `qwen-nvfp4` sorts after `qwen27b-*`); this is
-    codepoint order until an adapter needs the shell's exact order. The real adapter and MemoryFiles both use this
-    function, so they cannot disagree."""
-    return str(path)
+def glob_sort_key(path: Path) -> tuple[str, str]:
+    """The order of `Files.glob` and `Files.iterdir` results, over the whole path as bash sorts a glob's expansions:
+    by the process's collation (LC_COLLATE, which cli.main takes from the environment as bash does), so en_US.UTF-8
+    on the Spark puts `qwen-nvfp4` after `qwen27b-*` and the C locale gives codepoint order. Paths the collation
+    finds equal keep codepoint order between them. The real adapter and MemoryFiles both use this function, so they
+    cannot disagree."""
+    text = str(path)
+    return locale.strxfrm(text), text
 
 
 class Processes(Protocol):
@@ -233,8 +240,10 @@ class Processes(Protocol):
     this port: nothing else reads or writes it."""
 
     def launch(self, argv: list[str], *, cwd: Path | None, env: Environment, pid_file: Path, log: Path) -> None:
-        """Start `argv` in a new session with exactly `env`, stdin from /dev/null and stdout and stderr to `log`
-        (truncated); remove `pid_file` first, then have it written, and wait up to 5 s for it (native_launch).
+        """Start `argv` in a new session, stdin from /dev/null and stdout and stderr to `log` (truncated); remove
+        `pid_file` first, then have it written, and wait up to 5 s for it (native_launch). The server's environment
+        is exactly `env` plus PWD (the launch folder) and SHLVL=0, which native_launch's wrapper shell adds, as it
+        does in the oracle (checked on the Spark).
         Raises FileNotFoundError (NotADirectoryError for a file) before starting anything when `cwd`, or the folder
         of `log` or of `pid_file`, is missing."""
         ...
@@ -310,11 +319,15 @@ class Console(Protocol):
         ...
 
     def confirm(self, question: str) -> bool:
-        """True at once when the run has `--yes`. Otherwise print `<question> [y/N] `, read a line, and answer True
-        only for `y` or `Y`; at end of input, False (Bash `confirm`)."""
+        """True at once, reading nothing, when the run has `--yes`. Otherwise prompt `<question> [y/N] ` and read a
+        line as `ask` does, and answer True only when the reply is `y` or `Y` (Bash `confirm`). Bash's confirm tests
+        what `read` assigned even when `read` failed, so a last line without a newline still answers; end of input
+        with nothing read is False."""
         ...
 
     def ask(self, prompt: str) -> str:
-        """Print `prompt`, read one line and return it without its newline (Bash `read -r -p`). EOFError at end of
-        input, where Bash's `read` fails."""
+        """Bash `read -r -p`: print `prompt` on stderr, only when stdin is a terminal; read one line, taking nothing
+        after its newline from stdin; return it without the newline and with leading and trailing spaces and tabs
+        removed (backslashes are kept). EOFError at end of input, a last line without a newline included: Bash's
+        `read` fails there (the menu exits)."""
         ...

@@ -1,0 +1,236 @@
+"""FakeCommands: answers only an exact scripted (argv, cwd, input), runs succeed unless scripted."""
+
+from pathlib import Path
+
+import pytest
+
+from spark_llm.environment import Environment
+from spark_llm.errors import CommandFailed
+from spark_llm.ports import CommandResult, Quiet
+from tests.fakes import DescribeCall, FakeCommands, QueryCall, RunCall, WhichCall
+
+UNSCRIPTED = pytest.fail.Exception  # what a strict fake raises: a test failure, never caught by `except Exception`
+
+
+def test_fake_commands_exact_argv_only() -> None:
+    commands = FakeCommands()
+    commands.answer(["docker", "image", "inspect", "img:1"], "sha256:abc\n", repeat=True)
+
+    result = commands.query(["docker", "image", "inspect", "img:1"])
+
+    assert result == CommandResult(returncode=0, stdout="sha256:abc\n", stderr="")
+    for near in (
+        ["docker", "image", "inspect"],  # a prefix
+        ["docker", "image", "inspect", "img:1", "--format", "{{.Id}}"],  # a longer argv
+        ["docker", "image", "inspect", "img:2"],  # one argument different
+        ["docker image inspect img:1"],  # the same words as one string
+    ):
+        with pytest.raises(UNSCRIPTED, match="unscripted query"):
+            commands.query(near)
+
+
+def test_fake_commands_unscripted_query_names_the_argv() -> None:
+    commands = FakeCommands()
+
+    with pytest.raises(UNSCRIPTED, match=r"unscripted query: \['git', '-C', '/src dir', 'rev-parse', 'HEAD'\]"):
+        commands.query(["git", "-C", "/src dir", "rev-parse", "HEAD"])
+
+    assert commands.calls == [
+        QueryCall(argv=["git", "-C", "/src dir", "rev-parse", "HEAD"], cwd=None, env=None, input=None, timeout=None)
+    ]
+
+
+def test_fake_commands_reports_unused() -> None:
+    commands = FakeCommands()
+    commands.answer(["docker", "ps"], "llm-qwen\n")
+    commands.answer(["nvidia-smi"], "GB10\n", repeat=True)
+    commands.answer(["df", "-B1", "/data"], "1\n")
+    commands.answer(["df", "-B1", "/data"], "2\n")
+    commands.run_returns(["docker", "pull", "img:1"], 1)
+
+    commands.query(["docker", "ps"])
+    commands.query(["df", "-B1", "/data"])
+
+    assert commands.unused() == [
+        ("query", ["nvidia-smi"], None, None),
+        ("query", ["df", "-B1", "/data"], None, None),
+        ("run", ["docker", "pull", "img:1"], None, None),
+    ]
+
+
+def test_fake_commands_answers_in_order_then_fails() -> None:
+    commands = FakeCommands()
+    commands.answer(["curl", "-s", "http://127.0.0.1:8000/v1/models"], returncode=7)
+    commands.answer(["curl", "-s", "http://127.0.0.1:8000/v1/models"], '{"data": []}')
+    argv = ["curl", "-s", "http://127.0.0.1:8000/v1/models"]
+
+    assert commands.query(argv).returncode == 7
+    assert commands.query(argv).stdout == '{"data": []}'
+    with pytest.raises(UNSCRIPTED, match=r"asked 3 times, 2 answers scripted"):
+        commands.query(argv)
+    assert commands.unused() == []
+
+
+def test_fake_commands_a_repeating_answer_is_the_last_one() -> None:
+    commands = FakeCommands()
+    commands.answer(["pgrep", "-s", "42"], returncode=0)
+    commands.answer(["pgrep", "-s", "42"], returncode=1, repeat=True)
+
+    assert [commands.query(["pgrep", "-s", "42"]).returncode for _ in range(4)] == [0, 1, 1, 1]
+    with pytest.raises(ValueError, match="repeats"):
+        commands.answer(["pgrep", "-s", "42"], returncode=0)
+
+
+def test_fake_commands_records_queries_with_their_context() -> None:
+    commands = FakeCommands()
+    commands.answer(["git", "rev-parse", "HEAD"], "abc\n", cwd=Path("/src"), input="x")
+    env = Environment.inherit({"PATH": "/usr/bin"})
+
+    commands.query(["git", "rev-parse", "HEAD"], cwd=Path("/src"), env=env, input="x", timeout=5.0)
+
+    assert commands.queries == [
+        QueryCall(argv=["git", "rev-parse", "HEAD"], cwd=Path("/src"), env=env, input="x", timeout=5.0)
+    ]
+
+
+TF_DIR = Path("/home/spark-llm/tensorfold")
+SHA_CHECK = ["sha256sum", "-c", "--quiet", "-"]
+
+
+def test_fake_commands_match_cwd_and_input_exactly() -> None:
+    # spark-llm.sh 865: ( cd "$TF_DIR" && printf '%s  %s\n' "$TF_SHA256" "$a" | sha256sum -c --quiet - )
+    pin = "ab" * 32
+    commands = FakeCommands()
+    commands.answer(SHA_CHECK, cwd=TF_DIR, input=f"{pin}  tf.tar.gz\n", repeat=True)
+    commands.answer(["git", "rev-parse", "HEAD"], "abc\n", repeat=True)  # no cwd, no input
+
+    assert commands.query(SHA_CHECK, cwd=TF_DIR, input=f"{pin}  tf.tar.gz\n").returncode == 0
+    for cwd, stdin in (
+        (TF_DIR, f"{'cd' * 32}  tf.tar.gz\n"),  # another pin
+        (TF_DIR, None),  # no input at all
+        (Path("/home/spark-llm/velogb10"), f"{pin}  tf.tar.gz\n"),  # another folder
+        (None, f"{pin}  tf.tar.gz\n"),
+    ):
+        with pytest.raises(UNSCRIPTED, match="unscripted query"):
+            commands.query(SHA_CHECK, cwd=cwd, input=stdin)
+    with pytest.raises(UNSCRIPTED, match="unscripted query"):
+        commands.query(["git", "rev-parse", "HEAD"], input="")  # a script without input never answers one with it
+    with pytest.raises(UNSCRIPTED, match="unscripted query"):
+        commands.query(["git", "rev-parse", "HEAD"], cwd=Path("/src"))
+
+
+def test_fake_commands_unscripted_query_shows_the_near_misses() -> None:
+    commands = FakeCommands()
+    commands.answer(SHA_CHECK, cwd=TF_DIR, input="pin  a\n")
+
+    with pytest.raises(UNSCRIPTED) as raised:
+        commands.query(SHA_CHECK, cwd=TF_DIR, input="other  a\n")
+
+    message = str(raised.value)
+    assert "cwd=PosixPath('/home/spark-llm/tensorfold') input='other  a\\n'" in message
+    assert "scripted for this argv: cwd=PosixPath('/home/spark-llm/tensorfold') input='pin  a\\n'" in message
+
+
+def test_fake_commands_run_returns_matches_cwd_and_input() -> None:
+    commands = FakeCommands()
+    commands.run_returns(["make", "install"], 2, cwd=Path("/src/a"))
+
+    assert commands.run(["make", "install"], cwd=Path("/src/b")) == 0  # unmatched: an unscripted run succeeds
+    assert commands.unused() == [("run", ["make", "install"], Path("/src/a"), None)]
+    assert commands.run(["make", "install"], cwd=Path("/src/a"), check=False) == 2
+    assert commands.unused() == []
+
+
+def test_fake_commands_records_runs() -> None:
+    commands = FakeCommands()
+    env = Environment.inherit({"PATH": "/usr/bin"}).with_(VLLM_API_KEY="k")
+    argv = ["docker", "build", "-t", "img", "."]
+
+    assert commands.run(argv, cwd=Path("/src"), env=env, log=Path("/logs/build.log"), append=True) == 0
+    commands.run(["docker", "rm", "-f", "llm-qwen"], quiet=Quiet.ALL, check=False)
+    commands.run(["tee", "/x"], input="text\n")
+
+    first, second, third = commands.runs
+    assert first == RunCall(
+        argv=argv,
+        cwd=Path("/src"),
+        env=env,
+        input=None,
+        log=Path("/logs/build.log"),
+        append=True,
+        quiet=Quiet.NONE,
+        check=True,
+    )
+    assert first.env is not None
+    assert first.env.names() == ["PATH", "VLLM_API_KEY"]
+    assert (second.quiet, second.check, second.env) == (Quiet.ALL, False, None)
+    assert third.input == "text\n"
+
+
+def test_fake_commands_records_a_copy_of_the_argv() -> None:
+    commands = FakeCommands()
+    argv = ["docker", "ps"]
+
+    commands.run(argv)
+    argv.append("-a")
+
+    assert commands.runs[0].argv == ["docker", "ps"]
+
+
+def test_fake_commands_run_with_check_raises_on_failure() -> None:
+    commands = FakeCommands()
+    commands.run_returns(["docker", "pull", "img:1"], 1, stderr="denied\n")
+    commands.run_returns(["docker", "pull", "img:1"], 125)
+
+    with pytest.raises(CommandFailed) as raised:
+        commands.run(["docker", "pull", "img:1"])
+
+    assert raised.value.argv == ["docker", "pull", "img:1"]
+    assert (raised.value.returncode, raised.value.stderr) == (1, "denied\n")
+    assert commands.run(["docker", "pull", "img:1"], check=False) == 125
+    assert commands.run(["docker", "pull", "img:1"]) == 0  # nothing scripted for a run: it succeeds
+    assert len(commands.runs) == 3
+
+
+def test_fake_commands_run_refuses_contradictory_output_options() -> None:
+    commands = FakeCommands()
+
+    with pytest.raises(ValueError, match="quiet"):
+        commands.run(["make"], log=Path("/logs/make.log"), quiet=Quiet.STDOUT)
+    with pytest.raises(ValueError, match="append"):
+        commands.run(["make"], append=True)
+    assert commands.runs == []
+
+
+def test_fake_commands_query_and_run_are_scripted_apart() -> None:
+    commands = FakeCommands()
+    commands.run_returns(["docker", "ps"], 0)
+
+    with pytest.raises(UNSCRIPTED, match="unscripted query"):
+        commands.query(["docker", "ps"])
+
+
+def test_fake_commands_describe_and_which() -> None:
+    commands = FakeCommands(which={"docker": "/usr/bin/docker"})
+
+    commands.describe("check sha256 of /x is abc")
+
+    assert commands.which("docker") == "/usr/bin/docker"
+    assert commands.which("uv") is None
+    assert commands.descriptions == ["check sha256 of /x is abc"]
+    assert commands.calls == [
+        DescribeCall(text="check sha256 of /x is abc"),
+        WhichCall(name="docker"),
+        WhichCall(name="uv"),
+    ]
+
+
+def test_fake_commands_keeps_one_ordered_trace() -> None:
+    commands = FakeCommands()
+    commands.answer(["docker", "ps"], "")
+
+    commands.run(["docker", "stop", "x"])
+    commands.query(["docker", "ps"])
+    commands.describe("done")
+
+    assert [type(call).__name__ for call in commands.calls] == ["RunCall", "QueryCall", "DescribeCall"]

@@ -8,19 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from spark_llm.core.allowlists import NATIVE, RECIPE
 from spark_llm.environment import Environment
 from spark_llm.ports import Quiet
 from tests.fakes import RunCall
-
-# The allow-lists of spark-llm.sh, used here as data: scrub_env (native engines) and vf_env_keep (serve.sh, run.sh).
-SCRUB_NAMES = frozenset(
-    {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "LD_LIBRARY_PATH"}
-    | {"OMP_NUM_THREADS"}
-)
-SCRUB_PREFIXES = ("LC_", "XDG_", "CUDA_", "NVIDIA_", "NCCL_", "CUBLAS_", "PYTORCH_", "TORCH_", "TRITON_", "PYTHON")
-SCRUB_PREFIXES += ("STRATA_", "TENSORFOLD_")
-VF_NAMES = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR"})
-VF_PREFIXES = ("LC_", "DOCKER_")
 
 
 def test_environment_scrub_keeps_only_allowed() -> None:
@@ -41,7 +32,7 @@ def test_environment_scrub_keeps_only_allowed() -> None:
         "CC": "dropped",
     }
 
-    native = Environment.scrubbed(source, names=SCRUB_NAMES, prefixes=SCRUB_PREFIXES)
+    native = Environment.scrubbed(source, names=NATIVE.names, prefixes=NATIVE.prefixes)
 
     assert native.names() == [
         "CUDA_VISIBLE_DEVICES",
@@ -55,7 +46,9 @@ def test_environment_scrub_keeps_only_allowed() -> None:
     ]
     assert native.as_dict() == {name: source[name] for name in native.names()}
 
-    vf = Environment.scrubbed(source | {"DOCKER_HOST": "unix:///run/docker.sock"}, names=VF_NAMES, prefixes=VF_PREFIXES)
+    vf = Environment.scrubbed(
+        source | {"DOCKER_HOST": "unix:///run/docker.sock"}, names=RECIPE.names, prefixes=RECIPE.prefixes
+    )
 
     assert vf.names() == ["DOCKER_HOST", "HOME", "LC_", "LC_ALL", "PATH"]
 

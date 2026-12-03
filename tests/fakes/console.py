@@ -24,7 +24,8 @@ class _Prompt:
 class FakeConsole:
     """Records every line and prompt. Prompts are answered from a script, in order, and each scripted answer names
     the question it answers; a prompt the script does not expect next fails the test. With `yes`, as with `--yes`,
-    every confirm is True without a script."""
+    every confirm is True without a script. A scripted reply is the line as typed: `ask` returns it with leading and
+    trailing spaces and tabs removed, as `read -r` does."""
 
     def __init__(self, *, yes: bool = False) -> None:
         self.lines: list[ConsoleLine] = []
@@ -35,7 +36,9 @@ class FakeConsole:
         self._script.append(_Prompt("confirm", question, answer))
 
     def script_ask(self, prompt: str, reply: str | None) -> None:
-        """`reply` None: the input ends there (ask raises EOFError)."""
+        """`reply` None: the input ends there (ask raises EOFError), as it does after a last line without a newline."""
+        if reply is not None and "\n" in reply:
+            raise ValueError("a scripted reply is one line, without its newline")
         self._script.append(_Prompt("ask", prompt, reply))
 
     def texts(self, *kinds: ConsoleKind) -> list[str]:
@@ -67,7 +70,7 @@ class FakeConsole:
         if reply is None:
             raise EOFError
         assert isinstance(reply, str)
-        return reply
+        return reply.strip(" \t")
 
     def _next(self, kind: Literal["confirm", "ask"], text: str) -> _Prompt:
         if not self._script:

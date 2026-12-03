@@ -1,6 +1,8 @@
 """The spark-llm command line."""
 
 import argparse
+import contextlib
+import locale
 import sys
 from collections.abc import Callable, Sequence
 
@@ -30,6 +32,10 @@ def _dispatch(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run spark-llm and return its exit status."""
+    # Sort names as bash sorts a glob's expansions: by the collation the environment names (ports.glob_sort_key).
+    # Bash falls back to the C locale when that one is not installed, and so does this.
+    with contextlib.suppress(locale.Error):
+        locale.setlocale(locale.LC_COLLATE, "")
     parser = build_parser()
     try:
         args = parser.parse_args(argv)

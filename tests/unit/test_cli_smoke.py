@@ -1,13 +1,23 @@
 """Smoke tests for the command line entry point and its error contract."""
 
 import argparse
+import locale
 import runpy
 import sys
+from collections.abc import Iterator
 
 import pytest
 
 from spark_llm import __version__, cli
 from spark_llm.errors import CommandFailed, SparkLlmError, UsageError
+
+
+@pytest.fixture(autouse=True)
+def keep_collation() -> Iterator[None]:
+    """main() sets the process's collation from the environment; put the test session's back afterwards."""
+    before = locale.setlocale(locale.LC_COLLATE)
+    yield
+    locale.setlocale(locale.LC_COLLATE, before)
 
 
 def test_version_flag_prints_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -64,3 +74,29 @@ def test_module_entry_point_prints_version(monkeypatch: pytest.MonkeyPatch, caps
 
 def test_dispatch_runs_the_command_handler() -> None:
     assert cli._dispatch(argparse.Namespace(handler=lambda _args: 7)) == 7
+
+
+def test_main_takes_the_collation_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Bash sorts a glob's expansions with the locale's collation (LC_COLLATE); glob_sort_key follows the process's.
+    calls: list[tuple[int, str | None]] = []
+
+    def setlocale(category: int, value: str | None = None) -> str:
+        calls.append((category, value))
+        return "C"
+
+    monkeypatch.setattr(locale, "setlocale", setlocale)
+
+    assert cli.main(["--version"]) == 0
+    assert calls[0] == (locale.LC_COLLATE, "")
+
+
+def test_main_keeps_the_c_collation_when_the_locale_is_missing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def setlocale(category: int, value: str | None = None) -> str:
+        raise locale.Error("unsupported locale setting")
+
+    monkeypatch.setattr(locale, "setlocale", setlocale)
+
+    assert cli.main(["--version"]) == 0
+    assert capsys.readouterr().out == f"spark-llm {__version__}\n"
