@@ -15,13 +15,15 @@ Record kinds (canonical form, every value normalized):
 
 Placeholders: {BASE} {HOME} {WORK} {REPO} {SIDE} (the side's folders), {KEY} (its API key), {HOSTIP} (the host's
 address in the world), {TS} (the world's clock in any of the oracle's formats), {PID:token} and {START:token} (the
-harness's dummy processes).
+harness's dummy processes). The package's own copy of auth-proxy.py (spark_llm/core/data/auth-proxy.py) shows as the
+oracle's, {REPO}/auth-proxy.py: the one path where the two tools name the same file differently.
 """
 
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from spark_llm.core.proxy import SCRIPT as PACKAGE_PROXY
 from tests.parity import materialize
 from tests.parity import scenario as scenarios
 from tests.parity.stubs import helpers
@@ -55,6 +57,7 @@ class Tokens:
     ) -> Tokens:
         values = {value: name for name, value in side.placeholders().items()}
         values[str(side.root / "machine")] = ""  # the machine overlay (bash_runner.sh): its paths are the machine's
+        values[str(PACKAGE_PROXY)] = "{REPO}/auth-proxy.py"  # the package's copy, named as the oracle names its own
         if key:
             values[key] = "{KEY}"
         values[scenarios.HOSTIP] = "{HOSTIP}"

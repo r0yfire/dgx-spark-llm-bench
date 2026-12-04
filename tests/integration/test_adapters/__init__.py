@@ -19,7 +19,7 @@ from tests.unit.test_allowlists import ORACLE_SCRIPT
 LINUX = pytest.mark.skipif(sys.platform != "linux", reason="needs Linux: /proc, setsid, pgrep and ss")
 PYTHON = sys.executable
 BASH = shutil.which("bash") or "/bin/bash"
-REPO = ORACLE_SCRIPT.parent
+ORACLE_DIR = ORACLE_SCRIPT.parent  # tests/oracle/: the oracle's scripts (a folder any subprocess may run in)
 PATH_ONLY = Environment({"PATH": os.environ["PATH"]})
 
 

@@ -146,6 +146,24 @@ def test_launch_gives_the_server_what_the_oracle_gives(real: Real, marker: str) 
 
 
 @LINUX
+def test_launch_replaces_a_stale_pid_file_and_returns_once_it_names_the_new_server(real: Real, marker: str) -> None:
+    # native_launch: rm -f "$pidf" first, then wait for the wrapper to write it. A stale file left in place would end
+    # the wait at once, before the new server's PID is in it, so the start would find the old one.
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    pid_file = real.home / ".dummy.pid"
+    pid_file.write_text(f"{gone.pid} 12345\n")
+
+    real.processes.launch(sleeper(marker), cwd=real.home, env=PATH_ONLY, pid_file=pid_file, log=real.home / "d.log")
+    named = pid_file.read_text()  # read the moment launch returns
+
+    pid = int(named.split()[0])
+    assert pid != gone.pid
+    assert named == f"{pid} {start_time(pid)}\n"
+    assert real.processes.pid_of(pid_file, marker) == pid
+
+
+@LINUX
 def test_pid_of_rejects_wrong_marker(real: Real, marker: str) -> None:
     pid, pid_file = real.launch(sleeper(marker))
 

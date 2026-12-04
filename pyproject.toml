@@ -34,6 +34,9 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.mypy]
 files = ["src", "tests/fakes"]
+# The package's byte copies of the oracle's standalone scripts keep their form: it runs them as programs and never
+# imports them, and they are not typed. Regular expressions on the paths mypy finds under `files`, from the repo root.
+exclude = ['^src/(.+/)?auth-proxy\.py$', '^src/(.+/)?speedtest\.py$']
 python_version = "3.15"
 strict = true
 plugins = ["pydantic.mypy"]

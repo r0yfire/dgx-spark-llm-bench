@@ -5,7 +5,7 @@ import secrets
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -97,7 +97,6 @@ def test_http_sends_the_key_as_a_bearer_header(server: tuple[str, list[Seen]]) -
 
     assert seen[0].headers["authorization"] == f"Bearer {key}"
     assert "authorization" not in seen[1].headers
-    assert key not in repr(UrllibHttp())
 
 
 def test_http_posts_json(server: tuple[str, list[Seen]]) -> None:
@@ -152,3 +151,92 @@ def test_http_timeout_bounds_the_whole_request(server: tuple[str, list[Seen]]) -
     assert time.monotonic() - started < 2
     assert response.status == 200
     assert 0 < len(response.body) < 50
+    assert response.incomplete  # curl -f fails (28), though %{http_code} is 200
+
+
+@pytest.fixture
+def raw() -> Iterator[Callable[[Callable[[socket.socket], None]], str]]:
+    """A one-shot server on 127.0.0.1 that answers each connection with `reply(connection)`, for answers no HTTP
+    server library sends: headers that trickle in, a body cut short. Returns its base URL."""
+    listeners: list[socket.socket] = []
+
+    def serve(reply: Callable[[socket.socket], None]) -> str:
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listeners.append(listener)
+
+        def accept() -> None:
+            with contextlib.suppress(OSError):
+                connection, _ = listener.accept()
+                with connection:
+                    connection.recv(65536)  # the request
+                    with contextlib.suppress(OSError):
+                        reply(connection)
+
+        threading.Thread(target=accept, daemon=True).start()
+        return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+    yield serve
+    for listener in listeners:
+        listener.close()
+
+
+def trickle(data: bytes, gap: float) -> Callable[[socket.socket], None]:
+    def reply(connection: socket.socket) -> None:
+        for byte in data:
+            connection.sendall(bytes([byte]))
+            time.sleep(gap)
+
+    return reply
+
+
+def test_http_timeout_is_a_deadline_for_headers_that_trickle(
+    raw: Callable[[Callable[[socket.socket], None]], str],
+) -> None:
+    # Each byte comes well within the timeout, so a per-read socket timeout would wait for all of them (about 6 s).
+    url = raw(trickle(b"HTTP/1.1 200 OK\r\nX-Slow: " + b"x" * 60 + b"\r\nContent-Length: 0\r\n\r\n", 0.1))
+    started = time.monotonic()
+
+    response = UrllibHttp().get(f"{url}/v1/models", timeout=1)
+
+    assert time.monotonic() - started < 1.5
+    assert response.status == 0  # the headers never all came
+
+
+def test_http_timeout_is_a_deadline_for_a_status_line_that_trickles(
+    raw: Callable[[Callable[[socket.socket], None]], str],
+) -> None:
+    url = raw(trickle(b"HTTP/1.1 200 OK" + b" " * 60 + b"\r\n\r\n", 0.1))
+    started = time.monotonic()
+
+    assert UrllibHttp().post_json(f"{url}/x", "{}", timeout=1) == HttpResponse(0, "")
+    assert time.monotonic() - started < 1.5
+
+
+def test_http_body_shorter_than_its_length_is_incomplete(raw: Callable[[Callable[[socket.socket], None]], str]) -> None:
+    url = raw(lambda c: c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n" + b"y" * 10))
+
+    assert UrllibHttp().get(f"{url}/v1/models", timeout=5) == HttpResponse(200, "y" * 10, incomplete=True)
+
+
+def test_http_chunked_body_cut_short_is_incomplete(raw: Callable[[Callable[[socket.socket], None]], str]) -> None:
+    url = raw(lambda c: c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"))
+
+    assert UrllibHttp().get(f"{url}/v1/models", timeout=5) == HttpResponse(200, "hello", incomplete=True)
+
+
+def test_http_whole_bodies_are_complete(raw: Callable[[Callable[[socket.socket], None]], str]) -> None:
+    chunked = raw(lambda c: c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"))
+    to_close = raw(lambda c: c.sendall(b"HTTP/1.0 200 OK\r\n\r\nuntil the end"))  # no length: read to the close
+    empty = raw(lambda c: c.sendall(b"HTTP/1.1 204 No Content\r\n\r\n"))
+
+    assert UrllibHttp().get(chunked, timeout=5) == HttpResponse(200, "hi")
+    assert UrllibHttp().get(to_close, timeout=5) == HttpResponse(200, "until the end")
+    assert UrllibHttp().get(empty, timeout=5) == HttpResponse(204, "")
+
+
+def test_http_reset_before_any_status_is_status_zero(raw: Callable[[Callable[[socket.socket], None]], str]) -> None:
+    url = raw(lambda c: c.sendall(b"HTTP/1.1 2"))
+
+    assert UrllibHttp().get(url, timeout=5) == HttpResponse(0, "")

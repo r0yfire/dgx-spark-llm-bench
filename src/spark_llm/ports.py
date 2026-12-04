@@ -37,10 +37,14 @@ class Quiet(enum.Enum):
 
 @dataclass(frozen=True)
 class HttpResponse:
-    """`status` 0 means no HTTP response at all (refused, reset or timed out), as curl's `%{http_code}` is 000."""
+    """`status` 0 means no HTTP response at all (refused, reset or timed out), as curl's `%{http_code}` is 000.
+    `incomplete` means a status line came but not the whole body (the server closed or reset the connection before
+    the end, or the time ran out): curl's `%{http_code}` is that status, but `curl -f` fails (exit 18, 28 or 56).
+    `body` is then the part that came."""
 
     status: int
     body: str
+    incomplete: bool = False
 
 
 class Commands(Protocol):

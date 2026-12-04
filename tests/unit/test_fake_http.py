@@ -6,6 +6,7 @@ import pytest
 
 from spark_llm.ports import HttpResponse
 from tests.fakes import FakeHttp, Request
+from tests.fakes.http import HiddenKey
 
 UNSCRIPTED = pytest.fail.Exception  # what a strict fake raises: a test failure, never caught by `except Exception`
 
@@ -78,7 +79,7 @@ def test_fake_http_a_keyed_request_never_takes_a_keyless_answer() -> None:
     http.post_json(CHAT, "{}", key=WRONG_KEY, timeout=60)
     with pytest.raises(UNSCRIPTED, match=r"unscripted request: GET .*/v1/models without a key"):
         http.get("http://127.0.0.1:8000/v1/models", timeout=5)
-    assert http.unused() == [("POST", CHAT, None), ("GET", "http://127.0.0.1:8000/v1/models", key)]
+    assert http.unused() == [("POST", CHAT, None), ("GET", "http://127.0.0.1:8000/v1/models", HiddenKey(key))]
 
 
 def test_fake_http_refuses_a_bearer_value_in_headers() -> None:
@@ -94,3 +95,39 @@ def test_fake_http_repeating_answer() -> None:
     http.answer("GET", "http://h/health", 0, repeat=True)
 
     assert [http.get("http://h/health", timeout=1).status for _ in range(3)] == [0, 0, 0]
+
+
+def test_fake_http_scripts_a_body_cut_short() -> None:
+    http = FakeHttp()
+    http.answer("POST", CHAT, 200, '{"cho', incomplete=True)
+
+    assert http.post_json(CHAT, "{}", timeout=600) == HttpResponse(200, '{"cho', incomplete=True)
+
+
+def test_fake_http_never_shows_a_key() -> None:
+    # unused(), the repeat-answer error and a recorded request's repr show a fingerprint of the key, never the key
+    key = secrets.token_hex(16)
+    http = FakeHttp()
+    http.answer("GET", "http://127.0.0.1:8000/v1/models", 200, key=key, repeat=True)
+    http.answer("POST", CHAT, 200, key=key)
+    http.get("http://127.0.0.1:8000/v1/models", key=key, timeout=5)
+
+    with pytest.raises(ValueError, match="already has an answer that repeats") as raised:
+        http.answer("GET", "http://127.0.0.1:8000/v1/models", 200, key=key)
+    shown = [str(raised.value), repr(http.unused()), str(http.unused()), repr(http.requests), str(http.requests)]
+
+    hidden = all(key not in text for text in shown)
+    assert hidden
+    assert all("sha256:" in text for text in shown)
+    assert http.unused() == [("POST", CHAT, HiddenKey(key))]
+    found = http.requests[0].key == key  # still equal to the key itself
+    assert found
+    assert http.requests == [Request("GET", "http://127.0.0.1:8000/v1/models", key, None, {}, 5)]
+
+
+def test_fake_http_key_fingerprints_tell_keys_apart() -> None:
+    one, other = secrets.token_hex(16), secrets.token_hex(16)
+
+    assert repr(Request("GET", "u", one, None, {}, 1)) != repr(Request("GET", "u", other, None, {}, 1))
+    assert repr(Request("GET", "u", one, None, {}, 1)) == repr(Request("GET", "u", one, None, {}, 1))
+    assert "key=None" in repr(Request("GET", "u", None, None, {}, 1))

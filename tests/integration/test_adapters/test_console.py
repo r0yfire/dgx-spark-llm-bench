@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from spark_llm.adapters import TerminalConsole
-from tests.integration.test_adapters import BASH, PYTHON, REPO
+from tests.integration.test_adapters import BASH, ORACLE_DIR, PYTHON
 from tests.unit.test_allowlists import oracle_function
 
 ASK = """
@@ -38,7 +38,7 @@ def bash_confirm() -> str:
 
 def both(python: str, bash: str, typed: bytes, *args: str) -> tuple[subprocess.CompletedProcess[bytes], ...]:
     runs = ([PYTHON, "-c", python, *args], [BASH, "-c", bash, "_", *args])
-    return tuple(subprocess.run(argv, input=typed, capture_output=True, cwd=REPO, timeout=30) for argv in runs)
+    return tuple(subprocess.run(argv, input=typed, capture_output=True, cwd=ORACLE_DIR, timeout=30) for argv in runs)
 
 
 @pytest.mark.parametrize("typed", [b"4\n", b" \t4 \t\n", b"a\\b  c\n", b"4", b"", b"a\nb\n", b"\n\nx\n", b"\tq"])
@@ -72,7 +72,9 @@ def with_a_terminal(argv: list[str], typed: bytes) -> bytes:
     """stderr of `argv` run with a terminal as its stdin."""
     controller, terminal = pty.openpty()
     try:
-        process = subprocess.Popen(argv, stdin=terminal, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=REPO)
+        process = subprocess.Popen(
+            argv, stdin=terminal, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=ORACLE_DIR
+        )
         os.write(controller, typed)
         _, err = process.communicate(timeout=30)
     finally:
