@@ -15,7 +15,8 @@ import pytest
 from spark_llm.core.containers import LABEL, Containers, legacy_names
 from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.ports import Quiet
-from tests.fakes import ConsoleLine, RunCall
+from tests.fakes import ConsoleLine, FakeCommands, RunCall
+from tests.integration.test_containers import BUSYBOX, OwnContainers
 from tests.unit.machine import Machine, machine, registry
 from tests.unit.oracle_shell import oracle_calls
 
@@ -292,3 +293,58 @@ def test_queries_are_the_oracles_as_recorded_on_the_spark() -> None:
 
     assert len(present) == 5 and len(with_id) == 6
     assert {tuple(query.argv) for query in m.commands.queries} <= {tuple(argv) for argv in argvs}
+
+
+# ---------------------------------------------------------------- the integration test's own containers
+
+# tests/integration/test_containers.py may remove only containers its own `docker run` created (ruling R10-4): it
+# records the ID `docker run -d` printed, only once the run succeeded, and removes by that ID.
+OWN = "spark-llm-it-0123456789ab"
+CONTAINER_ID = "c0ffee" * 10 + "c0ff"
+
+
+def own_run(name: str, script: str) -> list[str]:
+    return ["docker", "run", "-d", "--name", name, "--label", LABEL, BUSYBOX, "sh", "-c", script]
+
+
+def test_own_containers_remove_nothing_when_their_run_fails() -> None:
+    # A container of that name is already there (a leftover of an earlier run, say): docker run refuses with 125 and
+    # creates nothing, so the teardown must not remove the one that was there.
+    commands = FakeCommands()
+    conflict = f'docker: Error response from daemon: Conflict. The container name "/{OWN}" is already in use.\n'
+    commands.answer(own_run(OWN, "sleep 600"), stderr=conflict, returncode=125)
+    own = OwnContainers(commands)
+
+    with pytest.raises(AssertionError, match="docker run failed"):
+        own.start(OWN, "sleep 600")
+    own.remove_all()
+
+    assert own.ids == []
+    assert [query.argv[:2] for query in commands.queries] == [["docker", "run"]]  # no docker rm at all
+    assert commands.runs == []
+
+
+def test_own_containers_remove_by_the_id_their_run_printed() -> None:
+    commands = FakeCommands()
+    commands.answer(own_run(OWN, "sleep 600"), f"{CONTAINER_ID}\n")
+    commands.answer(["docker", "rm", "-f", CONTAINER_ID], f"{CONTAINER_ID}\n")
+    own = OwnContainers(commands)
+
+    assert own.start(OWN, "sleep 600") == CONTAINER_ID
+    own.remove_all()
+
+    assert [query.argv for query in commands.queries][1:] == [["docker", "rm", "-f", CONTAINER_ID]]  # never by name
+    assert commands.unused() == []
+
+
+def test_own_containers_record_nothing_from_a_run_that_printed_no_id() -> None:
+    commands = FakeCommands()
+    commands.answer(own_run(OWN, "true"), "WARNING: something\n")
+    own = OwnContainers(commands)
+
+    with pytest.raises(AssertionError, match="no container ID"):
+        own.start(OWN, "true")
+    own.remove_all()
+
+    assert own.ids == []
+    assert len(commands.queries) == 1

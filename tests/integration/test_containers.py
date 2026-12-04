@@ -3,11 +3,13 @@ the test's own.
 
 The Spark serves a model in a container while the gate runs, so these tests act only on what they create: each
 container has a name unique to the run (`spark-llm-it-<random>`), the label spark-llm=1 a model server gets, and runs
-busybox at a pinned digest; it is removed by that name afterwards, a failed test included. ours() is read against the
-real daemon, and only the test's own name is looked for in it: nothing else it lists is touched. The only image
+busybox at a pinned digest. It is removed afterwards, a failed test included, by the ID its own `docker run` printed,
+so a run that failed (a container of that name already there) removes nothing (OwnContainers). ours() is read against
+the real daemon, and only the test's own name is looked for in it: nothing else it lists is touched. The only image
 pulled is that busybox."""
 
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -22,7 +24,7 @@ from spark_llm.core.containers import LABEL, Containers
 from spark_llm.core.context import Ctx
 from spark_llm.environment import Environment
 from spark_llm.paths import StatePaths
-from spark_llm.ports import Quiet
+from spark_llm.ports import Commands
 from spark_llm.registry import Registry
 from spark_llm.settings import Settings
 from tests.fakes import ConsoleLine, FakeConsole
@@ -50,24 +52,45 @@ def docker(tmp_path: Path) -> tuple[Containers, Ctx, FakeConsole]:
     return Containers(ctx), ctx, console
 
 
+class OwnContainers:
+    """The containers a test started, known by the ID its own `docker run -d` printed: recorded only once that run
+    succeeded, and removed afterwards by that ID, never by name. A run that fails (a container of that name already
+    there: 125, nothing created) records nothing, so whatever was there is never removed (ruling R10-4)."""
+
+    def __init__(self, commands: Commands) -> None:
+        self._commands = commands
+        self.ids: list[str] = []
+
+    def start(self, name: str, script: str) -> str:
+        """A container of the test's own, labeled as a model server is (docker run -d --name <name> --label
+        spark-llm=1), running `script` in busybox; its ID."""
+        argv = ["docker", "run", "-d", "--name", name, "--label", LABEL, BUSYBOX, "sh", "-c", script]
+        result = self._commands.query(argv)
+        if result.returncode != 0:
+            raise AssertionError(f"docker run failed ({result.returncode}): {result.stderr.strip()}")
+        printed = result.stdout.strip()
+        if re.fullmatch(r"[0-9a-f]{64}", printed) is None:
+            raise AssertionError(f"docker run printed no container ID: {printed!r}")
+        self.ids.append(printed)
+        return printed
+
+    def remove_all(self) -> None:
+        """Remove every container this test started, by its ID (`docker rm -f <id>`; one already gone is fine)."""
+        for container_id in self.ids:
+            self._commands.query(["docker", "rm", "-f", container_id], timeout=60)
+
+
 @pytest.fixture
-def own_names() -> Iterator[Callable[[], str]]:
-    """New container names unique to this run; each one made is removed afterwards by its name, and nothing else."""
-    made: list[str] = []
-
-    def name() -> str:
-        made.append(f"spark-llm-it-{secrets.token_hex(6)}")
-        return made[-1]
-
-    yield name
-    for own in made:
-        subprocess.run(["docker", "rm", "-f", own], capture_output=True, timeout=60, check=False)
+def own(docker: tuple[Containers, Ctx, FakeConsole]) -> Iterator[OwnContainers]:
+    """The test's own containers, removed afterwards (a failed test included), and nothing else."""
+    started = OwnContainers(docker[1].cmd)
+    yield started
+    started.remove_all()
 
 
-def start(ctx: Ctx, name: str, script: str) -> None:
-    """A container of the test's own, labeled as a model server is (docker run -d --name <name> --label spark-llm=1)."""
-    argv = ["docker", "run", "-d", "--name", name, "--label", LABEL, BUSYBOX, "sh", "-c", script]
-    ctx.cmd.run(argv, quiet=Quiet.STDOUT)
+def unique_name() -> str:
+    """A container name unique to this run."""
+    return f"spark-llm-it-{secrets.token_hex(6)}"
 
 
 def eventually(check: Callable[[], bool], seconds: float = 30.0) -> bool:
@@ -85,9 +108,9 @@ def oracle_logs(name: str, lines: int) -> str:
     return subprocess.run(["bash", "-c", script, "_", str(lines), name], capture_output=True, text=True).stdout
 
 
-def test_container_lifecycle(docker: tuple[Containers, Ctx, FakeConsole], own_names: Callable[[], str]) -> None:
-    containers, ctx, console = docker
-    name = own_names()
+def test_container_lifecycle(docker: tuple[Containers, Ctx, FakeConsole], own: OwnContainers) -> None:
+    containers, _, console = docker
+    name = unique_name()
     # Each line a second apart: stdout and stderr reach the daemon through pipes of their own, so lines written at
     # the same moment could be logged in either order.
     script = "echo one; sleep 1; echo two >&2; sleep 1; echo three; exec sleep 600"
@@ -95,7 +118,7 @@ def test_container_lifecycle(docker: tuple[Containers, Ctx, FakeConsole], own_na
     containers.need_docker()
     containers.pull(BUSYBOX)
     containers.pull(BUSYBOX, if_absent=True)
-    start(ctx, name, script)
+    own.start(name, script)
 
     assert containers.image_present(BUSYBOX)
     assert containers.image_id(BUSYBOX).startswith("sha256:")
@@ -115,13 +138,13 @@ def test_container_lifecycle(docker: tuple[Containers, Ctx, FakeConsole], own_na
 
 
 def test_exited_container_is_not_running_and_keeps_its_log(
-    docker: tuple[Containers, Ctx, FakeConsole], own_names: Callable[[], str]
+    docker: tuple[Containers, Ctx, FakeConsole], own: OwnContainers
 ) -> None:
-    containers, ctx, _ = docker
-    name = own_names()
+    containers, _, _ = docker
+    name = unique_name()
     containers.pull(BUSYBOX, if_absent=True)
 
-    start(ctx, name, "echo loading; sleep 1; echo 'CUDA error: out of memory' >&2; exit 3")
+    own.start(name, "echo loading; sleep 1; echo 'CUDA error: out of memory' >&2; exit 3")
 
     assert eventually(lambda: containers.state(name) == "exited 0")
     assert not containers.running(name)
