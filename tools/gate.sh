@@ -25,8 +25,9 @@
 # folder; tests/spark is left out by addopts). With no option both halves run; extra pytest args go to every test run.
 #
 # Extra pytest args may only select or report: -k EXPR, -m EXPR, -x, -q, -v (-vv, -vvv), -s, -l, -rCHARS,
-# --tb=STYLE, --maxfail=N, --durations=N, --co (each word on its own, EXPR not starting with -). Anything else, a path
-# above all, is refused before either half runs, and again by the Spark part: the integration tier runs outside the
+# --tb=STYLE, --maxfail=N, --durations=N, --co (each word on its own; EXPR not empty and starting with neither - nor
+# @, which pytest reads as a file of more args). Anything else, a path above all (an empty word is one), is refused
+# before either half runs, and again by the Spark part: the integration tier runs outside the
 # parity tier's sandbox, so an arg that adds a path (a parity test, through a link or not), drops the conftests
 # (--noconftest), loads or blocks a plugin (-p), or moves the rootdir or the config (--rootdir, -c, -o, --confcutdir)
 # would let it run a parity test on the machine.
@@ -66,26 +67,29 @@ pytest_args=("$@")
 # once, run here and sent ahead of the Spark part's script.
 read -r -d '' ARGS_CHECK <<'CHECK' || true
 check_pytest_args() {
-  local refused=""
+  local ok word
   while [ $# -gt 0 ]; do
+    ok=0 word="'$1'"  # refused unless a form below accepts it: an empty word, for one, is not accepted
     case $1 in
       -k | -m)
-        if [ $# -lt 2 ]; then
-          refused=$1
-        else
-          case $2 in -* | "") refused="$1 $2" ;; esac
+        if [ $# -ge 2 ]; then
+          word="'$1' '$2'"
+          # Not an option (-...) nor a file of more args: pytest's parser reads any word starting with @ as one
+          # (fromfile_prefix_chars="@"), the value of an option included.
+          case $2 in "" | -* | @*) ;; *) ok=1 ;; esac
           shift
         fi
         ;;
-      -x | --exitfirst | -q | --quiet | -v | -vv | -vvv | --verbose | -s | -l | --showlocals | --co | --collect-only) ;;
-      -r*) case ${1#-r} in "" | *[!a-zA-Z]*) refused=$1 ;; esac ;;
-      --tb=auto | --tb=long | --tb=short | --tb=line | --tb=native | --tb=no) ;;
-      --maxfail=* | --durations=*) case ${1#*=} in "" | *[!0-9]*) refused=$1 ;; esac ;;
-      *) refused=$1 ;;
+      -x | --exitfirst | -q | --quiet | -v | -vv | -vvv | --verbose | -s | -l | --showlocals | --co | --collect-only)
+        ok=1
+        ;;
+      -r?*) case ${1#-r} in *[!a-zA-Z]*) ;; *) ok=1 ;; esac ;;
+      --tb=auto | --tb=long | --tb=short | --tb=line | --tb=native | --tb=no) ok=1 ;;
+      --maxfail=?* | --durations=?*) case ${1#*=} in *[!0-9]*) ;; *) ok=1 ;; esac ;;
     esac
-    if [ -n "$refused" ]; then
+    if [ "$ok" != 1 ]; then
       printf 'gate: refused pytest argument %s: extra args may only be -k EXPR, -m EXPR, -x, -q, -v, -s, -l,' \
-        "$refused" >&2
+        "$word" >&2
       printf ' -rCHARS, --tb=STYLE, --maxfail=N, --durations=N or --co (tools/gate.sh --help)\n' >&2
       return 2
     fi

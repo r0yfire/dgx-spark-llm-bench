@@ -65,9 +65,10 @@ The parity tier runs on the Spark while it may be serving a model.
   address, a process of the same user), and runs copies of the tier through its own path and through a link to see
   them refused. Only a deliberate `--noconftest` skips that check, which is why the gate refuses it.
 - The gate passes on only extra pytest args that select or report (`-k EXPR`, `-m EXPR`, `-x`, `-q`, `-v`, `-s`, `-l`,
-  `-rCHARS`, `--tb=STYLE`, `--maxfail=N`, `--durations=N`, `--co`), on the Mac and again on the Spark before anything
-  runs, and gives the integration run (outside the sandbox) only `tests/integration`, which may hold no link: a path,
-  `--noconftest`, `-p`, `--rootdir`, `-c` or `-o` there could run a parity test on the machine.
+  `-rCHARS`, `--tb=STYLE`, `--maxfail=N`, `--durations=N`, `--co`; EXPR neither empty nor starting with `-` or with
+  `@`, which pytest reads as a file of more args), on the Mac and again on the Spark before anything runs, and gives
+  the integration run (outside the sandbox) only `tests/integration`, which may hold no link: a path (an empty word is
+  one), `@FILE`, `--noconftest`, `-p`, `--rootdir`, `-c` or `-o` there could run a parity test on the machine.
   `tests/unit/test_parity_sandbox.py` checks those refusals and the sandbox's command line on the Mac. The guards
   below stay as the loud layer: an escape attempt is still a `harness:` error and fails the case.
 - PATH holds only the stubs and the allowed tools. A command that is neither is caught by the runner's

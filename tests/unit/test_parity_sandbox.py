@@ -218,6 +218,22 @@ REFUSED = [
     ["-m", "-p"],
     ["--maxfail=1x"],
     ["--tb=short", "--noconftest"],
+    # pytest's parser reads any word starting with @ as a file of more args (fromfile_prefix_chars="@"), wherever it
+    # stands, the value of an option included; so no value may start with @ (or -, an option).
+    ["-k", "@args.txt"],
+    ["-m", "@x"],
+    ["-k", "@/tmp/x"],
+    ["-k", "@"],
+    ["-q", "-k", "@args.txt"],
+    ["-k=@args.txt"],
+    ["-m=@x"],
+    ["-k@args.txt"],
+    ["@x"],
+    # An empty word is a path to pytest (the working folder: the whole copy).
+    [""],
+    ["-q", ""],
+    ["-k", ""],
+    ["-k", "x", "--", "tests/parity"],
 ]
 ALLOWED = ["-k", "installed-default-start", "-m", "not slow", "-x", "-q", "-v", "-vv", "-ra", "--tb=short"]
 ALLOWED += ["--maxfail=2", "--durations=5", "--co", "-s", "-l"]
@@ -245,7 +261,7 @@ def gate(tmp_path: Path, *args: str, host: str | None = None) -> subprocess.Comp
     return subprocess.run(["/bin/bash", str(GATE), *args], capture_output=True, text=True, env=env, check=False)
 
 
-@pytest.mark.parametrize("args", REFUSED, ids=lambda args: " ".join(args))
+@pytest.mark.parametrize("args", REFUSED, ids=lambda args: " ".join(arg or "''" for arg in args))
 def test_the_gate_refuses_pytest_args_that_could_reach_past_a_tier(tmp_path: Path, args: list[str]) -> None:
     for half in ("--spark", "--mac"):
         done = gate(tmp_path, half, "--", *args, host="user@spark.invalid")
@@ -274,7 +290,7 @@ def test_the_gate_sends_the_args_quoted_after_its_own_two(tmp_path: Path) -> Non
     assert command == "bash -s -- spark-llm-pkg-test 0.13.12 -k a\\ b"
 
 
-@pytest.mark.parametrize("args", REFUSED, ids=lambda args: " ".join(args))
+@pytest.mark.parametrize("args", REFUSED, ids=lambda args: " ".join(arg or "''" for arg in args))
 def test_the_spark_part_refuses_them_before_anything_runs(tmp_path: Path, args: list[str]) -> None:
     script, _ = remote_part(tmp_path)
     home = tmp_path / "home"
