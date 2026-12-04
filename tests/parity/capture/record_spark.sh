@@ -8,8 +8,9 @@
 #
 # What it does, and nothing else:
 #   - lists the plan's paths with `find ... -printf` (lstat: type, the type a link leads to, size, mtime, mode, link
-#     target); a path that does not exist is recorded as absent; a folder of a `tree` entry is listed whole (through
-#     it, when the folder itself is a link: find -H); links inside are listed, never followed
+#     target); a path that does not exist is recorded as absent; a folder of a `tree` entry is listed whole; a `tree`
+#     or `tree1` root that is a link is recorded as the link, and what is under it is listed through it (find -H);
+#     links inside are listed, never followed
 #   - reads, with `head -c`, the bytes of the listed regular files the plan's `content` patterns name, at most
 #     CONTENT_LIMIT bytes each, never one a `secret` pattern names (the key file, any .env, Hugging Face tokens)
 #   - `command -v` (a builtin) for the tools `need` checks; the values of the plan's environment variables (for an
@@ -88,11 +89,13 @@ for i in "${!P_PATH[@]}"; do
   case ${P_KIND[i]} in
     stat|tree|tree1)
       if [ ! -e "$p" ] && [ ! -L "$p" ]; then printf '%s\0' "$p" >> "$OUT/absent"; continue; fi
-      case ${P_KIND[i]} in
-        stat) find "$p" -maxdepth 0 -printf "$FIELDS" ;;
-        tree) find -H "$p" -printf "$FIELDS" ;;              # -H: a folder that is a link is listed through it
-        tree1) find -H "$p" -maxdepth 1 -printf "$FIELDS" ;;
-      esac >> "$OUT/entries" ;;
+      find "$p" -maxdepth 0 -printf "$FIELDS" >> "$OUT/entries"   # the path itself, as it is (a link: the link)
+      if [ "${P_KIND[i]}" != stat ] && [ -d "$p" ]; then   # what is under a folder, through it when it is a link (-H)
+        case ${P_KIND[i]} in
+          tree) find -H "$p" -mindepth 1 -printf "$FIELDS" ;;
+          tree1) find -H "$p" -mindepth 1 -maxdepth 1 -printf "$FIELDS" ;;
+        esac >> "$OUT/entries"
+      fi ;;
     glob)
       shopt -s nullglob dotglob
       IFS=   # the pattern is expanded as a glob, never split

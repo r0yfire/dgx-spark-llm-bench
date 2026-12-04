@@ -28,7 +28,9 @@ Each line of plan.tsv is fields separated by tabs (no field holds a tab):
   eachname MODE  ARGV...      the same, once for each container name in the recorded answer of
                               `docker ps -a --format {{.Names}}`, with {NAME} in ARGV replaced by it
   meta     NAME  ARGV...      run ARGV the same way and keep its first line in OUT/meta as NAME, for the writer
-                              only (`hostname`: the writer refuses a recording that names the host; never written)
+                              only, never written (`hostname`, and `hostname -I` whole: the writer refuses a
+                              recording that names the host or holds any of its addresses but the one that becomes
+                              {HOSTIP})
 
 Placeholders, resolved by the script: {BASE} (${SPARK_LLM_HOME:-$HOME/spark-llm}), {HOME}, {HF_HOME}
 (${HF_HOME:-$HOME/.cache/huggingface}) and {MACHINE} (empty on the Spark: a test points it at a folder of its own).
@@ -303,7 +305,9 @@ def build() -> Plan:
     add(("stat", "{MACHINE}/usr/local/cuda/bin/nvcc"))
 
     plan.queries = queries(facts, aider)
-    plan.meta = [("host_name", ("hostname",))]  # ruling R8-6 d: the writer refuses a recording that names the host
+    # For the writer's checks only, never written (rulings R8-6 d, R8-8): the host name, and every address the
+    # machine has (the scenario keeps only hostname -I's first word, as {HOSTIP}; the writer refuses any other)
+    plan.meta = [("host_name", ("hostname",)), ("host_addresses", ("hostname", "-I"))]
     return plan
 
 

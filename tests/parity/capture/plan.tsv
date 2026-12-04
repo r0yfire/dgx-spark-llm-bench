@@ -191,3 +191,4 @@ query	keep	git	-C	{BASE}/aider-bench/aider	status	--porcelain
 query	keep	git	-C	{BASE}/aider-bench/polyglot-benchmark	rev-parse	HEAD
 query	keep	git	-C	{BASE}/aider-bench/polyglot-benchmark	status	--porcelain
 meta	host_name	hostname
+meta	host_addresses	hostname	-I

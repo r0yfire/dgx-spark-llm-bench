@@ -20,6 +20,7 @@ recording does not hold is a harness error.
 import fnmatch
 import functools
 import json
+import posixpath
 import tomllib
 from pathlib import Path
 from typing import Literal
@@ -233,6 +234,39 @@ def _host(text: str) -> str:
     return text.replace("{HOSTIP}", HOSTIP)
 
 
+LINK_TARGETS = "{HOME}/.spark-llm-link-targets"  # where a recorded link out of the state folder and the home leads
+
+
+def _through_links(tree: list[Entry]) -> list[Entry]:
+    """Step A lists a folder that is a link as the link, and what is under it through it (under the link's name). On
+    disk the harness writes the link, and those entries where it leads: a target in the state folder or the home as
+    it is (relative to the link's folder, or {BASE}/{HOME}...); any other target, under LINK_TARGETS (the target's
+    own path below it), with the link made to lead there, the one place a tool may write through it, as on the
+    machine. A link under a link moves with it first."""
+    entries = {entry.path: entry for entry in tree}
+    while True:
+        links = sorted(
+            (e for e in entries.values() if e.type == "symlink" and any(p.startswith(e.path + "/") for p in entries)),
+            key=lambda e: len(e.path),
+        )
+        if not links:
+            return list(entries.values())
+        link = links[0]
+        target = link.target or ""
+        place = posixpath.normpath(target if target.startswith(("{BASE}", "{HOME}", "/")) else
+                                   posixpath.join(posixpath.dirname(link.path), target))  # fmt: skip
+        if not place.startswith(("{BASE}/", "{HOME}/")):
+            outside = place if place.startswith("/") else "/" + link.path.replace("{", "").replace("}", "")
+            place = LINK_TARGETS + outside
+            entries[link.path] = link.model_copy(update={"target": place})
+        moved = {path: entry for path, entry in entries.items() if path.startswith(link.path + "/")}
+        for path, entry in moved.items():
+            del entries[path]
+            new = place + path[len(link.path) :]
+            entries[new] = entry.model_copy(update={"path": new})
+        entries.setdefault(place, Entry(path=place, type="dir"))
+
+
 def load_recorded(folder: Path, name: str) -> Scenario:
     """A recorded scenario folder (capture/writer.py) as a Scenario: its tree, with the programs the tools run as stub
     nodes (a recorded link to a file there too) and each checkout's head and state where the git stub reads them
@@ -252,6 +286,7 @@ def load_recorded(folder: Path, name: str) -> Scenario:
             data = {key: value for key, value in data.items() if key in ("path", "mtime", "content")}
             data |= {"type": "stub", "mode": mode}
         tree.append(Entry.model_validate(data))
+    tree = _through_links(tree)
     answers: list[Answer] = []
     for line in (folder / "answers.jsonl").read_text().splitlines():
         data = json.loads(line)

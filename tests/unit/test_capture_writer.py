@@ -312,3 +312,135 @@ def test_the_host_name_inside_a_longer_name_is_not_the_host(tmp_path: Path) -> N
     )
     writer.write(out, tmp_path / "spark")
     assert "host_name" not in (tmp_path / "spark" / "scenario.json").read_text()
+
+
+# ---------------------------------------------------------------- fix round 1 (review of 00c6320)
+
+
+def route(src: str, via: str = "192.168.7.1") -> tuple[list[str], str, str, str, int]:
+    return (["ip", "-4", "route", "get", "1.1.1.1"], "keep", f"1.1.1.1 via {via} dev e0 src {src} uid 1000\n", "", 0)
+
+
+def with_meta(out: Path, **more: str) -> Path:
+    meta = writer.pairs((out / "meta").read_bytes()) | more
+    (out / "meta").write_bytes(nul(*(x for pair in meta.items() for x in pair)))
+    return out
+
+
+def test_the_writer_refuses_a_route_src_that_is_not_the_host_address(tmp_path: Path) -> None:
+    """F1: the oracle takes the host's address from the route's src; one that differs from hostname -I's first word
+    is another address of the machine: refused, never rewritten to {HOSTIP}."""
+    out = step_a(tmp_path / "out", entries=[], queries=[(["hostname", "-I"], "firstword", f"{HOST}\n", "", 0),
+                                                        route("203.0.113.9")])  # fmt: skip
+    with pytest.raises(ValueError, match=r"still names the machine .* answers\.jsonl:2"):
+        writer.write(out, tmp_path / "spark")
+    assert not (tmp_path / "spark").exists()
+
+
+def test_the_route_src_of_the_host_becomes_its_placeholder(tmp_path: Path) -> None:
+    out = step_a(tmp_path / "out", entries=[], queries=[route(HOST)])
+    writer.write(out, tmp_path / "spark")
+    assert lines(tmp_path / "spark" / "answers.jsonl")[0]["stdout"].endswith("src {HOSTIP} uid 1000\n")
+
+
+@pytest.mark.parametrize(
+    ("where", "address"),
+    [
+        ("content", "203.0.113.20"),  # another word of hostname -I (step A's meta)
+        ("content", "2001:db8::5"),  # an IPv6 one (it can hold the MAC)
+        ("content", "192.168.7.1"),  # the route's gateway, which the route's own answer no longer holds
+        ("ss", "203.0.113.30"),  # a listener bound to one of the machine's addresses
+    ],
+    ids=["other-address", "ipv6", "gateway-elsewhere", "ss-listener"],
+)
+def test_the_writer_refuses_any_other_address_step_a_saw(tmp_path: Path, where: str, address: str) -> None:
+    text = f"bound to {address}" if where == "content" else ""
+    ss = "State Recv-Q Send-Q Local Address:Port Peer Address:Port\n"
+    if where == "ss":
+        ss += f"LISTEN 0 4096 {address}:8000 0.0.0.0:*\n"
+    out = step_a(
+        tmp_path / "out",
+        entries=[(f"{BASE}/.active.json", "f", "f", str(len(text)), "1764000000.0", "644", "")],
+        contents={f"{BASE}/.active.json": text},
+        queries=[route(HOST), (["ss", "-ltn", "( sport = :8000 )"], "keep", ss, "", 0)],
+    )
+    with_meta(out, host_addresses=f"{HOST} 203.0.113.20 2001:db8::5 ")
+    with pytest.raises(ValueError, match="still names the machine"):
+        writer.write(out, tmp_path / "spark")
+
+
+def test_wildcard_loopback_and_lookalike_addresses_are_not_the_machines(tmp_path: Path) -> None:
+    ss = (
+        "State Recv-Q Send-Q Local Address:Port Peer Address:Port\n"
+        "LISTEN 0 4096 0.0.0.0:8000 0.0.0.0:*\nLISTEN 0 4096 [::]:8000 [::]:*\nLISTEN 0 5 127.0.0.1:8001 0.0.0.0:*\n"
+    )
+    text = f"not the host: {HOST}0 and 1{HOST}"
+    out = step_a(
+        tmp_path / "out",
+        entries=[(f"{BASE}/x.json", "f", "f", str(len(text)), "1764000000.0", "644", "")],
+        contents={f"{BASE}/x.json": text},
+        queries=[route(HOST), (["ss", "-ltn", "( sport = :8000 )"], "keep", ss, "", 0)],
+    )
+    with_meta(out, host_addresses=f"{HOST} 172.17.0.1 ")
+    writer.write(out, tmp_path / "spark")
+    assert lines(tmp_path / "spark" / "tree.jsonl")[0]["content"] == text  # a longer number is not the address
+    assert lines(tmp_path / "spark" / "answers.jsonl")[1]["stdout"] == ss
+
+
+def test_the_writer_refuses_duplicate_entries_that_disagree(tmp_path: Path) -> None:
+    """F4: two listings of one path must agree (the same type, link target, size, time and mode)."""
+    out = step_a(
+        tmp_path / "out",
+        entries=[
+            (f"{BASE}/models", "l", "d", "12", "1764000000.0", "777", "/data/models"),
+            (f"{BASE}/models", "d", "d", "4096", "1764000000.0", "755", ""),
+        ],
+    )
+    with pytest.raises(ValueError, match=r"listed twice, differently: \{BASE\}/models"):
+        writer.write(out, tmp_path / "spark")
+
+
+def test_duplicate_entries_that_agree_are_one(tmp_path: Path) -> None:
+    entry = (f"{BASE}/models", "d", "d", "4096", "1764000000.0", "755", "")
+    out = step_a(tmp_path / "out", entries=[entry, entry])
+    writer.write(out, tmp_path / "spark")
+    assert [e["path"] for e in lines(tmp_path / "spark" / "tree.jsonl")] == ["{BASE}/models"]
+
+
+@pytest.mark.parametrize(
+    ("target", "kept", "lands"),
+    [
+        ("data/models", "data/models", "{BASE}/data/models"),
+        (f"{HOME}/models-disk", "{HOME}/models-disk", "{HOME}/models-disk"),
+        ("/data/models", "{HOME}/.spark-llm-link-targets/data/models", "{HOME}/.spark-llm-link-targets/data/models"),
+    ],
+    ids=["in-the-state-folder", "in-the-home", "outside"],
+)
+def test_a_recorded_folder_that_is_a_link_stays_a_link(tmp_path: Path, target: str, kept: str, lands: str) -> None:
+    """F4: a link listed with entries under it (step A lists a tree root that is a link as the link, and what it
+    leads to through it) loads as the link, its entries where it leads; a target outside the state folder and the
+    home is moved into the case's home (where a tool may write through it, as on the machine)."""
+    from tests.parity import materialize
+    from tests.parity import scenario as scenarios
+
+    out = step_a(
+        tmp_path / "out",
+        entries=[
+            (BASE, "d", "d", "4096", "1764000000.0", "755", ""),
+            (f"{BASE}/models", "l", "d", str(len(target)), "1764000001.0", "777", target),
+            (f"{BASE}/models/m", "d", "d", "4096", "1764000002.0", "755", ""),
+            (f"{BASE}/models/m/config.json", "f", "f", "2", "1764000003.0", "644", ""),
+        ],
+        contents={f"{BASE}/models/m/config.json": "{}"},
+    )
+    writer.write(out, tmp_path / "scenarios" / "spark")
+    found = scenarios.load_recorded(tmp_path / "scenarios" / "spark", "spark")
+    tree = {entry.path: entry for entry in found.tree}
+    assert (tree["{BASE}/models"].type, tree["{BASE}/models"].target) == ("symlink", kept)
+    assert tree[f"{lands}/m/config.json"].content == "{}"
+    assert not any(path.startswith("{BASE}/models/") for path in tree)
+    side = materialize.Side(tmp_path / "case")
+    base = materialize.materialize(found, side.root)
+    assert (base / "models").is_symlink()
+    assert (base / "models" / "m" / "config.json").read_text() == "{}"
+    assert Path(side.resolve(lands), "m", "config.json").is_file()

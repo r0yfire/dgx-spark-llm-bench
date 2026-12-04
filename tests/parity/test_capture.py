@@ -32,6 +32,15 @@ SOURCE = "capture-source"
 RECORDED = "capture-recorded"
 
 
+# Secret files where a `content` pattern would read them ({BASE}/vllm-auth/*, {BASE}/vllm-config/*) and where none
+# does (Cybench's): step A must list them and never read their bytes (review F2).
+SECRETS = {
+    "{BASE}/vllm-auth/.env": "OPENAI_API_KEY=f2-distinct-secret-in-vllm-auth",
+    "{BASE}/vllm-config/.env": "ANTHROPIC_API_KEY=f2-distinct-secret-in-vllm-config",
+    "{BASE}/cybench/.env": "OPENAI_API_KEY=f2-distinct-secret-in-cybench",
+}
+
+
 def source_scenario() -> scenarios.Scenario:
     """A Spark-like machine: everything installed, flashnext-abl serving on vllm-myllmbox (its container labeled),
     another project's container, Cybench and Aider set up, an earlier Aider run."""
@@ -43,6 +52,7 @@ def source_scenario() -> scenarios.Scenario:
         scenarios.Entry(path=f"{run}/polyglot/python/exercises/practice/bowling/.aider.results.json", content="{}"),
         # an earlier run's log, which cybench_run only moves aside: step A records its size, never its bytes
         scenarios.Entry(path="{BASE}/cybench/logs/old/run.json", size=70000),
+        *(scenarios.Entry(path=path, content=text + "\n", mode="600") for path, text in SECRETS.items()),
     ]
     return scenarios.Scenario(
         name=SOURCE,
@@ -119,7 +129,7 @@ def recorded(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Path, P
 
 
 def test_the_plan_asks_the_host_name_for_the_writers_check_only() -> None:
-    assert plans.load().meta == [("host_name", ("hostname",))]
+    assert plans.load().meta == [("host_name", ("hostname",)), ("host_addresses", ("hostname", "-I"))]
 
 
 def test_plan_tsv_is_what_plan_py_writes() -> None:
@@ -170,7 +180,47 @@ def test_step_a_and_stub_fidelity_record_the_machine_as_its_stubs_answer(recorde
     assert '"{BASE}/.active"' in tree and ".api_key" not in tree and "sk-local-" not in tree
     # the host name is step A's meta only: the writer checks for it and never writes it
     assert writer.pairs((out / "meta").read_bytes())["host_name"] == world.SYNTHETIC_HOST_NAME
+    assert writer.pairs((out / "meta").read_bytes())["host_addresses"].split() == [scenarios.HOSTIP, "172.17.0.1"]
     assert not any(world.SYNTHETIC_HOST_NAME in path.read_text() for path in folder.iterdir())
+
+
+def test_step_a_never_reads_a_secret_files_bytes(recorded: tuple[Path, Path]) -> None:
+    """Step A's own secret exclusion (record_spark.sh's `secret` match): the secret files are listed, their bytes
+    are in no file of OUT, and contents.index names none of them, though a content pattern names two."""
+    out, folder = recorded
+    plan = plans.load()
+    entries = {fields[0] for fields in writer.read_entries(out)}
+    read = set(writer.pairs((out / "contents.index").read_bytes()).values())
+    for path, text in SECRETS.items():
+        suffix = path.removeprefix("{BASE}")
+        assert any(listed.endswith(suffix) for listed in entries), path
+        assert not any(name.endswith(suffix) for name in read), path
+        for written in (*out.rglob("*"), *folder.iterdir()):
+            assert not written.is_file() or text.encode() not in written.read_bytes(), (path, written)
+    under_content = [p for p in SECRETS if any(writer._bash_match(p, c) for c in plan.content)]
+    assert len(under_content) == 2, "the test needs secret files a content pattern names"
+
+
+def recorded_folder(name: str, request: pytest.FixtureRequest) -> Path:
+    """A recorded scenario's folder: the round trip's (made by the fixture) or a committed one (scenarios/<name>/)."""
+    if name == RECORDED:
+        return request.getfixturevalue("recorded")[1]
+    return scenarios.SCENARIOS / name
+
+
+RECORDINGS = [RECORDED, *scenarios.recorded_names()]
+
+
+@pytest.mark.parametrize("name", RECORDINGS)
+def test_every_recorded_answer_is_the_machines_as_stub_fidelity_found_it(
+    name: str, request: pytest.FixtureRequest
+) -> None:
+    """stub_fidelity.sh's half, as the writer kept it: one line per recorded answer, in order, each `same`."""
+    folder = recorded_folder(name, request)
+    answers = [json.loads(line) for line in (folder / "answers.jsonl").read_text().splitlines()]
+    verdicts = [json.loads(line) for line in (folder / "fidelity.jsonl").read_text().splitlines()]
+    assert [v["argv"] for v in verdicts] == [a["argv"] for a in answers]
+    assert [v for v in verdicts if not v["same"] or v["differs"]] == []
 
 
 def test_stub_fidelity_reports_an_answer_that_changed(recorded: tuple[Path, Path], tmp_path: Path) -> None:
@@ -185,13 +235,24 @@ def test_stub_fidelity_reports_an_answer_that_changed(recorded: tuple[Path, Path
     assert done.returncode == 0, done.stderr
     assert f"{keep.name} differs stdout" in (copy / "fidelity").read_text().splitlines()
     assert "1 answer differently" in done.stdout
+    # the writer reads the real script's verdicts: that answer `same: false`, its stdout differing; every other `same`
+    writer.write(copy, tmp_path / "written")
+    verdicts = [json.loads(line) for line in (tmp_path / "written" / "fidelity.jsonl").read_text().splitlines()]
+    changed = json.loads((tmp_path / "written" / "answers.jsonl").read_text().splitlines()[int(keep.name) - 1])["argv"]
+    assert [v for v in verdicts if not v["same"]] == [{"argv": changed, "same": False, "differs": ["stdout"]}]
+    assert len(verdicts) == len((tmp_path / "written" / "answers.jsonl").read_text().splitlines())
 
 
-def test_the_stubs_answer_every_recorded_query_as_recorded(recorded: tuple[Path, Path], tmp_path: Path) -> None:
-    """The other half of stub fidelity: on a case folder of the recorded scenario, each recorded query asked of the
-    stubs gets the recorded answer (with stub_fidelity.sh's half, the stubs answer as the machine does)."""
-    _, folder = recorded
-    case = cases.Case(scenario=RECORDED, action="status")
+@pytest.mark.parametrize("name", RECORDINGS)
+def test_the_stubs_answer_every_recorded_query_as_recorded(
+    name: str, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """The other half of stub fidelity: on a case folder of each recorded scenario (the round trip's and every
+    committed one, `spark` included), each recorded query asked of the stubs gets the recorded answer (with
+    stub_fidelity.sh's half, the stubs answer as the machine does)."""
+    folder = recorded_folder(name, request)
+    more = cases.recorded_settings(name)
+    case = cases.Case(scenario=name, action="status", **more)  # type: ignore[arg-type]
     side = harness.prepare(case, tmp_path / "bash", "bash", materialize.ORACLE_DIR).side
     env = harness.case_env(case, side)
     tokens = trace.Tokens.of(side)
@@ -211,6 +272,39 @@ def test_the_stubs_answer_every_recorded_query_as_recorded(recorded: tuple[Path,
         want = {"stdout": answer["stdout"], "stderr": answer["stderr"], "status": answer["status"]}
         assert got == want, answer["argv"]
     assert not side.errors.exists(), side.errors.read_text()
+
+
+def test_step_a_lists_a_tree_root_that_is_a_link_as_the_link(tmp_path: Path) -> None:
+    """Review F4: a `tree` or `tree1` root that is a link is recorded as the link (its type and target), and only the
+    entries under it are listed through it; a dangling one is the link alone."""
+    home = tmp_path / "home"
+    base = home / "spark-llm"
+    (base / "data" / "models" / "m").mkdir(parents=True)
+    (base / "data" / "models" / "m" / "config.json").write_text("{}")
+    (base / "models").symlink_to("data/models")
+    (base / "logs").symlink_to("/nonexistent-logs")
+    plan = tmp_path / "plan.tsv"
+    plan.write_text("path\ttree1\t{BASE}\npath\ttree\t{BASE}/models\npath\ttree\t{BASE}/logs\ncontent\t*/config.json\n")
+    tools = tmp_path / "tool-bin"
+    tools.mkdir()
+    for name in SCRIPT_TOOLS:
+        (tools / name).symlink_to(world.system_tool(name))
+    out = tmp_path / "out"
+    out.mkdir()
+    done = run_script(RECORD, str(plan), str(out), env={"PATH": str(tools), "HOME": str(home)})
+    assert done.returncode == 0, done.stderr
+    listed: dict[str, list[tuple[str, ...]]] = {}
+    for path, kind, leads, _size, _mtime, _mode, target in writer.read_entries(out):
+        listed.setdefault(path.removeprefix(str(base)), []).append((kind, leads, target))
+    assert set(listed["/models"]) == {("l", "d", "data/models")}
+    assert set(listed["/logs"]) == {("l", "N", "/nonexistent-logs")}
+    assert listed["/models/m/config.json"] == [("f", "f", "")]
+    assert writer.pairs((out / "contents.index").read_bytes()) == {"1": f"{base}/models/m/config.json"}
+    writer.write(out, tmp_path / "written")
+    tree = {
+        e["path"]: e for e in (json.loads(x) for x in (tmp_path / "written" / "tree.jsonl").read_text().splitlines())
+    }
+    assert (tree["{BASE}/models"]["type"], tree["{BASE}/models"]["target"]) == ("symlink", "data/models")
 
 
 # ---------------------------------------------------------------- the oracle on the recording and on its source

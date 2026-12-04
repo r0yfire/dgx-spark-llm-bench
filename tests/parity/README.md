@@ -141,23 +141,30 @@ and the oracle never runs outside the sandbox:
   only reads the machine, by the lists of `capture/plan.tsv` (written by `capture/plan.py` from the oracles' own
   constants: `uv run python -m tests.parity.capture.plan > tests/parity/capture/plan.tsv`, with bash 5). It lists
   the plan's paths with `find -printf` (lstat: type, the type a link leads to, size, mtime, mode, link target; a
-  missing path is recorded as absent), reads with `head -c` the bytes of the small text files the plan's `content`
+  missing path is recorded as absent; a folder the plan lists whole that is a link is recorded as the link, and what
+  is under it through it), reads with `head -c` the bytes of the small text files the plan's `content`
   patterns name (never a `secret` one: the key file, any `.env`, a Hugging Face token), looks up the tools `need`
   checks (`command -v`), records the plan's environment variables (a credential only as set), and runs the plan's
   read-only queries (`capture/ask.sh`: `timeout 60`, stdin from `/dev/null`, git with `GIT_OPTIONAL_LOCKS=0` and
   `core.fsmonitor` off), keeping their answers as each query's mode says (some keep only the exit status, an
   image's environment only its `PATH`-like lines, `hostname -I` only its first word). It runs from a plain ssh
   session (not a login shell), so `command -v` sees that session's PATH, not an interactive shell's; a tool on the
-  owner's interactive PATH only is recorded as missing. It also asks `hostname`, kept only in OUT's meta for the
-  writer's check (never in the scenario). Everything goes into OUT.
+  owner's interactive PATH only is recorded as missing. It also asks `hostname` and `hostname -I` (every address),
+  kept only in OUT's meta for the writer's checks (never in the scenario). Everything goes into OUT.
 - `capture/stub_fidelity.sh OUT` asks the same queries again, the same way, and writes into `OUT/fidelity` whether
   each answer is still the recorded one.
 - `capture/writer.py OUT scenarios/<name>` (on the Mac) writes the folder: `scenario.json` (environment, tools,
   absent paths, globs, key file), `tree.jsonl`, `answers.jsonl`, `fidelity.jsonl`. It replaces the state folder with
   `{BASE}`, the home with `{HOME}`, the Bash tool's checkout with `{REPO}`, the host's address with `{HOSTIP}` (and
   the gateway of `ip route get` with 192.0.2.1), `/usr/local/cuda` with the case's machine folder, and refuses to
-  write anything that still names the machine (its address, `/home/<user>`, `<user>@`, its host name). The key file is left out
-  (`api_key`: the harness writes a fresh key); another secret file gets a dummy text.
+  write anything that still names the machine: `/home/<user>`, `<user>@`, its host name, or any address step A saw
+  but the host's (the route's `src`, which the oracle reads as the host's address and which is never rewritten, the
+  gateway, a listener's address, every word of `hostname -I` when step A keeps them). Step A keeps those words from
+  the next recording on: the committed `spark` recording predates it, and the review found no other address of the
+  machine in it. It also refuses two listings of one path that disagree (a folder that changes while step A runs:
+  the recording is then made again). The key file is left out (`api_key`: the harness writes a fresh key); another
+  secret file gets a dummy text. The loader puts what was listed under a link where the link leads (a target outside
+  the state folder and the home goes under `{HOME}/.spark-llm-link-targets`, the link made to lead there).
 - **Step B** is the gate: `cases.recorded_cases` runs every action that applies on the recorded scenario, in the
   machine's recorded environment and locale, inside the sandbox. Its world (`world.build_world`) answers what the
   machine is (disk, memory, ports, address, Docker's images and containers, checkout heads) from the recording only,
@@ -172,12 +179,16 @@ makes (its trace, over every action on four scenarios) is in the plan and every 
 oracle run's `set -x` trace names is read by step A, or under a folder step A reads that did not exist; step A and
 `stub_fidelity.sh` run against a Spark-like case folder whose stubs answer them, the writer and the loader turn that
 into a recorded scenario, and the oracle does exactly the same on it as on its source (but `du`'s sizes: step A
-records only the files the oracle reads, and the bytes of only the small text files it reads); the stubs answer
-every recorded query as recorded (with `stub_fidelity.sh`'s half, the stubs answer as the machine does).
+records only the files the oracle reads, and the bytes of only the small text files it reads); step A lists secret
+files a `content` pattern names and reads none of their bytes; on every recorded scenario (the round trip's and each
+committed one, `spark` included) the stubs answer every recorded query as recorded, and `fidelity.jsonl` holds every
+answer as `same` (`stub_fidelity.sh`'s half, through the writer): together, the stubs answer as the machine does.
 
 Known limits of a recording: a PID file names a process of the host, which the sandbox does not show (a recorded
 native server reads as not running); `du` counts only the recorded files; a file whose bytes step A does not read is
-a sparse file of its size.
+a sparse file of its size; a link out of the state folder and the home leads to `{HOME}/.spark-llm-link-targets/...`
+in the case (its target text differs from the machine's; what was under it is there, and it is still a link); a
+folder that changes while step A runs makes the writer refuse the recording.
 
 ## Harness faults
 
