@@ -10,8 +10,10 @@
 # listening on a free port of every host address, for the sandbox's own tests to try to reach and signal), and runs
 # COMMAND in the copy with:
 #
-#   sudo -n bwrap                   unprivileged namespaces are blocked on the Spark, so bwrap runs as root, only to
-#                                   build the sandbox; setpriv drops every privilege before COMMAND starts
+#   /usr/bin/sudo -n /usr/bin/bwrap unprivileged namespaces are blocked on the Spark, so bwrap runs as root, only to
+#                                   build the sandbox; setpriv drops every privilege before COMMAND starts. Every
+#                                   program of the chain is named by its absolute path: one found through a PATH would
+#                                   run as root with every capability
 #     --ro-bind / /                 the whole host, read-only
 #     --dev /dev --proc /proc       a minimal /dev of its own; the /proc of its own PID namespace
 #     --perms 1777 --tmpfs /tmp     a private /tmp
@@ -25,7 +27,12 @@
 #     --unshare-net --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup
 #     --new-session --die-with-parent
 #     --clearenv --setenv ...       the environment below and nothing of the caller's
-#   setpriv --reuid=UID --regid=GID --clear-groups --no-new-privs --inh-caps=-all --ambient-caps=-all
+#   /usr/bin/unshare --mount --propagation private
+#                                   still as root: a mount namespace of its own with every mount private. bwrap leaves
+#                                   its mounts slaves of the host's (to receive the host's mounts), so a file system
+#                                   the host mounted during the run (a stick under /media, say) would appear inside,
+#                                   writable; now nothing the host mounts reaches the tier
+#   /usr/bin/setpriv --reuid=UID --regid=GID --clear-groups --no-new-privs --inh-caps=-all --ambient-caps=-all
 #           --bounding-set=-all     the caller's uid and gid (id -u, id -g), no supplementary group, no capability,
 #                                   no_new_privs
 #
@@ -71,6 +78,7 @@ case $python_dir in /*) ;; *) usage ;; esac
 scratch=${scratch%/}
 python_dir=${python_dir%/}
 
+SUDO=/usr/bin/sudo BWRAP=/usr/bin/bwrap UNSHARE=/usr/bin/unshare SETPRIV=/usr/bin/setpriv
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
 home=${HOME%/}
 uid=$(id -u)
@@ -103,6 +111,9 @@ if [ "$print" = 1 ]; then
 else
   [ "$(uname -s)" = Linux ] || die "runs only on Linux (the Spark)"
   [ "$uid" != 0 ] || die "run it as the gate's user, not as root"
+  for program in "$SUDO" "$BWRAP" "$UNSHARE" "$SETPRIV"; do
+    [ -x "$program" ] || die "$program is not there"
+  done
   [ -d "$scratch" ] && [ -O "$scratch" ] || die "$scratch is not a folder of $user"
   [ -z "$(ls -A "$scratch")" ] || die "$scratch is not empty"
   [ -d "$python_dir" ] || die "$python_dir is not a folder"
@@ -139,7 +150,7 @@ while os.getppid() == parent:
   trap 'kill "$canary_pid" 2>/dev/null || true' EXIT
 fi
 
-sandbox=(sudo -n bwrap
+sandbox=("$SUDO" -n "$BWRAP"
   --ro-bind / /
   --dev /dev
   --proc /proc
@@ -172,7 +183,8 @@ sandbox+=(--bind "$scratch" "$scratch"
 for name in PORT VG_PORT SG_PORT LANG LANGUAGE TERM $(compgen -e | grep '^LC_' || true); do
   if [ -n "${!name+x}" ]; then sandbox+=(--setenv "$name" "${!name}"); fi
 done
-sandbox+=(-- setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs
+sandbox+=(-- "$UNSHARE" --mount --propagation private
+  -- "$SETPRIV" --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs
   --inh-caps=-all --ambient-caps=-all --bounding-set=-all
   -- "${command[@]}")
 

@@ -42,6 +42,10 @@ def test_the_host_is_read_only_but_the_scratch_folder_and_tmp() -> None:
     holds(conftest.write_problems)
 
 
+def test_no_mount_the_host_makes_during_the_run_reaches_the_tier() -> None:
+    holds(conftest.propagation_problems)
+
+
 def test_the_home_and_the_environment_show_nothing_of_the_machine() -> None:
     holds(conftest.visible_problems)
 
@@ -80,29 +84,37 @@ def test_no_socket_file_of_the_host_is_visible() -> None:
 
 
 PASSING = "def test_it():\n    pass\n"
+# How a run may reach the tier: naming it, or a folder above it (its conftest then loads during collection), each
+# through its own path and through a link to it.
+TARGETS = ["real/tests/parity", "real/tests", "link/tests/parity", "link/tests", "link/tests/parity/test_it.py"]
 
 
-def refused(pytester: pytest.Pytester) -> pytest.RunResult:
-    """A tier of one passing test under this conftest.py, run: the session must fail before the test runs."""
-    parity = pytester.path / "tests" / "parity"
+def refused(pytester: pytest.Pytester, target: str) -> str:
+    """A copy of the tier (this conftest.py and one passing test, under real/tests/parity, with `link` to `real`), run
+    through `target`: the session must fail and the test must not run. The output, for the reason."""
+    parity = pytester.path / "real" / "tests" / "parity"
     parity.mkdir(parents=True)
     (parity / "conftest.py").write_text(Path(conftest.__file__).read_text())
     (parity / "test_it.py").write_text(PASSING)
-    result = pytester.runpytest_inprocess("-p", "no:cacheprovider", "tests/parity")
-    assert result.ret == pytest.ExitCode.USAGE_ERROR
-    result.stderr.fnmatch_lines(["ERROR: the parity tier runs only inside the gate's OS sandbox*"])
+    (pytester.path / "link").symlink_to(pytester.path / "real")
+    result = pytester.runpytest_inprocess("-p", "no:cacheprovider", target)
+    output = "\n".join(result.outlines + result.errlines)
+    assert result.ret in (pytest.ExitCode.USAGE_ERROR, pytest.ExitCode.INTERRUPTED), output
+    assert "the parity tier runs only inside the gate's OS sandbox" in output
     result.stdout.no_fnmatch_line("*passed*")
-    return result
+    return output
 
 
+@pytest.mark.parametrize("target", TARGETS)
 def test_the_tier_refuses_to_run_without_the_sandbox(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
     monkeypatch.delenv(conftest.SCRATCH_ENV)
-    refused(pytester).stderr.fnmatch_lines([f"*sandbox: {conftest.SCRATCH_ENV} is '', not a folder*"])
+    assert f"sandbox: {conftest.SCRATCH_ENV} is '', not a folder" in refused(pytester, target)
 
 
-def test_the_tier_refuses_a_missing_property_whatever_the_variables_say(pytester: pytest.Pytester) -> None:
+@pytest.mark.parametrize("target", TARGETS)
+def test_the_tier_refuses_a_missing_property_whatever_the_variables_say(pytester: pytest.Pytester, target: str) -> None:
     # Every SPARK_LLM_SANDBOX_* value is the real sandbox's, but this copy of the conftest sits in a folder that is
     # not the repository's scratch copy (and the home shows the real one): a property is missing, so the session fails.
-    refused(pytester).stderr.fnmatch_lines(["*hidden: * is not the scratch copy *"])
+    assert "is not the scratch copy" in refused(pytester, target)

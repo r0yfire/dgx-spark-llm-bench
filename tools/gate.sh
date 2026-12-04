@@ -24,6 +24,13 @@
 # fails the gate. The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its
 # folder; tests/spark is left out by addopts). With no option both halves run; extra pytest args go to every test run.
 #
+# Extra pytest args may only select or report: -k EXPR, -m EXPR, -x, -q, -v (-vv, -vvv), -s, -l, -rCHARS,
+# --tb=STYLE, --maxfail=N, --durations=N, --co (each word on its own, EXPR not starting with -). Anything else, a path
+# above all, is refused before either half runs, and again by the Spark part: the integration tier runs outside the
+# parity tier's sandbox, so an arg that adds a path (a parity test, through a link or not), drops the conftests
+# (--noconftest), loads or blocks a plugin (-p), or moves the rootdir or the config (--rootdir, -c, -o, --confcutdir)
+# would let it run a parity test on the machine.
+#
 # Settings (the Spark's address is not committed):
 #   SPARK_LLM_GATE_HOST           ssh destination of the Spark, for example user@host (needed by the Spark half)
 #   SPARK_LLM_GATE_SSH_OPTS       extra ssh options, split on spaces
@@ -54,6 +61,40 @@ while [ $# -gt 0 ]; do
   shift
 done
 pytest_args=("$@")
+
+# check_pytest_args ARG...: status 2, naming the first arg, unless every one is an allowed form (see above). Defined
+# once, run here and sent ahead of the Spark part's script.
+read -r -d '' ARGS_CHECK <<'CHECK' || true
+check_pytest_args() {
+  local refused=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -k | -m)
+        if [ $# -lt 2 ]; then
+          refused=$1
+        else
+          case $2 in -* | "") refused="$1 $2" ;; esac
+          shift
+        fi
+        ;;
+      -x | --exitfirst | -q | --quiet | -v | -vv | -vvv | --verbose | -s | -l | --showlocals | --co | --collect-only) ;;
+      -r*) case ${1#-r} in "" | *[!a-zA-Z]*) refused=$1 ;; esac ;;
+      --tb=auto | --tb=long | --tb=short | --tb=line | --tb=native | --tb=no) ;;
+      --maxfail=* | --durations=*) case ${1#*=} in "" | *[!0-9]*) refused=$1 ;; esac ;;
+      *) refused=$1 ;;
+    esac
+    if [ -n "$refused" ]; then
+      printf 'gate: refused pytest argument %s: extra args may only be -k EXPR, -m EXPR, -x, -q, -v, -s, -l,' \
+        "$refused" >&2
+      printf ' -rCHARS, --tb=STYLE, --maxfail=N, --durations=N or --co (tools/gate.sh --help)\n' >&2
+      return 2
+    fi
+    shift
+  done
+}
+CHECK
+eval "$ARGS_CHECK"
+check_pytest_args ${pytest_args[@]+"${pytest_args[@]}"} || exit 2
 
 cd "$(dirname "$0")/.."
 
@@ -95,6 +136,10 @@ set -euo pipefail
 gate_remote() {
   local dir=$HOME/$1 want_uv=$2 uv=$HOME/.local/bin/uv lock=$HOME/spark-llm/.bench.lock
   shift 2
+  # Before anything runs: the extra pytest args only select or report (check_pytest_args, sent ahead of this script),
+  # and no environment adds args or plugins to the integration run (the parity run's environment is cleared anyway).
+  check_pytest_args "$@" || return 2
+  unset PYTEST_ADDOPTS PYTEST_PLUGINS
   cd "$dir"
 
   local have_uv
@@ -144,6 +189,11 @@ gate_remote() {
   for tier in tests/integration tests/parity; do
     if [ -d "$tier" ]; then tiers+=("$tier"); fi
   done
+  # The integration run, outside the sandbox, is given tests/integration and nothing else: no link in it may lead out.
+  if [ -n "$(find tests/integration -type l -print -quit 2>/dev/null)" ]; then
+    echo "gate: tests/integration holds a symbolic link; its run is outside the sandbox and must reach nothing else" >&2
+    return 1
+  fi
   if [ ${#tiers[@]} -eq 0 ]; then
     echo "gate: no integration or parity tests yet (no tests/integration or tests/parity folder)"
     return 0
@@ -204,6 +254,7 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
 }
 gate_remote "$@" </dev/null
 REMOTE
+REMOTE_SCRIPT="$ARGS_CHECK"$'\n'"$REMOTE_SCRIPT"
 
 spark_half() {
   local host=${SPARK_LLM_GATE_HOST:-}

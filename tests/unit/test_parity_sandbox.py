@@ -1,9 +1,15 @@
 """The command line of the parity tier's OS sandbox (tools/parity_sandbox.sh --print) holds every flag its properties
 need, and nothing that would weaken one. The first proof is in the tier itself (tests/parity/test_sandbox.py, run in
 the sandbox on the Spark); this is the second, on the Mac.
+
+And tools/gate.sh passes on only extra pytest args that select or report: the integration tier runs outside the
+sandbox, so an arg that adds a path (a parity test, through a link or not), drops the conftests, loads or blocks a
+plugin, or moves the rootdir or the config would let it run a parity test on the host. The gate refuses those on the
+Mac before anything runs, and its Spark part refuses them again before anything runs there.
 """
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -11,6 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools" / "parity_sandbox.sh"
+GATE = ROOT / "tools" / "gate.sh"
 HOME = ROOT.parent  # the repository sits in the home, as the gate's copy does on the Spark
 PYTHON_DIR = HOME / ".local" / "share" / "uv" / "python"
 SCRATCH = Path("/tmp/gate-run/scratch")
@@ -37,8 +44,15 @@ ARITY = {
     "--die-with-parent": 0,
     "--clearenv": 0,
 }
+# Between bwrap and setpriv, still as root: a mount namespace of its own whose mounts are all private, so a mount the
+# host makes during the run does not reach the tier. Every program of this chain by its absolute path, never PATH.
 SETPRIV = [
-    "setpriv",
+    "/usr/bin/unshare",
+    "--mount",
+    "--propagation",
+    "private",
+    "--",
+    "/usr/bin/setpriv",
     f"--reuid={os.getuid()}",
     f"--regid={os.getgid()}",
     "--clear-groups",
@@ -84,7 +98,7 @@ def sandbox_line(env: dict[str, str] | None = None) -> tuple[list[tuple[str, ...
     done = printed(str(SCRATCH), str(PYTHON_DIR), "--", *COMMAND, env=env)
     assert done.returncode == 0, done.stderr
     words = done.stdout.splitlines()
-    assert words[:3] == ["sudo", "-n", "bwrap"]
+    assert words[:3] == ["/usr/bin/sudo", "-n", "/usr/bin/bwrap"]
     operations, at = [], 3
     while words[at] != "--":
         option = words[at]
@@ -173,3 +187,106 @@ def test_a_malformed_call_is_a_usage_error(args: list[str]) -> None:
     done = printed(*args)
     assert done.returncode == 2
     assert done.stdout == ""
+
+
+# Extra pytest args that could make the gate's integration run, outside the sandbox, collect a parity test.
+REFUSED = [
+    ["--noconftest"],
+    ["tests/parity/test_parity.py"],
+    ["--noconftest", "tests/parity/test_parity.py"],
+    ["/tmp/l/tests/parity/test_parity.py"],  # through a link to the gate's copy
+    ["tests/integration/../parity"],
+    ["-p", "no:cacheprovider"],
+    ["-pno:cacheprovider"],
+    ["-p", "tests.parity.conftest"],
+    ["--rootdir=/tmp"],
+    ["--rootdir", "/tmp"],
+    ["-c", "/tmp/pytest.toml"],
+    ["-c/tmp/pytest.toml"],
+    ["--config-file=/tmp/pytest.toml"],
+    ["--confcutdir=/"],
+    ["-o", "testpaths=tests/parity"],
+    ["--override-ini=testpaths=tests/parity"],
+    ["--pyargs", "tests.parity"],
+    ["@args.txt"],
+    ["--continue-on-collection-errors"],
+    ["--import-mode=importlib"],
+    ["--keep-duplicates"],
+    ["--deselect", "tests/integration"],
+    ["-k"],
+    ["-k", "--noconftest"],
+    ["-m", "-p"],
+    ["--maxfail=1x"],
+    ["--tb=short", "--noconftest"],
+]
+ALLOWED = ["-k", "installed-default-start", "-m", "not slow", "-x", "-q", "-v", "-vv", "-ra", "--tb=short"]
+ALLOWED += ["--maxfail=2", "--durations=5", "--co", "-s", "-l"]
+
+
+def fakes(tmp_path: Path) -> dict[str, str]:
+    """An environment whose ssh, rsync and uv only note that they ran (ssh keeps the script and command it got)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("rsync", "uv"):
+        (bin_dir / name).write_text(f'#!/bin/sh\necho {name} >> "{tmp_path}/ran"\n')
+    (bin_dir / "ssh").write_text(
+        f'#!/bin/sh\necho ssh >> "{tmp_path}/ran"\ncat > "{tmp_path}/remote.sh"\n'
+        f'for arg in "$@"; do last=$arg; done\nprintf "%s" "$last" > "{tmp_path}/remote.cmd"\n'
+    )
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    return {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+
+
+def gate(tmp_path: Path, *args: str, host: str | None = None) -> subprocess.CompletedProcess[str]:
+    env = fakes(tmp_path) if not (tmp_path / "bin").exists() else {"PATH": f"{tmp_path}/bin:/usr/bin:/bin"}
+    if host is not None:
+        env["SPARK_LLM_GATE_HOST"] = host
+    return subprocess.run(["/bin/bash", str(GATE), *args], capture_output=True, text=True, env=env, check=False)
+
+
+@pytest.mark.parametrize("args", REFUSED, ids=lambda args: " ".join(args))
+def test_the_gate_refuses_pytest_args_that_could_reach_past_a_tier(tmp_path: Path, args: list[str]) -> None:
+    for half in ("--spark", "--mac"):
+        done = gate(tmp_path, half, "--", *args, host="user@spark.invalid")
+        assert done.returncode == 2, done.stderr
+        assert "gate: refused pytest argument" in done.stderr
+        assert "== gate:" not in done.stdout  # no step ran
+    assert not (tmp_path / "ran").exists()  # neither rsync, ssh nor uv
+
+
+def test_the_gate_passes_on_args_that_select_or_report(tmp_path: Path) -> None:
+    done = gate(tmp_path, "--spark", "--", *ALLOWED)
+    assert done.returncode == 1
+    assert "SPARK_LLM_GATE_HOST is not set" in done.stderr  # past the check, at the Spark half's first need
+    assert not (tmp_path / "ran").exists()
+
+
+def remote_part(tmp_path: Path) -> tuple[str, str]:
+    """The script the gate's Spark half sends over ssh and the remote command, as the fake ssh received them."""
+    done = gate(tmp_path, "--spark", "--", "-k", "a b", host="user@spark.invalid")
+    assert done.returncode == 0, done.stderr
+    return (tmp_path / "remote.sh").read_text(), (tmp_path / "remote.cmd").read_text()
+
+
+def test_the_gate_sends_the_args_quoted_after_its_own_two(tmp_path: Path) -> None:
+    _, command = remote_part(tmp_path)
+    assert command == "bash -s -- spark-llm-pkg-test 0.13.12 -k a\\ b"
+
+
+@pytest.mark.parametrize("args", REFUSED, ids=lambda args: " ".join(args))
+def test_the_spark_part_refuses_them_before_anything_runs(tmp_path: Path, args: list[str]) -> None:
+    script, _ = remote_part(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    done = subprocess.run(
+        ["/bin/bash", "-s", "--", "spark-llm-pkg-test", "0.13.12", *args],
+        input=script,
+        capture_output=True,
+        text=True,
+        env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "HOME": str(home)},
+        check=False,
+    )
+    assert done.returncode == 2, done.stderr
+    assert "gate: refused pytest argument" in done.stderr
+    assert re.search(r"cannot run|No such file", done.stderr) is None  # refused before it looked for uv or the copy

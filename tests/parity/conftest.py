@@ -1,7 +1,10 @@
 """The parity tier runs only inside the gate's OS sandbox (tools/parity_sandbox.sh), on the Spark, while a model may
-serve there. On Linux, before any parity test runs, this checks every property of the sandbox for real (not a marker
-variable) and fails the session with a usage error naming each one that is missing; on the Mac the gate does not
-collect the tier (its Mac half passes --ignore=tests/parity) and nothing here runs.
+serve there. On Linux, as soon as this conftest is loaded (pytest_configure: whatever path, link or selection reached
+it, before any module of the tier is imported), this checks every property of the sandbox for real (not a marker
+variable) and refuses with a usage error naming each one that is missing: a run naming the tier fails with status 4,
+a run that reaches it while collecting a folder above it gets a collection error for tests/parity, so none of its
+tests run. On the Mac the gate does not collect the tier (its Mac half passes --ignore=tests/parity) and nothing here
+runs.
 
 The properties, each one a function returning its problems (empty when it holds), proved again one test each in
 test_sandbox.py. Where a property is tested by trying something real, the passive checks come first and the attempt
@@ -15,6 +18,8 @@ only once they pass, so a check run outside the sandbox stops before touching an
   4. writes       every mount the tier sees is read-only but its own: /tmp, /dev, /proc and the scratch folder (with
                   the repository's scratch copy); writes elsewhere fail; no open descriptor writes outside them or is
                   a socket
+     propagation  and every mount is private (no `master:` or `shared:` field in mountinfo), so a file system the
+                  host mounts during the run does not appear inside, with its own flags
   5. hidden       the home shows only the repository's scratch copy and uv's Python folder (no state folder, no
                   ~/.ssh, no Hugging Face cache); the environment holds only the variables the sandbox sets
   6. privileges   the gate's user (the scratch folder's owner, not root), no supplementary group, no capability,
@@ -219,6 +224,7 @@ class Mount:
     root: str
     point: str
     options: frozenset[str]
+    propagation: tuple[str, ...]  # mountinfo's optional fields: shared:N, master:N, propagate_from:N, unbindable
     fstype: str
 
 
@@ -239,6 +245,7 @@ def mounts() -> list[Mount]:
                 _unescape(fields[3]),
                 _unescape(fields[4]),
                 frozenset(fields[5].split(",")),
+                tuple(fields[6:dash]),
                 fields[dash + 1],
             )
         )
@@ -307,6 +314,16 @@ def _fd_problems(sandbox: Given) -> list[str]:
         ):
             problems.append(f"descriptor {name} writes to {target}")
     return problems
+
+
+def propagation_problems(_sandbox: Given) -> list[str]:
+    """A mount that receives (master:) or shares (shared:) mount events would show a file system the host mounts
+    later, with its own flags: every mount of the tier's namespace must be private."""
+    return [
+        f"{mount.point} ({mount.fstype}) is not private: {' '.join(mount.propagation)}"
+        for mount in mounts()
+        if any(field.startswith(("master:", "shared:")) for field in mount.propagation)
+    ]
 
 
 def write_problems(sandbox: Given) -> list[str]:
@@ -398,6 +415,7 @@ PROPERTIES: dict[str, Callable[[Given], list[str]]] = {
     "docker": docker_problems,
     "processes": process_problems,
     "writes": write_problems,
+    "propagation": propagation_problems,
     "hidden": visible_problems,
     "privileges": privilege_problems,
 }
@@ -416,9 +434,10 @@ def sandbox_problems() -> list[str]:
     return lines
 
 
-@pytest.hookimpl(tryfirst=True)  # before `-m` or `-k` deselects anything
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if sys.platform != "linux" or not any(item.path.is_relative_to(HERE) for item in items):
+def pytest_configure(config: pytest.Config) -> None:
+    """Called as soon as this conftest is registered (pytest calls it for a conftest loaded during collection too), so
+    the check does not depend on which items were collected or how their paths were written."""
+    if sys.platform != "linux":
         return
     problems = sandbox_problems()
     if problems:
