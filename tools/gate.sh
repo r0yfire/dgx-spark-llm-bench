@@ -24,10 +24,12 @@
 # fails the gate. The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its
 # folder; tests/spark is left out by addopts). With no option both halves run; extra pytest args go to every test run.
 #
-# Extra pytest args may only select or report: -k EXPR, -m EXPR, -x, -q, -v (-vv, -vvv), -s, -l, -rCHARS,
-# --tb=STYLE, --maxfail=N, --durations=N, --co (each word on its own; EXPR not empty and starting with neither - nor
-# @, which pytest reads as a file of more args). Anything else, a path above all (an empty word is one), is refused
-# before either half runs, and again by the Spark part: the integration tier runs outside the
+# Extra pytest args may only select or report: -k EXPR, -m EXPR, -x, -q, -v (-vv, -vvv), -rCHARS (not P or A),
+# --tb=STYLE (not long), --maxfail=N, --durations=N, --co (each word on its own; EXPR not empty and starting with
+# neither - nor @, which pytest reads as a file of more args). None of them prints more values than pytest does by
+# default, so a key a failing test holds stays out of the log: -l/--showlocals (locals), --tb=long (every frame's
+# arguments), -s and -rP/-rA (the output of passing tests) are refused. Anything else, a path above all (an empty
+# word is one), is refused before either half runs, and again by the Spark part: the integration tier runs outside the
 # parity tier's sandbox, so an arg that adds a path (a parity test, through a link or not), drops the conftests
 # (--noconftest), loads or blocks a plugin (-p), or moves the rootdir or the config (--rootdir, -c, -o, --confcutdir)
 # would let it run a parity test on the machine.
@@ -82,17 +84,17 @@ check_pytest_args() {
           shift
         fi
         ;;
-      -x | --exitfirst | -q | --quiet | -v | -vv | -vvv | --verbose | -s | -l | --showlocals | --co | --collect-only)
+      -x | --exitfirst | -q | --quiet | -v | -vv | -vvv | --verbose | --co | --collect-only)
         ok=1
         ;;
-      -r?*) case ${1#-r} in *[!a-zA-Z]*) ;; *) ok=1 ;; esac ;;
-      --tb=auto | --tb=long | --tb=short | --tb=line | --tb=native | --tb=no) ok=1 ;;
+      -r?*) case ${1#-r} in *[!a-zA-Z]* | *[PA]*) ;; *) ok=1 ;; esac ;;  # P, A: the output of passing tests
+      --tb=auto | --tb=short | --tb=line | --tb=native | --tb=no) ok=1 ;;
       --maxfail=?* | --durations=?*) case ${1#*=} in *[!0-9]*) ;; *) ok=1 ;; esac ;;
     esac
     if [ "$ok" != 1 ]; then
-      printf 'gate: refused pytest argument %s: extra args may only be -k EXPR, -m EXPR, -x, -q, -v, -s, -l,' \
-        "$word" >&2
-      printf ' -rCHARS, --tb=STYLE, --maxfail=N, --durations=N or --co (tools/gate.sh --help)\n' >&2
+      printf 'gate: refused pytest argument %s: extra args may only be -k EXPR, -m EXPR, -x, -q, -v,' "$word" >&2
+      printf ' -rCHARS (not P or A), --tb=STYLE (not long), --maxfail=N, --durations=N or --co' >&2
+      printf ' (tools/gate.sh --help)\n' >&2
       return 2
     fi
     shift

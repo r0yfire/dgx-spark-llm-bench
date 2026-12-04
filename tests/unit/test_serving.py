@@ -302,8 +302,8 @@ def test_wait_ready_probes_with_the_key_in_the_key_file() -> None:
 
     assert wait(m) is None
     models, chat = m.http.requests[:2]
-    assert (models.method, models.timeout, models.key) == ("GET", 5, HiddenKey(key))
-    assert (chat.method, chat.timeout, chat.key, chat.body) == ("POST", 600, HiddenKey(key), serving.chat_body(SERVED))
+    sent = [(models.method, models.timeout, models.key), (chat.method, chat.timeout, chat.key, chat.body)]
+    assert sent == [("GET", 5, HiddenKey(key)), ("POST", 600, HiddenKey(key), serving.chat_body(SERVED))]
 
 
 def test_wait_ready_times_out(tmp_path: Path) -> None:

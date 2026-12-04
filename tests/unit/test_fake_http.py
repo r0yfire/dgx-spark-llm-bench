@@ -19,7 +19,8 @@ def test_fake_http_answers_scripted_requests_and_records_them() -> None:
     http.answer("POST", "http://127.0.0.1:8000/v1/chat/completions", 0)  # a refused connection
 
     assert http.get("http://127.0.0.1:8000/v1/models", timeout=2) == HttpResponse(status=401, body="")
-    assert http.get("http://127.0.0.1:8000/v1/models", key=key, timeout=2).status == 200
+    keyed = http.get("http://127.0.0.1:8000/v1/models", key=key, timeout=2)
+    assert keyed.status == 200
     response = http.post_json("http://127.0.0.1:8000/v1/chat/completions", "{}", headers={"X-Probe": "1"}, timeout=5)
     assert response == HttpResponse(status=0, body="")
     assert http.requests == [
@@ -60,7 +61,8 @@ def test_fake_http_matches_the_key_exactly() -> None:
     # in another order than scripted, each request still gets its own answer
     assert http.post_json(CHAT, "{}", key=WRONG_KEY, timeout=60).status == 401
     assert http.post_json(CHAT, "{}", timeout=60).status == 401
-    assert http.post_json(CHAT, "{}", key=key, timeout=600).status == 200
+    keyed = http.post_json(CHAT, "{}", key=key, timeout=600)
+    assert keyed.status == 200
     assert http.unused() == []
 
 
@@ -75,7 +77,8 @@ def test_fake_http_a_keyed_request_never_takes_a_keyless_answer() -> None:
     http.answer("POST", CHAT, 401, key=WRONG_KEY)
     with pytest.raises(UNSCRIPTED, match=r"scripted for this URL: without a key, with another key$") as raised:
         http.post_json(CHAT, "{}", key=key, timeout=60)
-    assert key not in str(raised.value)  # a key is described, never printed
+    printed = key in str(raised.value)
+    assert not printed  # a key is described, never printed
     http.post_json(CHAT, "{}", key=WRONG_KEY, timeout=60)
     with pytest.raises(UNSCRIPTED, match=r"unscripted request: GET .*/v1/models without a key"):
         http.get("http://127.0.0.1:8000/v1/models", timeout=5)

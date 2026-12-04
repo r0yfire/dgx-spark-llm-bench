@@ -234,9 +234,20 @@ REFUSED = [
     ["-q", ""],
     ["-k", ""],
     ["-k", "x", "--", "tests/parity"],
+    # Args that print values beyond what pytest prints by default, so a key a failing test holds could reach the gate's
+    # log (Task 9, ruling R9-6): the locals of a failing test, every frame's arguments, the output of passing tests.
+    ["-l"],
+    ["--showlocals"],
+    ["-q", "-l"],
+    ["--tb=long"],
+    ["-s"],
+    ["-rP"],
+    ["-rA"],
+    ["-rfP"],
+    ["-raA"],
 ]
-ALLOWED = ["-k", "installed-default-start", "-m", "not slow", "-x", "-q", "-v", "-vv", "-ra", "--tb=short"]
-ALLOWED += ["--maxfail=2", "--durations=5", "--co", "-s", "-l"]
+ALLOWED = ["-k", "installed-default-start", "-m", "not slow", "-x", "-q", "-v", "-vv", "-ra", "-rfE", "--tb=short"]
+ALLOWED += ["--tb=native", "--tb=auto", "--maxfail=2", "--durations=5", "--co"]
 
 
 def fakes(tmp_path: Path) -> dict[str, str]:

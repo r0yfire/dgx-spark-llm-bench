@@ -5,9 +5,17 @@ escape it (Task 7, fix round 1, concern).
 
 The scan reads each module's syntax tree (ast): the modules it imports, the names it calls or reads through them
 (`os.environ`, `time.sleep`, `from os import kill`, an alias included), the builtins that do I/O (`open`, `print`,
-`input`), and Path's methods that read or write the file system, unless called on the Files port (a receiver named
-`files` or `_files`). Each exception below names the module, the rules it may break and why; an exception that no
-longer matches anything fails too, so the list stays exact.
+`input`, and the same reached through `builtins`), dynamic imports and `getattr` on a module it watches, and Path's
+methods that read or write the file system: on any path value, on a path another spark_llm module holds
+(`from spark_llm.core.proxy import SCRIPT; SCRIPT.read_bytes()`), and through Path's unbound methods
+(`Path.read_text(p)`). A call on the Files port is the way to do it and is left alone: a receiver named `files` or
+`_files`, or a class whose name ends in `Files` (the port and its implementations). Each exception below names the
+module, the rules it may break and why; an exception that no longer matches anything fails too, so the list stays
+exact.
+
+Limits, by choice: a value merely named `files` is trusted as the port; Path.replace, Path.copy, Path.move,
+Path.owner and Path.group are not caught (their names are also str.replace, dict.copy and re.Match.group; os.replace
+is caught); `getattr` is caught only on a module the scan watches, not on a value that holds one.
 """
 
 import ast
@@ -71,6 +79,11 @@ CALLS = {
     "sys.exit": "the exit status: cli.main",
     "pathlib.Path.home": "the process environment: Settings.env",
     "pathlib.Path.cwd": "the current folder: an adapter",
+    "builtins.open": "the file system: Files",
+    "builtins.print": "the terminal: Console",
+    "builtins.input": "the terminal: Console",
+    "builtins.__import__": "imports a module by name, which the scan cannot read",
+    "importlib.import_module": "imports a module by name, which the scan cannot read",
 }
 OS_PREFIXES = {
     "os.exec": "runs programs: Commands, Processes",
@@ -78,7 +91,12 @@ OS_PREFIXES = {
     "os.posix_spawn": "runs programs: Commands, Processes",
     "os.wait": "waits for programs: Processes",
 }
-BUILTINS = {"open": "the file system: Files", "print": "the terminal: Console", "input": "the terminal: Console"}
+BUILTINS = {
+    "open": "the file system: Files",
+    "print": "the terminal: Console",
+    "input": "the terminal: Console",
+    "__import__": "imports a module by name, which the scan cannot read",
+}
 # Path's methods that read or write the file system (Files has its own methods for each).
 _PATH_IO = (
     "read_text read_bytes write_text write_bytes open touch unlink rmdir mkdir symlink_to hardlink_to iterdir glob"
@@ -89,6 +107,11 @@ PATH_IO = frozenset(_PATH_IO.split())
 # Path's methods that read the file system when called without an argument (Registry.resolve(name) takes one).
 PATH_IO_NO_ARGS = frozenset({"resolve", "stat", "owner", "absolute"})
 PORT_RECEIVERS = frozenset({"files", "_files"})  # the Files port, wherever it is held
+
+
+def _is_port(name: str | None) -> bool:
+    """A receiver that is the Files port: a value named files or _files, or the port's class or one implementing it."""
+    return name is not None and (name in PORT_RECEIVERS or name.endswith("Files"))
 
 
 @dataclass(frozen=True)
@@ -164,6 +187,23 @@ def _receiver(node: ast.expr) -> str | None:
     return None
 
 
+def _watched() -> frozenset[str]:
+    """The modules whose names the scan reads: getattr on one of them hides a name from it."""
+    return frozenset(name.split(".")[0] for name in (*MODULES, *CALLS, *OS_PREFIXES))
+
+
+def _path_io(call: ast.Call, function: ast.Attribute, dotted: str | None) -> bool:
+    """Whether `call` reads or writes the file system through a Path method: on a value (dotted None), on a value of
+    another spark_llm module, or through Path's unbound method (pathlib.Path.read_text(p))."""
+    name = function.attr
+    if dotted is not None and dotted.startswith("pathlib.Path."):
+        return name in PATH_IO or name in PATH_IO_NO_ARGS
+    if dotted is not None and not dotted.startswith("spark_llm."):
+        return False  # a name of another module: _name_rule decides
+    io = name in PATH_IO or (name in PATH_IO_NO_ARGS and not call.args)
+    return io and not _is_port(_receiver(function.value))
+
+
 def scan(source: str, module: str) -> list[Violation]:
     """The side effects outside the ports in one module's source, before any exception is applied."""
     tree = ast.parse(source)
@@ -197,10 +237,12 @@ def scan(source: str, module: str) -> list[Violation]:
             function = node.func
             if isinstance(function, ast.Name) and function.id in BUILTINS and function.id not in aliases:
                 add(node, (function.id, BUILTINS[function.id]))
-            elif isinstance(function, ast.Attribute) and _dotted(function, aliases) is None:
-                io = function.attr in PATH_IO or (function.attr in PATH_IO_NO_ARGS and not node.args)
-                if io and _receiver(function.value) not in PORT_RECEIVERS:
-                    add(node, ("path-io", f"Path.{function.attr}: the file system, through Files"))
+            elif isinstance(function, ast.Name) and function.id == "getattr" and node.args:
+                target = _dotted(node.args[0], aliases)
+                if target is not None and target.split(".")[0] in _watched():
+                    add(node, ("getattr", f"reads a name of {target} by string, which the scan cannot see"))
+            elif isinstance(function, ast.Attribute) and _path_io(node, function, _dotted(function, aliases)):
+                add(node, ("path-io", f"Path.{function.attr}: the file system, through Files"))
     return found
 
 
@@ -270,6 +312,20 @@ CAUGHT = [
     ("from time import monotonic", "time.monotonic"),
     ("from datetime import datetime\ndatetime.now()", "datetime.datetime.now"),
     ("import sys\nsys.stdout.write('x')", "sys.stdout"),
+    # Path I/O on a path another spark_llm module holds, or through Path's unbound methods (review of Task 9, F2)
+    ("from spark_llm.core.proxy import SCRIPT\nSCRIPT.read_bytes()", "path-io"),
+    ("from spark_llm.core import proxy\nproxy.SCRIPT.read_text()", "path-io"),
+    ("import spark_llm.core.proxy\nspark_llm.core.proxy.SCRIPT.read_text()", "path-io"),
+    ("from spark_llm.core.pythons import PACKAGE_BIN\nPACKAGE_BIN.exists()", "path-io"),
+    ("from spark_llm.core.proxy import SCRIPT as S\nS.write_bytes(b'x')", "path-io"),
+    ("from pathlib import Path\nPath.read_text(p)", "path-io"),
+    ("import pathlib\npathlib.Path.write_text(p, 'x')", "path-io"),
+    # the builtins and the modules reached by name rather than by an import the scan can read
+    ("import builtins\nbuiltins.open('/x')", "builtins.open"),
+    ("from builtins import open", "builtins.open"),
+    ("import importlib\nimportlib.import_module('subprocess')", "importlib.import_module"),
+    ("__import__('subprocess')", "__import__"),
+    ("import os\ngetattr(os, 'environ')", "getattr"),
 ]
 LEFT_ALONE = [
     "import os\nos.path.join('/a', 'b')",
@@ -285,6 +341,11 @@ LEFT_ALONE = [
     "import re\nre.compile('x')",
     "from datetime import datetime\ndatetime(2026, 1, 1)",
     "def f(p):\n    return p.is_absolute() and p.parent.name",
+    "from spark_llm.core.proxy import SCRIPT\nSCRIPT.name, SCRIPT.parent / 'x', SCRIPT.with_name('y')",
+    "from spark_llm.core import proxy\nproxy.KeyProxySidecar.MARKER",
+    "from spark_llm.ports import Files\ndef f(files: Files, p):\n    return Files.read_text(files, p)",
+    "from spark_llm.registry import Registry\nRegistry.load().resolve('qwen')",
+    "def f(thing):\n    return getattr(thing, 'name', None)",
 ]
 
 

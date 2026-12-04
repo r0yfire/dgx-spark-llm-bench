@@ -5,7 +5,8 @@ with UrllibHttp.
 Each test has its own state folder under pytest's tmp_path and listens on 127.0.0.1 only: the proxy on the gate's
 free PORT (or a free port when the gate gave none), the fake server on a port the system picks. Never 8000-8002,
 where a model may be serving. The key ApiKey makes is never shown, even by a failing test: Proxied keeps it out of its
-repr, and assertions compare keys as HiddenKey (a fingerprint) or check a plain bool computed first."""
+repr, and assertions compare keys as HiddenKey values held in names (a fingerprint) or check a plain bool computed
+first (tests/unit/test_no_key_in_failures.py)."""
 
 import contextlib
 import hashlib
@@ -13,6 +14,7 @@ import http.client
 import json
 import os
 import secrets
+import shutil
 import signal
 import socket
 import sys
@@ -144,7 +146,8 @@ def test_proxy_refuses_without_key(proxied: Proxied) -> None:
 def test_proxy_reads_the_key_file_apikey_wrote(proxied: Proxied) -> None:
     text = proxied.ctx.files.read_text(proxied.ctx.paths.key_file)
 
-    assert HiddenKey(proxied.key) == HiddenKey(text.strip())
+    got, want = HiddenKey(proxied.key), HiddenKey(text.strip())
+    assert got == want
     assert text.startswith("sk-local-")
     assert os.stat(proxied.ctx.paths.key_file).st_mode & 0o777 == 0o600
     assert proxied.request("GET", "/v1/models", key=proxied.key)[0] == 200
@@ -220,15 +223,22 @@ def test_proxy_copy_matches_oracle(proxied: Proxied) -> None:
 
 
 def test_proxy_runs_on_the_python3_outside_the_package_environment(proxied: Proxied) -> None:
+    # The tests run as the package does under `uv run`: in its own virtual environment, first on PATH. The venv's
+    # python3 is a link to uv's CPython outside it, so the property is checked on the resolved interpreters: the
+    # proxy's is not this one, and it is the first python3 on PATH once the venv's bin folder is left out, found here
+    # without the package's own lookup.
+    assert sys.prefix != sys.base_prefix, "the integration tests run in the package's virtual environment"
     pid = proxied.ctx.procs.pid_of(proxied.proxy.pid_file, KeyProxySidecar.MARKER)
     assert pid is not None
     interpreter = os.path.realpath(f"/proc/{pid}/exe")
+    own_bin = os.path.realpath(Path(sys.prefix) / "bin")
+    outside = [p for p in os.environ["PATH"].split(os.pathsep) if p.startswith("/") and os.path.realpath(p) != own_bin]
+    independent = shutil.which("python3", path=os.pathsep.join(outside))
     expected = system_python3(proxied.ctx)
 
-    assert expected is not None
-    assert interpreter == os.path.realpath(expected)
-    if sys.prefix != sys.base_prefix:  # the tests run in the package's environment, as `uv run` does
-        assert not interpreter.startswith(os.path.realpath(sys.prefix) + "/")
+    assert interpreter != os.path.realpath(sys.executable)  # not the package's own interpreter
+    assert independent is not None and expected is not None
+    assert interpreter == os.path.realpath(independent) == os.path.realpath(expected)
 
 
 def test_proxy_alive_and_stop(proxied: Proxied) -> None:

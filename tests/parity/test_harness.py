@@ -212,7 +212,9 @@ def test_curl_stub_records_the_request_not_the_key(tmp_path: Path) -> None:
     assert result.stdout == "listed\n"
     assert result.key
     written = b"".join(path.read_bytes() for path in (tmp_path / "bash" / "trace").iterdir())
-    assert result.key.encode() not in written  # the key went in on curl's stdin; the record holds {KEY}
+    # the key went in on curl's stdin; the record holds {KEY} (a bool first: a failure must not print the key)
+    leaked = result.key.encode() in written
+    assert not leaked
 
 
 def test_package_runner_gives_the_package_the_cases_environment(
@@ -328,7 +330,8 @@ def test_normalize_masks_key_and_hostip(tmp_path: Path) -> None:
         tokens.normalize(text)
         == "key {KEY} at http://{HOSTIP}:8000 in {BASE}/x and {HOME}/y, pid {PID:vg} started 987654"
     )  # a start time is masked only in a PID file (test_pid_masking_touches_only_pids_and_start_times)
-    assert key not in tokens.normalize(f"Bearer {key}")
+    masked = key not in tokens.normalize(f"Bearer {key}")  # a bool: a failure must not print the key
+    assert masked
 
 
 def test_pid_masking_touches_only_pids_and_start_times(tmp_path: Path) -> None:

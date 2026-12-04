@@ -76,10 +76,12 @@ def test_http_records_agree_between_the_curl_stub_and_world_http(
 
     def body(ports: cli.Ports, settings: Settings, side: materialize.Side) -> None:
         key = key_of(settings)
-        assert ports.http.get(f"{URL}/v1/models", key=key, timeout=5).status == 200
+        models = ports.http.get(f"{URL}/v1/models", key=key, timeout=5)  # in a name: a failure shows no key
+        assert models.status == 200
         assert ports.http.post_json(f"{URL}/v1/chat/completions", PROBE, key="spark-llm-probe-wrong-key",
                                     timeout=60).status == 401  # fmt: skip
-        assert ports.http.post_json(f"{URL}/v1/chat/completions", CHAT, key=key, timeout=600).status == 200
+        chat = ports.http.post_json(f"{URL}/v1/chat/completions", CHAT, key=key, timeout=600)
+        assert chat.status == 200
         assert ports.http.post_json(f"{URL}/invocations", PROBE, timeout=60).status == 401
 
     pkg = package(body, tmp_path, monkeypatch)

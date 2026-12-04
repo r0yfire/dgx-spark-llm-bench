@@ -118,7 +118,12 @@ def test_extra_variables_go_on_top_of_the_allow_list() -> None:
     native = native_env(source, STRATA_API_KEY=key, LANG="en_US.UTF-8")
     recipe = recipe_env(source, VLLM_API_KEY=key)
 
-    assert native.as_dict() == {"PATH": "/usr/bin", "LANG": "en_US.UTF-8", "STRATA_API_KEY": key}
-    assert recipe.as_dict() == {"PATH": "/usr/bin", "LANG": "C.UTF-8", "VLLM_API_KEY": key}
-    assert native_env(source) == NATIVE.apply(source)
-    assert recipe_env(source, VLLM_API_KEY=key) == RECIPE.apply(source, VLLM_API_KEY=key)
+    # Compared into bools and Environments (whose repr shows names only), so no failure prints the key or the token.
+    native_as_expected = native.as_dict() == {"PATH": "/usr/bin", "LANG": "en_US.UTF-8", "STRATA_API_KEY": key}
+    recipe_as_expected = recipe.as_dict() == {"PATH": "/usr/bin", "LANG": "C.UTF-8", "VLLM_API_KEY": key}
+    assert native_as_expected
+    assert recipe_as_expected
+    ours, theirs = native_env(source), NATIVE.apply(source)
+    assert ours == theirs
+    ours, theirs = recipe_env(source, VLLM_API_KEY=key), RECIPE.apply(source, VLLM_API_KEY=key)
+    assert ours == theirs

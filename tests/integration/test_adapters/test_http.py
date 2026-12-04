@@ -84,7 +84,8 @@ def test_http_status_zero_when_refused() -> None:
     url = f"http://127.0.0.1:{free_port()}/v1/models"
 
     assert http.get(url, timeout=5) == HttpResponse(0, "")
-    assert http.post_json(url, "{}", key=secrets.token_hex(8), timeout=5) == HttpResponse(0, "")
+    refused = http.post_json(url, "{}", key=secrets.token_hex(8), timeout=5)
+    assert refused == HttpResponse(0, "")
     assert http.get("http://[::1", timeout=5) == HttpResponse(0, "")  # not even a URL: curl prints 000 too
 
 
@@ -92,10 +93,12 @@ def test_http_sends_the_key_as_a_bearer_header(server: tuple[str, list[Seen]]) -
     url, seen = server
     key = secrets.token_hex(16)
 
-    assert UrllibHttp().get(f"{url}/ok", key=key, timeout=5) == HttpResponse(200, "hello")
+    keyed = UrllibHttp().get(f"{url}/ok", key=key, timeout=5)
+    assert keyed == HttpResponse(200, "hello")
     assert UrllibHttp().get(f"{url}/ok", timeout=5) == HttpResponse(200, "hello")
 
-    assert seen[0].headers["authorization"] == f"Bearer {key}"
+    sent = seen[0].headers["authorization"] == f"Bearer {key}"
+    assert sent
     assert "authorization" not in seen[1].headers
 
 
