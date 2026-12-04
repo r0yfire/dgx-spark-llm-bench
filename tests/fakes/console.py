@@ -5,7 +5,7 @@ from typing import Literal
 
 import pytest
 
-type ConsoleKind = Literal["say", "info", "warn", "confirm", "ask"]
+type ConsoleKind = Literal["say", "say_err", "info", "warn", "confirm", "ask"]
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,9 @@ class FakeConsole:
 
     def say(self, text: str) -> None:
         self.lines.append(ConsoleLine("say", text))
+
+    def say_err(self, text: str) -> None:
+        self.lines.append(ConsoleLine("say_err", text))
 
     def info(self, text: str) -> None:
         self.lines.append(ConsoleLine("info", text))

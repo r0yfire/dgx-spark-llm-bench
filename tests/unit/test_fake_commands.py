@@ -9,7 +9,7 @@ from spark_llm.adapters.commands import check_output_options
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
 from spark_llm.ports import CommandResult, Quiet
-from tests.fakes import DescribeCall, FakeCommands, QueryCall, RunCall, WhichCall
+from tests.fakes import DescribeCall, FakeCommands, MemoryFiles, QueryCall, RunCall, WhichCall
 
 UNSCRIPTED = pytest.fail.Exception  # what a strict fake raises: a test failure, never caught by `except Exception`
 
@@ -254,3 +254,39 @@ def test_fake_commands_refuses_exactly_what_the_adapter_refuses(log: Path | None
     fake = outcome(lambda: FakeCommands().run(["make"], log=log, append=append, quiet=quiet))
 
     assert fake == adapter
+
+
+def test_fake_commands_query_with_stderr_to_stdout_gives_both_on_stdout() -> None:
+    # `docker logs --tail 60 c 2>&1`: one stream, as the program wrote it. The fake gives the scripted stdout, then
+    # the scripted stderr, as stdout; stderr is empty, as the real adapter leaves it.
+    commands = FakeCommands()
+    logs = ["docker", "logs", "--tail", "60", "llm-qwen"]
+    commands.answer(logs, "loading\n", stderr="CUDA error: out of memory\n", returncode=1, repeat=True)
+
+    merged = commands.query(logs, stderr_to_stdout=True)
+    apart = commands.query(logs)
+
+    assert merged == CommandResult(1, "loading\nCUDA error: out of memory\n", "")
+    assert apart == CommandResult(1, "loading\n", "CUDA error: out of memory\n")
+    assert [call.stderr_to_stdout for call in commands.queries] == [True, False]
+
+
+def test_fake_commands_query_with_stderr_to_stdout_in_a_missing_folder() -> None:
+    files = MemoryFiles()
+    commands = FakeCommands(files=files)
+
+    result = commands.query(["ls"], cwd=Path("/missing"), stderr_to_stdout=True)
+
+    assert result == CommandResult(1, "cd: /missing: No such file or directory\n", "")
+
+
+def test_fake_commands_records_quiet_stderr() -> None:
+    # `run git -C <dir> fetch -q origin <ref> 2>/dev/null || true` (spark-llm.sh 322)
+    commands = FakeCommands()
+    fetch = ["git", "-C", "/src/polystrata", "fetch", "-q", "origin", "abc123"]
+    commands.run_returns(fetch, 128)
+
+    assert commands.run(fetch, quiet=Quiet.STDERR, check=False) == 128
+    assert (commands.runs[0].quiet, commands.runs[0].check) == (Quiet.STDERR, False)
+    with pytest.raises(ValueError, match="quiet"):
+        commands.run(fetch, log=Path("/logs/git.log"), quiet=Quiet.STDERR)

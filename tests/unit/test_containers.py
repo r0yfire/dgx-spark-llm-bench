@@ -1,0 +1,294 @@
+"""Containers: the Docker side of the model servers (spark-llm.sh need_docker 245-248, the pulls 293-294, 1188 and 1265,
+the image checks 1304-1351, wait_ready's liveness and cleanup 1435-1444, vf_alive 1159-1162, legacy_names and
+our_containers 1460-1467, stop_all's sweep 1471-1473, write_active's image_id 1573-1600).
+
+Every query is checked against the oracle twice: its argv is the one the oracle's code runs, answered in the tests
+from the recording of the Spark (tests/parity/scenarios/spark/answers.jsonl, where the oracle asked it), and its
+reading of the answer is the oracle's own function run in bash with `docker` replaced (oracle_shell)."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from spark_llm.core.containers import LABEL, Containers, legacy_names
+from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.ports import Quiet
+from tests.fakes import ConsoleLine, RunCall
+from tests.unit.machine import Machine, machine, registry
+from tests.unit.oracle_shell import oracle_calls
+
+ANSWERS = Path(__file__).resolve().parents[1] / "parity" / "scenarios" / "spark" / "answers.jsonl"
+DOCKER = {"docker": "/usr/bin/docker"}
+PS_ALL = ["docker", "ps", "-a", "--format", "{{.Names}}"]
+PS_LABELED = ["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"]
+IMAGE = "ghcr.io/ggml-org/llama.cpp:server-cuda13"
+
+# `docker`, replaced for the oracle's functions: it answers our_containers' two queries from the environment.
+PRELUDE = r"""
+docker(){
+  case "$*" in
+    "ps -a --format {{.Names}}") printf '%s' "$ALL"; return "${ALL_RC:-0}" ;;
+    "ps -a --filter label=spark-llm=1 --format {{.Names}}") printf '%s' "$LABELED"; return "${LABELED_RC:-0}" ;;
+    *) echo "unexpected docker $*" >&2; return 99 ;;
+  esac
+}
+"""
+
+
+def docker_machine(*, dry_run: bool = False) -> tuple[Containers, Machine]:
+    m = machine({"PATH": "/usr/bin", "USER": "ada"}, dry_run=dry_run, which=DOCKER)
+    return Containers(m.ctx), m
+
+
+def recorded() -> list[dict[str, Any]]:
+    """The docker queries the oracle made on the Spark, with their answers (argv, stdout, stderr, status)."""
+    records = [json.loads(line) for line in ANSWERS.read_text().splitlines() if line.strip()]
+    return [record for record in records if record["argv"][0] == "docker"]
+
+
+# ---------------------------------------------------------------- our containers
+
+
+def test_label_is_the_oracles() -> None:
+    assert LABEL == "spark-llm=1"  # docker run --label spark-llm=1 (1273, 1496, 1513), our_containers' filter (1465)
+
+
+def test_legacy_names_match_the_oracle() -> None:
+    [(status, oracle)] = oracle_calls(["legacy_names"])
+
+    assert status == 0
+    assert legacy_names(registry()) == oracle.split("\n")
+    assert legacy_names(registry())[:2] == ["llm-qwen", "llm-cybertiel"]
+
+
+def test_ours_includes_legacy_names() -> None:
+    # Containers older versions started without the label count as ours by name (llm-qwen, llm-<model>), next to
+    # every labeled container; a container of someone else's (or an llm-* name of no model) never does.
+    containers, m = docker_machine()
+    m.commands.answer(PS_ALL, "llm-qwen\nweb\nllm-flashnext\nqwen38-flash-next\nllm-notamodel\nspark-llm-it-1\n")
+    m.commands.answer(PS_LABELED, "qwen38-flash-next\nspark-llm-it-1\n")
+
+    ours = containers.ours()
+
+    assert ours == ["llm-flashnext", "llm-qwen", "qwen38-flash-next", "spark-llm-it-1"]
+    assert [query.argv for query in m.commands.queries] == [PS_ALL, PS_LABELED]
+
+
+@pytest.mark.parametrize(
+    ("all_names", "labeled", "labeled_rc"),
+    [
+        ("llm-qwen\nweb\nllm-flashnext\nqwen38-flash-next\nllm-notamodel\n", "qwen38-flash-next\n", 0),
+        ("llm-qwen27b\nllm-qwen27b-abl\nllm-qwen27b\n", "llm-qwen27b-abl\nother\n", 0),  # duplicates: once each
+        ("", "", 0),  # no container at all
+        ("llm-cybertiel\n", "", 1),  # the labeled query failing counts for nothing
+        ("llm-deepseek41\n", "x\ny\n", 1),  # ... and what it printed before failing still counts (|| true)
+    ],
+)
+def test_ours_reads_docker_as_our_containers_does(all_names: str, labeled: str, labeled_rc: int) -> None:
+    containers, m = docker_machine()
+    m.commands.answer(PS_ALL, all_names)
+    m.commands.answer(PS_LABELED, labeled, returncode=labeled_rc)
+    env = {"ALL": all_names, "LABELED": labeled, "LABELED_RC": str(labeled_rc)}
+    [(status, oracle)] = oracle_calls(["our_containers"], env=env, prelude=PRELUDE)
+
+    assert status == 0
+    assert containers.ours() == oracle.split()
+
+
+def test_ours_is_empty_when_docker_cannot_list() -> None:
+    # `all=$(docker ps -a ...) || return 0`: nothing, and the labeled query is never asked.
+    containers, m = docker_machine()
+    m.commands.answer(PS_ALL, "", stderr="Cannot connect to the Docker daemon\n", returncode=1)
+    [(status, oracle)] = oracle_calls(["our_containers"], env={"ALL": "llm-qwen\n", "ALL_RC": "1"}, prelude=PRELUDE)
+
+    assert containers.ours() == []
+    assert (status, oracle) == (0, "")
+    assert [query.argv for query in m.commands.queries] == [PS_ALL]
+
+
+# ---------------------------------------------------------------- one container
+
+
+def test_running_is_state_running_true() -> None:
+    containers, m = docker_machine()
+    inspect = ["docker", "inspect", "--type", "container", "-f", "{{.State.Running}}"]
+    m.commands.answer([*inspect, "llm-qwen"], "true\n")
+    m.commands.answer([*inspect, "llm-gone"], "false\n")
+    m.commands.answer([*inspect, "llm-none"], "", stderr="Error: No such container: llm-none\n", returncode=1)
+
+    assert containers.running("llm-qwen") is True
+    assert containers.running("llm-gone") is False
+    assert containers.running("llm-none") is False
+
+
+def test_state_is_status_and_restart_count() -> None:
+    # vf_alive: s=$(docker inspect --type container -f '{{.State.Status}} {{.RestartCount}}' "$1" 2>/dev/null)
+    #   || return 1
+    containers, m = docker_machine()
+    inspect = ["docker", "inspect", "--type", "container", "-f", "{{.State.Status}} {{.RestartCount}}"]
+    m.commands.answer([*inspect, "llm-flashnext-abl"], "restarting 1\n")
+    m.commands.answer([*inspect, "llm-none"], "", stderr="Error: No such container: llm-none\n", returncode=1)
+
+    assert containers.state("llm-flashnext-abl") == "restarting 1"
+    assert containers.state("llm-none") == ""
+
+
+def test_remove_is_stop_alls_run_q() -> None:
+    # stop_all: `run -q docker rm -f "$c"`: its stdout (the name) dropped, its stderr shown, a failure ends the run.
+    containers, m = docker_machine()
+    m.commands.run_returns(["docker", "rm", "-f", "llm-gone"], 1)
+
+    containers.remove("llm-qwen")
+    with pytest.raises(CommandFailed):
+        containers.remove("llm-gone")
+
+    assert m.commands.runs[0] == RunCall(
+        ["docker", "rm", "-f", "llm-qwen"], None, None, None, None, False, Quiet.STDOUT, True
+    )
+
+
+def test_remove_silently_is_the_liveness_cleanup() -> None:
+    # wait_ready: `docker rm -f "$c" >/dev/null 2>&1 || true`: nothing shown, a failure ignored.
+    containers, m = docker_machine()
+    m.commands.run_returns(["docker", "rm", "-f", "llm-gone"], 1)
+
+    containers.remove("llm-gone", silent=True)
+
+    assert m.commands.runs == [
+        RunCall(["docker", "rm", "-f", "llm-gone"], None, None, None, None, False, Quiet.ALL, False)
+    ]
+
+
+def test_remove_under_dry_run_prints_its_line() -> None:
+    containers, m = docker_machine(dry_run=True)
+
+    containers.remove("llm-qwen")
+
+    assert m.console.lines == [ConsoleLine("info", "+ docker rm -f llm-qwen")]
+    assert m.commands.runs == []
+
+
+def test_logs_tail_folds_stderr_into_stdout() -> None:
+    # `docker logs --tail 60 "$c" 2>&1 || true`: both streams as one, whatever the status.
+    containers, m = docker_machine()
+    logs = ["docker", "logs", "--tail", "60", "llm-qwen"]
+    m.commands.answer(logs, "loading weights\n", stderr="CUDA error: out of memory\n")
+    m.commands.answer(["docker", "logs", "--tail", "60", "llm-none"], stderr="Error: No such container\n", returncode=1)
+
+    assert containers.logs_tail("llm-qwen", 60) == "loading weights\nCUDA error: out of memory\n"
+    assert containers.logs_tail("llm-none", 60) == "Error: No such container\n"
+    assert m.commands.queries[0].stderr_to_stdout is True
+
+
+# ---------------------------------------------------------------- images
+
+
+def test_image_present_is_image_inspects_status() -> None:
+    containers, m = docker_machine()
+    m.commands.answer(["docker", "image", "inspect", IMAGE], '[{"Id": "sha256:1"}]\n')
+    m.commands.answer(
+        ["docker", "image", "inspect", "missing:1"], "[]\n", stderr="Error: No such image\n", returncode=1
+    )
+
+    assert containers.image_present(IMAGE) is True
+    assert containers.image_present("missing:1") is False
+
+
+def test_image_id_is_what_inspect_prints() -> None:
+    # "image_id=$(docker image inspect -f '{{.Id}}' "$IMG" 2>/dev/null || true)": stdout, trailing newlines dropped,
+    # whatever the status.
+    containers, m = docker_machine()
+    m.commands.answer(["docker", "image", "inspect", "-f", "{{.Id}}", IMAGE], "sha256:653a\n\n")
+    m.commands.answer(["docker", "image", "inspect", "-f", "{{.Id}}", "gone:1"], "[]\n", returncode=1)
+
+    assert containers.image_id(IMAGE) == "sha256:653a"
+    assert containers.image_id("gone:1") == "[]"
+
+
+def test_pull_always_runs_docker_pull() -> None:
+    # install_model: `run docker pull "$VLLM_IMAGE"` (293), `run docker pull "$LLAMA_IMAGE"` (294)
+    containers, m = docker_machine()
+
+    containers.pull(IMAGE)
+
+    assert [run.argv for run in m.commands.runs] == [["docker", "pull", IMAGE]]
+    assert m.commands.queries == []
+
+
+def test_pull_if_absent_says_when_the_image_is_there() -> None:
+    # sg_install, vm_install: `if docker image inspect "$IMG" >/dev/null 2>&1; then say "Image $IMG already pulled";
+    # else run docker pull "$IMG"; fi`
+    containers, m = docker_machine()
+    m.commands.answer(["docker", "image", "inspect", "have:1"], "[{}]\n")
+    m.commands.answer(["docker", "image", "inspect", "lack:1"], "[]\n", returncode=1)
+
+    containers.pull("have:1", if_absent=True)
+    containers.pull("lack:1", if_absent=True)
+
+    assert m.console.lines == [ConsoleLine("say", "Image have:1 already pulled")]
+    assert [run.argv for run in m.commands.runs] == [["docker", "pull", "lack:1"]]
+
+
+def test_pull_under_dry_run_prints_its_line() -> None:
+    containers, m = docker_machine(dry_run=True)
+    m.commands.answer(["docker", "image", "inspect", "lack:1"], "[]\n", returncode=1)
+
+    containers.pull("lack:1", if_absent=True)
+
+    assert m.console.lines == [ConsoleLine("info", "+ docker pull lack:1")]
+
+
+# ---------------------------------------------------------------- need_docker
+
+
+def test_need_docker_passes_when_the_daemon_answers() -> None:
+    containers, m = docker_machine()
+    m.commands.answer(["docker", "info"], "Server Version: 28.5.1\n")
+
+    containers.need_docker()
+
+    assert [query.argv for query in m.commands.queries] == [["docker", "info"]]
+
+
+def test_need_docker_messages_match_the_oracle() -> None:
+    missing = machine({"PATH": "/usr/bin", "USER": "ada"})  # no docker installed
+    containers, m = docker_machine()
+    m.commands.answer(["docker", "info"], stderr="permission denied\n", returncode=1)
+    oracle = oracle_calls(
+        ["need(){ return 0; }; docker(){ return 1; }; need_docker", "command(){ return 1; }; need_docker"],
+        env={"USER": "ada"},
+    )
+
+    with pytest.raises(SparkLlmError) as no_daemon:
+        containers.need_docker()
+    with pytest.raises(SparkLlmError) as no_docker:
+        Containers(missing.ctx).need_docker()
+
+    assert [f"error: {no_daemon.value}", f"error: {no_docker.value}"] == [output for _, output in oracle]
+    assert [status for status, _ in oracle] == [1, 1]
+    assert missing.commands.queries == []  # `need docker` first: docker info is not asked
+
+
+# ---------------------------------------------------------------- the recording
+
+
+def test_queries_are_the_oracles_as_recorded_on_the_spark() -> None:
+    # Every query a Containers method makes for a recorded image or container is one the oracle made on the Spark
+    # (FakeCommands answers only an exact argv), and the answer reads as the oracle read it.
+    containers, m = docker_machine()
+    records = recorded()
+    argvs: list[list[str]] = [record["argv"] for record in records]
+    for argv, record in zip(argvs, records, strict=True):
+        m.commands.answer(argv, record["stdout"], stderr=record["stderr"], returncode=record["status"], repeat=True)
+    present = [argv[3] for argv in argvs if argv[:3] == ["docker", "image", "inspect"] and len(argv) == 4]
+    with_id = [argv[5] for argv in argvs if argv[:5] == ["docker", "image", "inspect", "-f", "{{.Id}}"]]
+
+    containers.need_docker()
+    assert all(containers.image_present(image) for image in present)
+    assert all(containers.image_id(image).startswith("sha256:") for image in with_id)
+    assert containers.ours() == ["qwen38-flash-next"]
+
+    assert len(present) == 5 and len(with_id) == 6
+    assert {tuple(query.argv) for query in m.commands.queries} <= {tuple(argv) for argv in argvs}

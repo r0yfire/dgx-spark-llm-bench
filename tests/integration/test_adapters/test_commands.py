@@ -4,6 +4,7 @@ import contextlib
 import os
 import shlex
 import signal
+import subprocess
 import threading
 import time
 import uuid
@@ -276,3 +277,36 @@ def test_which_searches_the_base_path(tmp_path: Path) -> None:
     assert commands.which("plain") is None  # not executable
     assert commands.which("sh") is None  # only the base environment's PATH counts
     assert SubprocessCommands(Environment()).which("tool") is None
+
+
+def test_query_with_stderr_to_stdout_keeps_the_order_the_program_wrote() -> None:
+    # `docker logs --tail 60 "$c" 2>&1` (spark-llm.sh 1435-1442): the container's stderr folded into its stdout, line by
+    # line in the order written, as bash's 2>&1 gives it.
+    commands = SubprocessCommands(PATH_ONLY)
+    script = "echo one; echo two >&2; echo three; echo four >&2; printf 'no newline' >&2; exit 3"
+    oracle = subprocess.run(
+        ["bash", "-c", 'sh -c "$1" 2>&1', "_", script], capture_output=True, text=True, env=PATH_ONLY.as_dict()
+    )
+
+    result = commands.query(["sh", "-c", script], stderr_to_stdout=True)
+
+    assert result == CommandResult(3, oracle.stdout, "")
+    assert result.stdout == "one\ntwo\nthree\nfour\nno newline"
+
+
+def test_query_with_stderr_to_stdout_of_a_missing_program() -> None:
+    commands = SubprocessCommands(PATH_ONLY)
+    missing = f"spark-llm-no-such-program-{uuid.uuid4().hex}"
+
+    assert commands.query([missing], stderr_to_stdout=True) == CommandResult(127, f"{missing}: command not found\n", "")
+
+
+def test_run_quiet_stderr_drops_only_stderr_as_2_dev_null_does(capfd: pytest.CaptureFixture[str]) -> None:
+    # `run git -C <dir> fetch -q origin <ref> 2>/dev/null || true` (spark-llm.sh 322)
+    commands = SubprocessCommands(PATH_ONLY)
+    missing = f"spark-llm-no-such-program-{uuid.uuid4().hex}"
+
+    assert commands.run(["sh", "-c", "echo out; echo err >&2; exit 2"], quiet=Quiet.STDERR, check=False) == 2
+    assert capfd.readouterr() == ("out\n", "")
+    assert commands.run([missing], quiet=Quiet.STDERR, check=False) == 127
+    assert capfd.readouterr() == ("", "")  # the shell's own message went to /dev/null too

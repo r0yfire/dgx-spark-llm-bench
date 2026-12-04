@@ -21,6 +21,7 @@ class QueryCall:
     env: Environment | None
     input: str | None
     timeout: float | None
+    stderr_to_stdout: bool = False
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,13 @@ type CommandCall = QueryCall | RunCall | DescribeCall | WhichCall
 type _Key = tuple[tuple[str, ...], Path | None, str | None]
 
 
+def _merged(result: CommandResult, stderr_to_stdout: bool) -> CommandResult:
+    """A query's answer as `2>&1` gives it: the scripted stdout, then the scripted stderr, all on stdout."""
+    if not stderr_to_stdout:
+        return result
+    return CommandResult(result.returncode, result.stdout + result.stderr, "")
+
+
 def _shown(cwd: Path | None, input: str | None) -> str:
     text = repr(input) if input is None or len(input) <= 80 else f"{input[:80]!r}... ({len(input)} characters)"
     return f"cwd={cwd!r} input={text}"
@@ -60,8 +68,9 @@ def _shown(cwd: Path | None, input: str | None) -> str:
 class FakeCommands:
     """Commands with scripted answers. A query is answered only when its argv (the whole list), `cwd` and `input` are
     exactly those of a scripted answer (None included) and fails the test otherwise; the environment is recorded, not
-    matched. A run exits 0 unless a status was scripted for the same three. `which` answers from the mapping given; a
-    name not in it is not installed.
+    matched. A query with `stderr_to_stdout` gets the scripted stdout, then the scripted stderr, as its stdout (a
+    test that needs another interleaving scripts it all as stdout). A run exits 0 unless a status was scripted for
+    the same three. `which` answers from the mapping given; a name not in it is not installed.
 
     With `files`, the MemoryFiles the other fakes of the test share, it acts on that machine: a query whose `cwd` is
     not a folder there fails as `cd` does (status 1, nothing scripted needed), a run raises what the real call raises,
@@ -133,12 +142,13 @@ class FakeCommands:
         env: Environment | None = None,
         input: str | None = None,
         timeout: float | None = None,
+        stderr_to_stdout: bool = False,
     ) -> CommandResult:
-        self.calls.append(QueryCall(list(argv), cwd, env, input, timeout))
+        self.calls.append(QueryCall(list(argv), cwd, env, input, timeout, stderr_to_stdout))
         try:
             self._enter(cwd)
         except OSError as error:  # ( cd "$DIR" && ... ): the cd fails and the program never runs
-            return CommandResult(1, "", f"cd: {cwd}: {error.strerror}\n")
+            return _merged(CommandResult(1, "", f"cd: {cwd}: {error.strerror}\n"), stderr_to_stdout)
         key = (tuple(argv), cwd, input)
         result = self._queries.take(key)
         if result is None:
@@ -147,7 +157,7 @@ class FakeCommands:
                 f"unscripted query: {list(argv)!r} {_shown(cwd, input)}{self._queries.why_none(key)}"
                 + (f"; scripted for this argv: {'; '.join(near)}" if near else "")
             )
-        return result
+        return _merged(result, stderr_to_stdout)
 
     def run(
         self,

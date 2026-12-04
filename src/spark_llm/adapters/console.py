@@ -1,4 +1,5 @@
-"""The terminal: what the Bash script prints with say, echo and printf >&2, and asks with read -r -p."""
+"""The terminal: what the Bash script prints with say (on stdout, or on stderr with >&2), echo and printf >&2, and
+asks with read -r -p."""
 
 import os
 import sys
@@ -20,6 +21,9 @@ class TerminalConsole:
 
     def say(self, text: str) -> None:
         _write(sys.stdout, f"\033[1m{text}\033[0m\n")
+
+    def say_err(self, text: str) -> None:
+        _write(sys.stderr, f"\033[1m{text}\033[0m\n")
 
     def info(self, text: str) -> None:
         _write(sys.stdout, f"{text}\n")

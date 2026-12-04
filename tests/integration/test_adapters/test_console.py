@@ -105,3 +105,19 @@ def test_say_info_warn_print_as_bash_does(capsys: pytest.CaptureFixture[str]) ->
     assert capsys.readouterr() == (oracle.stdout + "  no models installed\n", "careful\n")
     assert TerminalConsole(yes=True).confirm("Proceed?") is True  # at once: nothing printed, nothing read
     assert capsys.readouterr() == ("", "")
+
+
+def test_say_err_prints_as_bash_say_to_stderr_does(capsys: pytest.CaptureFixture[str]) -> None:
+    # `say "Exporting $m's tokenizer for PolyStrata" >&2` (spark-llm.sh 506)
+    console = TerminalConsole(yes=False)
+    oracle = subprocess.run(
+        [BASH, "-c", f'{oracle_function("say")}\nsay "Exporting x\'s tokenizer" >&2'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    console.say_err("Exporting x's tokenizer")
+
+    assert capsys.readouterr() == (oracle.stdout, oracle.stderr)
+    assert oracle.stdout == ""

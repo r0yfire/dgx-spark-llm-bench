@@ -77,3 +77,17 @@ def test_fake_console_trims_a_reply_as_read_does() -> None:
     assert console.ask("> ") == "a\\b  c"
     with pytest.raises(ValueError, match="newline"):
         console.script_ask("> ", "4\n")  # a reply is one line
+
+
+def test_fake_console_records_a_bold_line_on_stderr_apart() -> None:
+    # `say ... >&2` (spark-llm.sh 506): the bold line of a function whose stdout is its result.
+    console = FakeConsole()
+
+    console.say("Stopping llm-qwen")
+    console.say_err("Exporting cybertiel's tokenizer for PolyStrata")
+
+    assert console.lines == [
+        ConsoleLine("say", "Stopping llm-qwen"),
+        ConsoleLine("say_err", "Exporting cybertiel's tokenizer for PolyStrata"),
+    ]
+    assert console.texts("say") == ["Stopping llm-qwen"]

@@ -1,0 +1,106 @@
+"""The model servers that run in Docker: finding ours, their state and logs, removing them, and their images
+(spark-llm.sh need_docker 245-248, the pulls 293-294, 1188 and 1265, the image checks 1304-1351, wait_ready's liveness
+and cleanup 1435-1444, vf_alive 1159-1162, legacy_names and our_containers 1460-1467, stop_all's sweep 1471-1473,
+write_active's image_id 1573-1600).
+
+Each query is the exact argv the Bash script runs, so the parity tests' world (which answers on the exact argv) and
+the recording of the Spark answer it. The script calls these directly (not through `run`), so they run under dry run
+too; the changes (docker rm, docker pull) go through `run`."""
+
+from spark_llm.core.context import Ctx
+from spark_llm.errors import SparkLlmError
+from spark_llm.ports import Quiet, collation_key
+from spark_llm.registry import Registry
+
+# Every container the tool starts carries this label (docker run --label spark-llm=1); with legacy_names it is how
+# both tools find each other's containers.
+LABEL = "spark-llm=1"
+
+
+def legacy_names(registry: Registry) -> list[str]:
+    """The containers older versions of the script started without the label (legacy_names): `llm-qwen`, then
+    `llm-<model>` for every model the registry declares, in `sort -u` order."""
+    return ["llm-qwen", *(f"llm-{model}" for model in sorted(registry.models, key=collation_key))]
+
+
+def _captured(stdout: str) -> str:
+    """What `$(...)` keeps of a program's output: all of it but the trailing newlines."""
+    return stdout.rstrip("\n")
+
+
+class Containers:
+    """Docker, as the Bash script uses it for the model servers."""
+
+    def __init__(self, ctx: Ctx) -> None:
+        self._ctx = ctx
+
+    def need_docker(self) -> None:
+        """need_docker: Docker installed (`need docker`), then a daemon that answers (`docker info`); else fail with
+        the script's message."""
+        if self._ctx.cmd.which("docker") is None:
+            raise SparkLlmError("missing: docker")
+        if self._ctx.cmd.query(["docker", "info"]).returncode != 0:
+            user = self._ctx.settings.env.get("USER", "")
+            raise SparkLlmError(f"cannot talk to Docker (is {user} in the docker group?)")
+
+    def ours(self) -> list[str]:
+        """our_containers: the names of the containers this tool (or the Bash script) started, and only those: every
+        container with the label, and every container named as an older version named its own (legacy_names).
+        Sorted and once each, as `sort -u` gives them (the run's collation); nothing when Docker cannot list them."""
+        listed = self._ctx.cmd.query(["docker", "ps", "-a", "--format", "{{.Names}}"])
+        if listed.returncode != 0:
+            return []
+        labeled = self._ctx.cmd.query(["docker", "ps", "-a", "--filter", f"label={LABEL}", "--format", "{{.Names}}"])
+        legacy = set(legacy_names(self._ctx.registry))
+        named = [name for name in _captured(listed.stdout).split("\n") if name in legacy]  # grep -Fxf
+        # The callers take the names as words ($(our_containers) unquoted): no empty ones, no blanks.
+        return sorted({*labeled.stdout.split(), *named}, key=collation_key)
+
+    def running(self, name: str) -> bool:
+        """Whether container `name` runs: `docker inspect --type container -f '{{.State.Running}}'` prints `true`."""
+        argv = ["docker", "inspect", "--type", "container", "-f", "{{.State.Running}}", name]
+        return _captured(self._ctx.cmd.query(argv).stdout) == "true"
+
+    def state(self, name: str) -> str:
+        """Container `name`'s status and restart count, as `docker inspect --type container -f '{{.State.Status}}
+        {{.RestartCount}}'` prints them (`running 0`, `restarting 1`); "" when Docker does not answer (no such
+        container), which vf_alive takes as gone."""
+        argv = ["docker", "inspect", "--type", "container", "-f", "{{.State.Status}} {{.RestartCount}}", name]
+        result = self._ctx.cmd.query(argv)
+        return _captured(result.stdout) if result.returncode == 0 else ""
+
+    def remove(self, name: str, *, silent: bool = False) -> None:
+        """Remove container `name`, running or not. As stop_all does it (`run -q docker rm -f`): under dry run only
+        its `+ ` line; its stdout dropped, its stderr shown; a failure raises CommandFailed. With `silent`, as a
+        liveness check cleans up after an exited container (`docker rm -f "$c" >/dev/null 2>&1 || true`): nothing
+        shown, a failure ignored. (The script calls that one directly, only after a real start, where going through
+        `run` is the same.)"""
+        argv = ["docker", "rm", "-f", name]
+        if silent:
+            self._ctx.cmd.run(argv, quiet=Quiet.ALL, check=False)
+        else:
+            self._ctx.cmd.run(argv, quiet=Quiet.STDOUT)
+
+    def logs_tail(self, name: str, lines: int) -> str:
+        """The last `lines` lines of container `name`'s log, its stdout and stderr as one stream in the order they
+        were written, as `docker logs --tail <lines> "$c" 2>&1 || true` prints them (whatever docker says when it
+        cannot, too): the log tail of an EngineExited."""
+        argv = ["docker", "logs", "--tail", str(lines), name]
+        return self._ctx.cmd.query(argv, stderr_to_stdout=True).stdout
+
+    def image_present(self, image: str) -> bool:
+        """Whether Docker holds `image`: `docker image inspect "$IMG" >/dev/null 2>&1`."""
+        return self._ctx.cmd.query(["docker", "image", "inspect", image]).returncode == 0
+
+    def image_id(self, image: str) -> str:
+        """`image`'s ID as a run config records it: `$(docker image inspect -f '{{.Id}}' "$IMG" 2>/dev/null || true)`,
+        what it printed whatever its status, trailing newlines dropped."""
+        return _captured(self._ctx.cmd.query(["docker", "image", "inspect", "-f", "{{.Id}}", image]).stdout)
+
+    def pull(self, image: str, *, if_absent: bool = False) -> None:
+        """`run docker pull "$IMG"` (vllm, llamacpp). With `if_absent`, as sglang and vllm-myllmbox install theirs:
+        say `Image <image> already pulled` instead when Docker holds it."""
+        if if_absent and self.image_present(image):
+            self._ctx.console.say(f"Image {image} already pulled")
+            return
+        self._ctx.cmd.run(["docker", "pull", image])

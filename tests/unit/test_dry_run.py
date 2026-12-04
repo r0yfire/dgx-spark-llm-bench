@@ -261,3 +261,55 @@ def test_launch_under_dry_run_is_refused() -> None:
 
     assert m.files.read_text(PID_FILE) == "4242 777\n"
     assert not m.files.exists(ROOT / "logs" / "tf.log")
+
+
+def test_dry_run_of_a_run_without_its_stderr_prints_plus_line() -> None:
+    # `run git -C <dir> fetch -q origin <ref> 2>/dev/null || true` (spark-llm.sh 322): run prints its line on stdout,
+    # which the redirection leaves alone.
+    inner, console = FakeCommands(), FakeConsole()
+
+    status = DryRunCommands(inner, console).run(
+        ["git", "-C", "/x/ps", "fetch", "-q", "origin", "a1"], quiet=Quiet.STDERR
+    )
+
+    assert status == 0
+    assert console.lines == [ConsoleLine("info", "+ git -C /x/ps fetch -q origin a1")]
+    assert inner.runs == []
+
+
+def test_dry_run_query_keeps_stderr_to_stdout() -> None:
+    inner, console = FakeCommands(), FakeConsole()
+    inner.answer(["docker", "logs", "--tail", "60", "llm-qwen"], "out\n", stderr="err\n")
+
+    result = DryRunCommands(inner, console).query(["docker", "logs", "--tail", "60", "llm-qwen"], stderr_to_stdout=True)
+
+    assert result == CommandResult(0, "out\nerr\n", "")
+    assert inner.queries[0].stderr_to_stdout is True
+
+
+class _QueryWithoutMerge:
+    """A Commands written before `stderr_to_stdout` existed (the parity harness's GuardedCommands is one): its query
+    takes only the older options."""
+
+    def __init__(self) -> None:
+        self.asked: list[list[str]] = []
+
+    def query(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Environment | None = None,
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        self.asked.append(argv)
+        return CommandResult(0, "ok\n", "")
+
+
+def test_dry_run_query_passes_stderr_to_stdout_on_only_when_asked() -> None:
+    inner = _QueryWithoutMerge()
+    commands = DryRunCommands(inner, FakeConsole())  # type: ignore[arg-type]
+
+    assert commands.query(["docker", "ps", "-q"], timeout=5.0) == CommandResult(0, "ok\n", "")
+    assert inner.asked == [["docker", "ps", "-q"]]

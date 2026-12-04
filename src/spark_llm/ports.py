@@ -28,11 +28,14 @@ class CommandResult:
 
 
 class Quiet(enum.Enum):
-    """What `Commands.run` keeps off the terminal: Bash `run` (NONE), `run -q` (STDOUT), `run -qq` (ALL)."""
+    """What `Commands.run` keeps off the terminal: Bash `run` (NONE), `run -q` (STDOUT), `run -qq` (ALL), and
+    `run ... 2>/dev/null` (STDERR: the program's stderr, the shell's message for a program it cannot start included,
+    while its stdout and the dry-run line still show; spark-llm.sh 322)."""
 
     NONE = "none"
     STDOUT = "stdout"
     ALL = "all"
+    STDERR = "stderr"
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class Commands(Protocol):
         env: Environment | None = None,
         input: str | None = None,
         timeout: float | None = None,
+        stderr_to_stdout: bool = False,
     ) -> CommandResult:
         """Run a program the Bash script calls directly rather than through its `run` helper, and capture its
         output. It runs under dry run too, so it is for programs that only read, and for the few changes the script
@@ -69,7 +73,8 @@ class Commands(Protocol):
         on stderr without running anything, as `( cd "$DIR" && ... )` does. With a `timeout` the program runs as
         `timeout -k 5 <timeout>` runs it: in a process group of its own, which gets SIGTERM when the time is up, so
         its children end with it, and SIGKILL 5 s later if the program still runs (returncode 137 then); the output
-        it wrote until then is kept."""
+        it wrote until then is kept. With `stderr_to_stdout` the program's stderr goes where its stdout goes (`2>&1`),
+        so `stdout` holds the two in the order they were written and `stderr` is "" (the messages above included)."""
         ...
 
     def run(
@@ -236,14 +241,18 @@ def glob_match(name: str, part: str) -> bool:
     return fnmatch.fnmatchcase(name, part)
 
 
-def glob_sort_key(path: Path) -> tuple[str, str]:
-    """The order of `Files.glob` and `Files.iterdir` results, over the whole path as bash sorts a glob's expansions:
-    by the process's collation (LC_COLLATE, which cli.main takes from the environment as bash does), so en_US.UTF-8
-    on the Spark puts `qwen-nvfp4` after `qwen27b-*` and the C locale gives codepoint order. Paths the collation
-    finds equal keep codepoint order between them. The real adapter and MemoryFiles both use this function, so they
-    cannot disagree."""
-    text = str(path)
+def collation_key(text: str) -> tuple[str, str]:
+    """`text`'s place in the order of the process's collation (LC_COLLATE, which cli.main takes from the environment
+    as bash does): how bash sorts a glob's expansions and sort(1) sorts lines, so en_US.UTF-8 on the Spark puts
+    `qwen-nvfp4` after `qwen27b-*` and the C locale gives codepoint order. Texts the collation finds equal keep
+    codepoint order between them."""
     return locale.strxfrm(text), text
+
+
+def glob_sort_key(path: Path) -> tuple[str, str]:
+    """The order of `Files.glob` and `Files.iterdir` results, over the whole path as bash sorts a glob's expansions
+    (collation_key). The real adapter and MemoryFiles both use this function, so they cannot disagree."""
+    return collation_key(str(path))
 
 
 class Processes(Protocol):
@@ -328,6 +337,11 @@ class Console(Protocol):
 
     def say(self, text: str) -> None:
         """A bold line on stdout: ESC `[1m`, `text`, ESC `[0m`, newline (Bash `say`)."""
+        ...
+
+    def say_err(self, text: str) -> None:
+        """The same bold line on stderr (Bash `say ... >&2`): what a function whose stdout is its result says, such as
+        a run config writer that prints only the config's path (spark-llm.sh 506)."""
         ...
 
     def info(self, text: str) -> None:

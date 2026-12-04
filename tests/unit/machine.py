@@ -33,14 +33,16 @@ class Machine:
     ctx: Ctx
 
 
-def machine(env: dict[str, str] | None = None, *, dry_run: bool = False) -> Machine:
+def machine(
+    env: dict[str, str] | None = None, *, dry_run: bool = False, which: dict[str, str] | None = None
+) -> Machine:
     """A machine with an empty state folder HOME (its logs/ folder made) and a run whose environment is `env` on top of
-    HOME and SPARK_LLM_HOME."""
+    HOME and SPARK_LLM_HOME. `which` lists the programs installed (FakeCommands.which), none by default."""
     clock = FakeClock()
     files = MemoryFiles(clock=clock)
     files.add_dir(HOME / "logs")
     console = FakeConsole()
-    commands = FakeCommands(files=files)
+    commands = FakeCommands(which=which, files=files)
     processes = FakeProcesses(files=files, console=console, dry_run=dry_run)
     http = FakeHttp()
     settings = Settings.from_env(

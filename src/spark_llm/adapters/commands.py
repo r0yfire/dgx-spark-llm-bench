@@ -40,6 +40,10 @@ def _cannot_start(program: str, error: OSError) -> tuple[int, str]:
     return 126, f"{program}: {error.strerror or error}\n"
 
 
+# What a run's quiet sends to /dev/null: run -q and -qq drop stdout; -qq and 2>/dev/null drop stderr.
+_NO_STDOUT = frozenset({Quiet.STDOUT, Quiet.ALL})
+_NO_STDERR = frozenset({Quiet.ALL, Quiet.STDERR})
+
 # Seconds from the SIGTERM to the SIGKILL when a query runs out of time, as `timeout -k 5` waits.
 KILL_AFTER = 5.0
 
@@ -108,9 +112,19 @@ class SubprocessCommands:
         env: Environment | None = None,
         input: str | None = None,
         timeout: float | None = None,
+        stderr_to_stdout: bool = False,
     ) -> CommandResult:
+        def result(status: int, stdout: str, stderr: str) -> CommandResult:
+            # 2>&1: whatever would be on stderr (a shell message too) is on stdout; the program's own output is
+            # already one stream (one pipe for both), in the order it wrote it.
+            return (
+                CommandResult(status, stdout + stderr, "")
+                if stderr_to_stdout
+                else CommandResult(status, stdout, stderr)
+            )
+
         if cwd is not None and (error := _folder_error(cwd)) is not None:
-            return CommandResult(1, "", f"cd: {cwd}: {error.strerror}\n")
+            return result(1, "", f"cd: {cwd}: {error.strerror}\n")
         try:
             process = subprocess.Popen(
                 argv,
@@ -118,26 +132,26 @@ class SubprocessCommands:
                 env=self._environment(env),
                 stdin=None if input is None else subprocess.PIPE,  # None: stdin stays the caller's, as in Bash
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.STDOUT if stderr_to_stdout else subprocess.PIPE,
                 # With a timeout, a process group of its own, as timeout(1) gives the program it runs.
                 process_group=None if timeout is None else 0,
             )
         except OSError as error:
             status, message = _cannot_start(argv[0], error)
-            return CommandResult(status, "", message)
+            return result(status, "", message)
         with process:
             try:
                 stdout, stderr = process.communicate(None if input is None else input.encode(), timeout=timeout)
             except subprocess.TimeoutExpired:
                 status, stdout, stderr = _time_out(process)
-                return CommandResult(status, _text(stdout), _text(stderr))
+                return result(status, _text(stdout), _text(stderr))
             except BaseException:  # KeyboardInterrupt included: nothing is left running, as subprocess.run does
                 if timeout is None:
                     process.kill()
                 else:
                     _signal_group(process, signal.SIGKILL)
                 raise
-        return CommandResult(_status(process.returncode), _text(stdout), _text(stderr))
+        return result(_status(process.returncode), _text(stdout), _text(stderr))
 
     def run(
         self,
@@ -156,8 +170,8 @@ class SubprocessCommands:
             raise error
         # `> log 2>&1` or `>> log 2>&1`: opened here, before the program starts, which then writes into it as it runs
         with open(log, "ab" if append else "wb") if log is not None else contextlib.nullcontext() as output:
-            stdout = output if output is not None else subprocess.DEVNULL if quiet is not Quiet.NONE else None
-            stderr = subprocess.STDOUT if output is not None else subprocess.DEVNULL if quiet is Quiet.ALL else None
+            stdout = output if output is not None else subprocess.DEVNULL if quiet in _NO_STDOUT else None
+            stderr = subprocess.STDOUT if output is not None else subprocess.DEVNULL if quiet in _NO_STDERR else None
             message = ""
             try:
                 done = subprocess.run(
@@ -173,7 +187,7 @@ class SubprocessCommands:
                 status, message = _cannot_start(argv[0], error)
                 if output is not None:
                     output.write(message.encode())
-                elif quiet is not Quiet.ALL:
+                elif quiet not in _NO_STDERR:
                     sys.stderr.write(message)
                     sys.stderr.flush()
         if check and status != 0:
@@ -204,7 +218,12 @@ class DryRunCommands:
         env: Environment | None = None,
         input: str | None = None,
         timeout: float | None = None,
+        stderr_to_stdout: bool = False,
     ) -> CommandResult:
+        if stderr_to_stdout:
+            return self._inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout, stderr_to_stdout=True)
+        # Passed on only when asked, so an inner Commands written before the option existed (the parity harness's
+        # guard) still answers every other query.
         return self._inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout)
 
     def run(
