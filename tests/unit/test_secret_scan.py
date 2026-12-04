@@ -168,3 +168,79 @@ def test_secret_scan_missing_path_is_an_error(tmp_path: Path) -> None:
     result = scan(str(tmp_path / "absent.txt"))
     assert result.returncode == 2
     assert "absent.txt" in result.stderr
+
+
+@pytest.mark.parametrize("encoding", ["utf-32", "utf-32-le", "utf-32-be"])
+def test_secret_scan_finds_a_utf32_token_with_the_nul_bytes_removed(tmp_path: Path, encoding: str) -> None:
+    notes = tmp_path / "notes.txt"
+    notes.write_bytes(f"first line\ntoken {HF_TOKEN}\n".encode(encoding))
+    result = scan(str(notes))
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [
+        f"{notes}:2: Hugging Face token (NUL removed)",
+        "secret scan: 1 finding (1 file scanned)",
+    ]
+    assert_not_printed(result, HF_TOKEN)
+
+
+def test_secret_scan_finds_a_literal_split_by_nul_bytes(tmp_path: Path) -> None:
+    literal = "lit-" + secrets.token_hex(8)
+    literals = tmp_path / "literals.txt"
+    literals.write_text(f"{literal}\n")
+    interleaved = tmp_path / "interleaved.bin"
+    interleaved.write_bytes(b"x\n" + b"\0".join(bytes([c]) for c in literal.encode()) + b"\0\0\n")
+    result = scan("--literals-file", str(literals), str(interleaved))
+    assert result.returncode == 1
+    assert f"{interleaved}:2: literal from --literals-file line 1 (NUL removed)" in result.stdout.splitlines()
+    assert_not_printed(result, literal)
+
+
+def test_secret_scan_reports_a_find_once_when_an_earlier_reading_already_has_it(tmp_path: Path) -> None:
+    cmdline = tmp_path / "cmdline"
+    cmdline.write_bytes(b"serve.py\0--token\0" + HF_TOKEN.encode() + b"\0")
+    wide = tmp_path / "wide.txt"
+    wide.write_bytes(f"key {API_KEY}\n".encode("utf-16-le"))
+    result = scan(str(cmdline), str(wide))
+    assert result.stdout.splitlines() == [
+        f"{cmdline}:1: Hugging Face token",
+        f"{wide}:1: spark-llm API key (UTF-16)",
+        "secret scan: 2 findings (2 files scanned)",
+    ]
+
+
+def test_secret_scan_refuses_a_literals_file_inside_the_repository_unignored(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / "clean.txt").write_text("clean\n")
+    literals = tmp_path / "literals.txt"
+    literals.write_text("lit-" + secrets.token_hex(8) + "\n")
+    for args in (["--literals-file", "literals.txt"], ["--literals-file", str(literals), str(tmp_path / "clean.txt")]):
+        result = scan(*args, cwd=tmp_path)
+        assert result.returncode == 2, result.stdout
+        assert "the literals file literals.txt is inside the repository and not ignored" in result.stderr
+        assert result.stdout == ""
+
+
+def test_secret_scan_accepts_an_ignored_literals_file_inside_the_repository(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / ".gitignore").write_text("secret/\n")
+    (tmp_path / "secret").mkdir()
+    literal = "lit-" + secrets.token_hex(8)
+    (tmp_path / "secret" / "literals.txt").write_text(f"{literal}\n")
+    (tmp_path / "notes.txt").write_text(f"a {literal}\n")
+    result = scan("--literals-file", "secret/literals.txt", cwd=tmp_path)
+    assert result.stdout.splitlines() == [
+        "notes.txt:1: literal from --literals-file line 1",
+        "secret scan: 1 finding (2 files scanned)",
+    ]
+    assert_not_printed(result, literal)
+
+
+def test_secret_scan_accepts_a_literals_file_outside_any_repository(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    literals = outside / "literals.txt"
+    literals.write_text("lit-" + secrets.token_hex(8) + "\n")
+    clean = outside / "clean.txt"
+    clean.write_text("clean\n")
+    result = scan("--literals-file", str(literals), str(clean), cwd=outside)
+    assert (result.returncode, result.stdout) == (0, "secret scan: clean (1 file scanned)\n")

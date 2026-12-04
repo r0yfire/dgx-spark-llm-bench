@@ -3,6 +3,11 @@
 The answers come from three places, applied in this order (a later rule for the same key replaces an earlier one):
 the machine's standing facts (`date`, `df`, `free`, `ss`, the host's address...), the scenario's facts (its images,
 containers, free disk, whether pin checks pass) turned into exact argv answers, and the scenario's own `answers`.
+A recorded scenario (scenario.load_recorded) has no synthetic machine facts: what the machine is (its disk, memory,
+ports, address, Docker's images and containers) is answered from its recording only, so a query step A did not record
+is a harness error; the answers to what a tool does (a download, a container run or removal, a build, an engine's own
+program) and the questions about what a run itself made (the container a start ran, the harness's dummies) stay the
+world's own.
 Answers that change the tree (an `hf download`, a `git clone`, a `tar -xzf`) carry effects: kits or entries that
 stubs/helpers.py materializes, the same way on both sides.
 
@@ -298,8 +303,8 @@ class World:
 # ---------------------------------------------------------------- the world of one case
 
 
-def _standing(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios.Scenario) -> None:
-    """What every machine answers: deterministic local programs, the clock, the host, the disk, processes, ports."""
+def _local(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios.Scenario) -> None:
+    """What every case answers the same: deterministic local programs, the world's clock, the harness's dummies."""
     world.real(prefix=["python3", "-"])
     world.real(prefix=["python3", "-c"])
     world.real(["sha256sum"], stdin="pipe")
@@ -309,6 +314,16 @@ def _standing(world: World, case: Case, facts: Mapping[str, str], scenario: scen
     world.add(["date", "+%Y-%m-%dT%H:%M:%S%z"], stdout=f"{scenarios.NOW}\n")
     world.add(["date", "+%Y%m%d-%H%M%S"], stdout=f"{scenarios.NOW_STAMP}\n")
     world.add(["date", "+%s"], stdout="1796292000\n")
+    world.add(prefix=["pgrep", "-s"], status=1)
+    world.add(prefix=["pkill"], status=0)
+
+
+SYNTHETIC_HOST_NAME = "parity-host"  # a synthetic machine's name (only step A asks it, test_capture.py)
+
+
+def _standing(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios.Scenario) -> None:
+    """What a synthetic machine is: its name and address, the disk, the memory, the ports."""
+    world.add(["hostname"], stdout=f"{SYNTHETIC_HOST_NAME}\n")
     world.add(["hostname", "-I"], stdout=f"{scenarios.HOSTIP} 172.17.0.1 \n")
     world.add(
         ["ip", "-4", "route", "get", "1.1.1.1"],
@@ -322,11 +337,10 @@ def _standing(world: World, case: Case, facts: Mapping[str, str], scenario: scen
         "Swap:              0           0           0\n",
     )
     world.add(prefix=["ss", "-ltn"], stdout="State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n")
-    world.add(prefix=["pgrep", "-s"], status=1)
-    world.add(prefix=["pkill"], status=0)
 
 
 def _docker(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios.Scenario) -> None:
+    """What a synthetic machine's Docker has: its images and containers."""
     if not scenario.docker:
         return
     images = scenarios.images(scenario)
@@ -376,6 +390,12 @@ def _docker(world: World, case: Case, facts: Mapping[str, str], scenario: scenar
         )
     ids = [f"{abs(hash_text(c.name)):064x}"[:64] for c in scenario.containers]
     world.add(["docker", "ps", "-aq", "--no-trunc"], stdout="".join(f"{i}\n" for i in ids))
+
+
+def _docker_effects(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios.Scenario) -> None:
+    """What Docker answers to what a tool does (removals, pulls, builds, runs) and about the containers a run made."""
+    if not scenario.docker:
+        return
     world.add(prefix=["docker", "inspect", "-f", '{{index .Config.Labels "spark-llm"}}'], stdout="\n")
     world.add(prefix=["docker", "rm", "-f"], status=0)
     world.add(prefix=["docker", "rmi"], status=0)
@@ -655,7 +675,8 @@ def _aider(world: World, case: Case, facts: Mapping[str, str], scenario: scenari
             ref,
         )
     image = aider["IMAGE"]
-    if scenario.docker and image not in scenarios.images(scenario):  # built by setup: its id is asked after the build
+    # built by setup: its id is asked after the build (a recorded machine answers it as recorded)
+    if scenario.docker and not scenario.recorded and image not in scenarios.images(scenario):
         world.add(["docker", "image", "inspect", "-f", "{{.Id}}", image], stdout="sha256:" + "8" * 64 + "\n")
     # The benchmark container (bench): it writes a result per exercise under the run folder (mounted at /out)
     active = _active(case, scenario)
@@ -750,7 +771,8 @@ def build_world(case: Case) -> World:
     scenario = case.scenario_spec()
     facts = oracle_facts(case.env)
     world = World()
-    for part in (_standing, _docker, _git, _downloads, _engines, _aider, _http):
+    machine = () if scenario.recorded else (_standing, _docker)  # a recorded machine: its recording (answers) only
+    for part in (_local, *machine, _docker_effects, _git, _downloads, _engines, _aider, _http):
         part(world, case, facts, scenario)
     _scenario_answers(world, scenario)
     return world
@@ -846,7 +868,7 @@ def stub_names(scenario: scenarios.Scenario) -> list[str]:
     ]
     if scenario.docker:
         names.append("docker")
-    return names
+    return [name for name in names if name not in scenario.missing_tools]  # a tool the machine lacks is not on PATH
 
 
 def system_tool(name: str) -> str:

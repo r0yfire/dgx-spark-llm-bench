@@ -10,10 +10,16 @@ each side resolves to its own folders:
 
 A variant (variants are defined in cases.py) changes the environment and may add facts. Nothing here touches the disk:
 materialize.py writes trees and world.py compiles the answers.
+
+A recorded scenario is a folder, scenarios/<name>/, that tests/parity/capture/writer.py wrote from what step A
+(capture/record_spark.sh) read on a machine: its tree, the answers its queries got, its environment and tools
+(`load_recorded`). Its world answers the machine's queries from the recording only (world.py), so a query the
+recording does not hold is a harness error.
 """
 
 import fnmatch
 import functools
+import json
 import tomllib
 from pathlib import Path
 from typing import Literal
@@ -129,6 +135,8 @@ class Scenario(_Strict):
     server_ready: bool = True  # the model server a start launches answers and refuses requests without the key
     pin_checks_pass: bool = True
     env: dict[str, str] = {}
+    recorded: bool = False  # recorded from a machine: its queries are answered from `answers` only (world.py)
+    missing_tools: list[str] = []  # tools the machine does not have: no stub of that name on PATH
 
 
 class KitFile(_Strict):
@@ -181,13 +189,95 @@ def kit_names(patterns: list[str]) -> list[str]:
     return [name for name in names if name in chosen]
 
 
+RECORDED_FACTS = "scenario.json"
+CREDENTIAL_STAND_IN = "recorded-credential-not-read"  # a credential the recording names as set (never its value)
+_REGISTERED: dict[str, Scenario] = {}
+
+
+def register(scenario: Scenario) -> None:
+    """Make `scenario` loadable by its name (a test's own recorded scenario, written to a temporary folder)."""
+    _REGISTERED[scenario.name] = scenario
+
+
 @functools.cache
-def load(name: str) -> Scenario:
+def _load(name: str) -> Scenario:
+    folder = SCENARIOS / name
+    if (folder / RECORDED_FACTS).is_file():
+        return load_recorded(folder, name)
     return Scenario.model_validate(tomllib.loads((SCENARIOS / f"{name}.toml").read_text()))
 
 
+def load(name: str) -> Scenario:
+    return _REGISTERED[name] if name in _REGISTERED else _load(name)
+
+
+load.cache_clear = _load.cache_clear  # type: ignore[attr-defined]
+
+
 def names() -> list[str]:
-    return sorted(path.stem for path in SCENARIOS.glob("*.toml"))
+    return sorted([path.stem for path in SCENARIOS.glob("*.toml")] + recorded_names())
+
+
+def recorded_names() -> list[str]:
+    return sorted(path.parent.name for path in SCENARIOS.glob(f"*/{RECORDED_FACTS}"))
+
+
+@functools.cache
+def program_paths() -> frozenset[str]:
+    """The paths the tools run as programs (an engine's interpreter, a recipe's script, the Hugging Face CLI, nvcc):
+    the kits' stub nodes. A recorded program there is a stub node too, so running it answers from the world."""
+    return frozenset(entry.path for kit in kits().values() for entry in kit.tree if entry.type == "stub")
+
+
+def _host(text: str) -> str:
+    return text.replace("{HOSTIP}", HOSTIP)
+
+
+def load_recorded(folder: Path, name: str) -> Scenario:
+    """A recorded scenario folder (capture/writer.py) as a Scenario: its tree, with the programs the tools run as stub
+    nodes (a recorded link to a file there too) and each checkout's head and state where the git stub reads them
+    (.git/HEAD, .git/PORCELAIN, from the recorded `git rev-parse HEAD` and `git status --porcelain`); every other
+    recorded query as an exact answer; the environment (a credential by name only, as CREDENTIAL_STAND_IN); the
+    tools it lacks; a fresh key file when it had one. {HOSTIP} becomes the worlds' own address (HOSTIP)."""
+    facts = json.loads((folder / RECORDED_FACTS).read_text())
+    tree: list[Entry] = []
+    programs = program_paths()
+    for line in (folder / "tree.jsonl").read_text().splitlines():
+        data = json.loads(line)
+        leads_to = data.pop("leads_to", None)
+        if "content" in data:
+            data["content"] = _host(data["content"])
+        if data["path"] in programs and (data["type"] == "file" or leads_to == "file"):
+            mode = data.get("mode", "755") if data["type"] == "file" else "755"
+            data = {key: value for key, value in data.items() if key in ("path", "mtime", "content")}
+            data |= {"type": "stub", "mode": mode}
+        tree.append(Entry.model_validate(data))
+    answers: list[Answer] = []
+    for line in (folder / "answers.jsonl").read_text().splitlines():
+        data = json.loads(line)
+        argv = data["argv"]
+        response = Response(stdout=_host(data["stdout"]), stderr=_host(data["stderr"]), status=data["status"])
+        match argv:
+            case ["git", "-C", checkout, "rev-parse", "HEAD"]:
+                if data["status"] == 0:
+                    tree.append(Entry(path=f"{checkout}/.git/HEAD", content=data["stdout"]))
+            case ["git", "-C", checkout, "status", "--porcelain"]:
+                if data["status"] == 0:
+                    tree.append(Entry(path=f"{checkout}/.git/PORCELAIN", content=data["stdout"]))
+            case _:
+                answers.append(Answer(argv=argv, responses=[response]))
+    env = dict(facts["env"]) | {credential: CREDENTIAL_STAND_IN for credential in facts["env_set"]}
+    return Scenario(
+        name=name,
+        description=facts["description"],
+        tree=tree,
+        answers=answers,
+        api_key=facts["api_key"],
+        docker="docker" in facts["tools"],
+        env=env,
+        recorded=True,
+        missing_tools=list(facts["tools_missing"]),
+    )
 
 
 def _under(path: str, root: str) -> bool:

@@ -72,7 +72,9 @@ The parity tier runs on the Spark while it may be serving a model.
   `tests/unit/test_parity_sandbox.py` checks those refusals and the sandbox's command line on the Mac. The guards
   below stay as the loud layer: an escape attempt is still a `harness:` error and fails the case.
 - PATH holds only the stubs and the allowed tools. A command that is neither is caught by the runner's
-  `command_not_found_handle` and fails the case; it never falls through to the machine.
+  `command_not_found_handle` and fails the case; it never falls through to the machine. Every stub, guard wrapper and
+  stub node starts as `#!/bin/bash -p`, so a `BASH_ENV`, `ENV` or exported function (`BASH_FUNC_name%%`) in the
+  environment a tool passes runs nothing it wrote.
 - HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder, and a tool may change only those three and its working
   folder (`materialize.Side.writable`). The rest of the case folder is the harness's own (`stub.conf`, `side.json`,
   `world/`, `bin/` with its stubs, tool links and guards, `errors`, `runner.conf`, `trace/`, `state/`, `pids`, `made`,
@@ -84,7 +86,8 @@ The parity tier runs on the Spark while it may be serving a model.
   folder's and the writable folders' physical paths as the harness laid them out, resolved once when it writes the
   case folder (the guards' `P_SIDE_REAL` and `P_TOPS_REAL`, `stubs/helpers.physical_tops`), never as they are now: a
   tool may remove a writable folder (the oracle removes its state folder) and make a link at its name, but nothing is
-  written through that link, wherever it leads (out, to the case folder, to `bin/tools`). A world answer's effects
+  written through that link unless it leads into a writable folder (a link from one writable folder into another is
+  allowed; never out, to the case folder or to `bin/tools`). A world answer's effects
   (`materialize.write_nodes`, `remove_paths`) are held to the same folders, and the tree snapshot records a writable
   folder made a link as that link, without reading what it leads to.
 - The tools that write or could write (`stubs/guard.sh`) fail closed: each has an allow-list of the options the two
@@ -128,6 +131,54 @@ The parity tier runs on the Spark while it may be serving a model.
 - `/usr/local/cuda` is the one machine path the oracle reads (ps_install's nvcc): the runner points that line at the
   case's `machine/` folder (a scenario fact, kit `machine-cuda`), and the package side's file adapter does the same.
 
+## The recorded scenario
+
+One scenario is recorded from the Spark (design, "Test-first and the parity tests", item 4; plan Task 8): a folder
+`scenarios/<name>/` (`spark`) instead of a TOML file, which `scenario.load_recorded` reads. It is made in two steps,
+and the oracle never runs outside the sandbox:
+
+- **Step A**, `capture/record_spark.sh PLAN OUT`, runs on the Spark outside the sandbox and holds no oracle code: it
+  only reads the machine, by the lists of `capture/plan.tsv` (written by `capture/plan.py` from the oracles' own
+  constants: `uv run python -m tests.parity.capture.plan > tests/parity/capture/plan.tsv`, with bash 5). It lists
+  the plan's paths with `find -printf` (lstat: type, the type a link leads to, size, mtime, mode, link target; a
+  missing path is recorded as absent), reads with `head -c` the bytes of the small text files the plan's `content`
+  patterns name (never a `secret` one: the key file, any `.env`, a Hugging Face token), looks up the tools `need`
+  checks (`command -v`), records the plan's environment variables (a credential only as set), and runs the plan's
+  read-only queries (`capture/ask.sh`: `timeout 60`, stdin from `/dev/null`, git with `GIT_OPTIONAL_LOCKS=0` and
+  `core.fsmonitor` off), keeping their answers as each query's mode says (some keep only the exit status, an
+  image's environment only its `PATH`-like lines, `hostname -I` only its first word). It runs from a plain ssh
+  session (not a login shell), so `command -v` sees that session's PATH, not an interactive shell's; a tool on the
+  owner's interactive PATH only is recorded as missing. It also asks `hostname`, kept only in OUT's meta for the
+  writer's check (never in the scenario). Everything goes into OUT.
+- `capture/stub_fidelity.sh OUT` asks the same queries again, the same way, and writes into `OUT/fidelity` whether
+  each answer is still the recorded one.
+- `capture/writer.py OUT scenarios/<name>` (on the Mac) writes the folder: `scenario.json` (environment, tools,
+  absent paths, globs, key file), `tree.jsonl`, `answers.jsonl`, `fidelity.jsonl`. It replaces the state folder with
+  `{BASE}`, the home with `{HOME}`, the Bash tool's checkout with `{REPO}`, the host's address with `{HOSTIP}` (and
+  the gateway of `ip route get` with 192.0.2.1), `/usr/local/cuda` with the case's machine folder, and refuses to
+  write anything that still names the machine (its address, `/home/<user>`, `<user>@`, its host name). The key file is left out
+  (`api_key`: the harness writes a fresh key); another secret file gets a dummy text.
+- **Step B** is the gate: `cases.recorded_cases` runs every action that applies on the recorded scenario, in the
+  machine's recorded environment and locale, inside the sandbox. Its world (`world.build_world`) answers what the
+  machine is (disk, memory, ports, address, Docker's images and containers, checkout heads) from the recording only,
+  so a query step A did not record is a harness error; what a tool does (downloads, removals, runs, builds, engines'
+  own programs) and what a run itself made stay the world's. The programs the tools run by path (the kits' stub
+  nodes) are stub nodes there too; a checkout's head and state are where the git stub reads them.
+
+Before the recording leaves the Spark, `tools/secret_scan.py --literals-file <mode-600 file holding the API key and
+HF_TOKEN>` runs over it (the file is deleted after). `test_capture.py` checks the pieces against the oracle itself:
+`plan.tsv` is `plan.py`'s output; the plan names every setting the oracles read; every machine query the oracle
+makes (its trace, over every action on four scenarios) is in the plan and every plan query is made; every path an
+oracle run's `set -x` trace names is read by step A, or under a folder step A reads that did not exist; step A and
+`stub_fidelity.sh` run against a Spark-like case folder whose stubs answer them, the writer and the loader turn that
+into a recorded scenario, and the oracle does exactly the same on it as on its source (but `du`'s sizes: step A
+records only the files the oracle reads, and the bytes of only the small text files it reads); the stubs answer
+every recorded query as recorded (with `stub_fidelity.sh`'s half, the stubs answer as the machine does).
+
+Known limits of a recording: a PID file names a process of the host, which the sandbox does not show (a recorded
+native server reads as not running); `du` counts only the recorded files; a file whose bytes step A does not read is
+a sparse file of its size.
+
 ## Harness faults
 
 A fault of the harness itself fails the case, even while its owner has not landed: an unlisted command, a query the
@@ -151,6 +202,8 @@ When a task lands, it adds its number to `LANDED`, and every case it owns must p
 
 ## Adding to it
 
+- **A recorded scenario**: see "The recorded scenario"; a query or path step B reports unread goes into `plan.py`
+  (and `plan.tsv`), which the owner approves before step A runs again.
 - **A scenario**: a file in `scenarios/` naming kits (`kits.toml`) and adding entries, images, containers, running
   servers, answers or HTTP answers on top. A scenario where a build is installed must be installed for the oracle's
   own `missing_for` (see `test_installed_scenario_is_installed_for_the_oracle`).
@@ -167,5 +220,6 @@ When a task lands, it adds its number to `LANDED`, and every case it owns must p
 
 ## Speed
 
-On the Spark, the whole tier (772 cases and the harness tests) takes about 3 minutes; the oracle side costs about
-0.2 s a case. There is no cache of the oracle side.
+On the Spark, the whole tier (870 cases, 98 of them on the recorded `spark` scenario, and the harness and capture
+tests) takes about 5 minutes; the oracle side costs about 0.2 s a case on a synthetic scenario, about 1.6 s on `spark`
+for a real start (it polls the port the serving model holds 60 times). There is no cache of the oracle side.

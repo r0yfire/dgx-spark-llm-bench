@@ -7,7 +7,8 @@ With no paths it scans what git could commit from this repository: tracked files
 ignored, and the staged copy of each staged file when it differs from the working tree. With paths it scans those
 files. Every file is searched whatever its bytes (see `views`); a symbolic link is searched as its target path,
 which is what git stores. It prints the file, the line number and the kind of secret, never the matched value.
-Exit status: 0 clean, 1 on any finding, 2 on a usage or git error.
+A literals file inside a git repository must be ignored there: one git could commit would carry every value it lists.
+Exit status: 0 clean, 1 on any finding, 2 on a usage or git error (a literals file git could commit included).
 """
 
 import argparse
@@ -68,32 +69,42 @@ class View:
     one_char_per_byte: bool  # then a literal is looked for as its UTF-8 bytes
 
 
+NUL_REMOVED = " (NUL removed)"
+
+
 def views(data: bytes) -> tuple[View, ...]:
-    """Every file is read three ways, so no byte goes unsearched: one character per byte (ASCII and UTF-8 text,
-    NUL-separated fields such as a /proc/<pid>/cmdline, any binary), and UTF-16 at both byte alignments (little and
-    big endian). The patterns are ASCII, so a UTF-16 reading of a file without NUL bytes cannot match them."""
+    """Every file is read four ways, so no byte goes unsearched: one character per byte (ASCII and UTF-8 text,
+    NUL-separated fields such as a /proc/<pid>/cmdline, any binary), UTF-16 at both byte alignments (little and big
+    endian), and one character per byte with every NUL byte removed (UTF-32 and any other encoding that pads ASCII
+    with NUL bytes). The patterns are ASCII, so a UTF-16 reading of a file without NUL bytes cannot match them. A
+    newline byte is kept in every reading, so a line number means the same line in each."""
     return (
         View("", data.decode("latin-1"), one_char_per_byte=True),
         View(" (UTF-16)", data.decode("utf-16-le", errors="replace"), one_char_per_byte=False),
         View(" (UTF-16)", data[1:].decode("utf-16-le", errors="replace"), one_char_per_byte=False),
+        View(NUL_REMOVED, data.replace(b"\0", b"").decode("latin-1"), one_char_per_byte=True),
     )
 
 
 def findings(data: bytes, literals: Sequence[Literal]) -> list[tuple[int, str]]:
-    """(line number, kind of secret) for each secret in data, each once."""
+    """(line number, kind of secret) for each secret in data, each once: the NUL-removed reading reports only what
+    no other reading found on that line (removing the NUL bytes of NUL-separated fields or of UTF-16 text leaves the
+    same secret, already reported)."""
     found: dict[tuple[int, str], None] = {}
+    seen: set[tuple[int, str]] = set()  # (line, kind without the reading's suffix)
     for view in views(data):
         needles = [
             (literal, literal.value.encode("utf-8").decode("latin-1") if view.one_char_per_byte else literal.value)
             for literal in literals
         ]
         for number, line in enumerate(view.text.split("\n"), start=1):
-            for name, pattern in PATTERNS:
-                if pattern.search(line):
-                    found[number, name + view.suffix] = None
-            for literal, needle in needles:
-                if needle in line:
-                    found[number, f"literal from --literals-file line {literal.line}{view.suffix}"] = None
+            kinds = [name for name, pattern in PATTERNS if pattern.search(line)]
+            kinds += [f"literal from --literals-file line {lit.line}" for lit, needle in needles if needle in line]
+            for kind in kinds:
+                if view.suffix == NUL_REMOVED and (number, kind) in seen:
+                    continue
+                seen.add((number, kind))
+                found[number, kind + view.suffix] = None
     return list(found)
 
 
@@ -103,6 +114,33 @@ def git(*args: str, cwd: Path | None = None) -> bytes:
         message = result.stderr.decode(errors="replace").strip()
         raise ScanError(f"git {' '.join(args)} failed: {message}")
     return result.stdout
+
+
+def refuse_committable(literals_file: Path) -> None:
+    """A ScanError when the literals file sits inside a git repository and is not ignored there: git could commit it,
+    and with it every value it lists (and the gate's copy to the Spark would carry it). Outside any repository, or
+    without git, it is never committed."""
+    path = literals_file.resolve()
+    try:
+        top_text = subprocess.run(
+            ["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"], capture_output=True, check=False
+        )
+    except OSError:
+        return
+    if top_text.returncode != 0:
+        return
+    top = Path(top_text.stdout.decode().strip()).resolve()
+    relative = path.relative_to(top) if path.is_relative_to(top) else None
+    if relative is None:
+        return
+    ignored = subprocess.run(["git", "-C", str(top), "check-ignore", "-q", "--", str(relative)], check=False)
+    if ignored.returncode == 1:
+        raise ScanError(
+            f"the literals file {relative} is inside the repository and not ignored: move it out of {top} or "
+            "ignore it, so it is never committed"
+        )
+    if ignored.returncode != 0:
+        raise ScanError(f"git check-ignore failed for the literals file {relative}")
 
 
 def null_separated(output: bytes) -> list[str]:
@@ -171,6 +209,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("paths", nargs="*", help="files to scan (default: what git could commit)")
     args = parser.parse_args(argv)
     try:
+        if args.literals_file:
+            refuse_committable(args.literals_file)
         literals = load_literals(args.literals_file) if args.literals_file else []
         skip = args.literals_file.resolve() if args.literals_file else None
         sources = path_sources(args.paths, skip) if args.paths else repository_sources(skip)

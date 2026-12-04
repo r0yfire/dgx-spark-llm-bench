@@ -23,6 +23,8 @@
 #                              0, and `sleep` becomes a function that calls the sleep stub (recorded, returns at once)
 #                              and adds its seconds to SECONDS. Waits and elapsed times are then as deterministic as
 #                              the package's clock (package_runner.WorldClock), which a sleep also advances
+# With PARITY_XTRACE set (a case's `xtrace`), the oracle runs under `set -x` into that file, from its first line on
+# (tests/parity/test_capture.py reads the paths it names); nothing else changes.
 set -u
 umask 022
 PARITY_SIDE=$1
@@ -40,8 +42,10 @@ command_not_found_handle(){
   return 127
 }
 BASH_ARGV0=$PARITY_ORACLE
+parity_xtrace(){ if [ -n "${PARITY_XTRACE:-}" ]; then exec {PARITY_XFD}>>"$PARITY_XTRACE"; BASH_XTRACEFD=$PARITY_XFD; set -x; fi; }
 
 if [ "$PARITY_MODE" = script ]; then   # aider-polyglot.sh: the whole script, with its own argument parser
+  parity_xtrace
   . "$PARITY_ORACLE" "$@"
   exit
 fi
@@ -64,4 +68,5 @@ native_launch(){   # parity: $1 pid file, $2 log, $3.. command (see the header)
     { printf 'harness: the launch recorder failed for %s\n' "$1" >> "$PARITY_SIDE/errors"; return 1; }
 }
 
+parity_xtrace
 if [ "$1" = eval ]; then shift; eval "$1"; else "$@"; fi

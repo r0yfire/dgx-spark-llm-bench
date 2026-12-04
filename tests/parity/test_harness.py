@@ -460,8 +460,11 @@ def test_xfail_reason_names_a_task() -> None:
 
 
 def test_cases_run_both_locales() -> None:
-    locales = {case.locale for case in cases.all_cases()}
-    assert locales == {"en_US.UTF-8", "C"}
+    """Both locales, and a recorded scenario's own (the machine's LANG as recorded: the Spark spells it en_US.utf8)."""
+    recorded = {cases.recorded_settings(name)["locale"] for name in scenarios.recorded_names()}
+    synthetic = {case.locale for case in cases.all_cases() if case.scenario not in scenarios.recorded_names()}
+    assert synthetic == {"en_US.UTF-8", "C"}
+    assert {case.locale for case in cases.all_cases()} == synthetic | recorded
 
 
 def test_no_variant_sets_two_invalid_engine_values() -> None:

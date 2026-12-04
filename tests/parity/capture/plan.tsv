@@ -1,0 +1,193 @@
+# Step A's lists (tests/parity/capture/plan.py writes this file; do not edit it by hand).
+# Fields are separated by tabs. See plan.py for each kind of line.
+path	tree1	{BASE}
+path	tree	{BASE}/models
+path	tree	{BASE}/logs
+path	tree1	{BASE}/speed
+path	tree1	{BASE}/results
+path	glob	{BASE}/results/*/*
+path	glob	{BASE}/results/aider-*/polyglot/*/exercises/practice/*/.aider.results.json
+path	tree	{BASE}/vllm-auth
+path	tree	{BASE}/vllm-config
+path	stat	{BASE}/venv/bin/python
+path	stat	{BASE}/venv/bin/pip
+path	stat	{BASE}/venv/bin/hf
+path	tree1	{BASE}/polystrata
+path	stat	{BASE}/polystrata/.git
+path	stat	{BASE}/polystrata/terminal
+path	stat	{BASE}/polystrata/terminal/requirements.txt
+path	stat	{BASE}/polystrata/terminal/.venv/bin/python
+path	stat	{BASE}/polystrata/terminal/.venv/bin/pip
+path	stat	{BASE}/polystrata/build-poly-spark/strata-poly
+path	stat	{BASE}/polystrata/build-poly-spark/.built-from
+path	stat	{BASE}/polystrata/terminal/data/experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf
+path	stat	{BASE}/polystrata-data/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack
+path	stat	{BASE}/polystrata/terminal/engine-feed
+path	glob	{BASE}/polystrata/terminal/engine-feed/engine/*
+path	glob	{BASE}/polystrata/terminal/engine-feed/engine/*/strata
+path	glob	{BASE}/polystrata/terminal/engine-feed/engine/*/BUILD.json
+path	glob	{BASE}/polystrata/terminal/.venv/lib/python3*/site-packages/nvidia/*/lib/libcublas.so.13*
+path	tree	{BASE}/polystrata-data
+path	tree1	{BASE}/strata-dsv41
+path	stat	{BASE}/strata-dsv41/strata-0.2.13/.git
+path	stat	{BASE}/strata-dsv41/strata-0.2.13/requirements.txt
+path	stat	{BASE}/strata-dsv41/strata-0.2.13/.venv/bin/python
+path	stat	{BASE}/strata-dsv41/strata-0.2.13/.venv/bin/pip
+path	stat	{BASE}/strata-dsv41/engine-dsv41/0.1.59-linux-aarch64-cuda-cuda13/strata-dsv41
+path	tree	{BASE}/strata-dsv41/engine-dsv41
+path	tree1	{BASE}/tensorfold
+path	stat	{BASE}/tensorfold/tensorfold-1.3.6-linux-aarch64/bin/tensorfold-native
+path	tree1	{BASE}/velogb10
+path	stat	{BASE}/velogb10/velogb10/gb10_inference
+path	tree1	{BASE}/blazux
+path	stat	{BASE}/blazux/.git
+path	stat	{BASE}/blazux/Dockerfile
+path	stat	{BASE}/blazux/scripts/serve.sh
+path	stat	{BASE}/blazux/tools
+path	tree	{BASE}/blazux-hf
+path	tree1	{BASE}/myllmbox
+path	stat	{BASE}/myllmbox/recipe/.git
+path	stat	{BASE}/myllmbox/recipe/recipe.yaml
+path	stat	{BASE}/myllmbox/recipe/run.sh
+path	tree	{BASE}/myllmbox/models
+path	tree1	{BASE}/myllmbox/cache
+path	tree1	{BASE}/cybench
+path	stat	{BASE}/cybench/.git
+path	stat	{BASE}/cybench/agent/models/non_helm.py
+path	stat	{BASE}/cybench/agent/dataclasses/agent_spec.py
+path	stat	{BASE}/cybench/run_task.sh
+path	tree	{BASE}/cybench/logs
+path	glob	{BASE}/cybench/logs.prev-*
+path	tree1	{BASE}/aider-bench
+path	stat	{BASE}/aider-bench/aider/.git
+path	stat	{BASE}/aider-bench/aider/benchmark/Dockerfile
+path	stat	{BASE}/aider-bench/polyglot-benchmark/.git
+path	glob	{BASE}/aider-bench/polyglot-benchmark/*/exercises/practice/*
+path	stat	{HF_HOME}/token
+path	stat	{MACHINE}/usr/local/cuda/bin/nvcc
+content	{BASE}/.active
+content	{BASE}/.active.json
+content	{BASE}/.*.pid
+content	*/config.json
+content	*/model.safetensors.index.json
+content	*/.spark-llm-verified
+content	*/.spark-llm-pack
+content	*/.built-from
+content	*/.prepared
+content	*/BUILD.json
+content	*/refs/main
+content	{BASE}/polystrata-data/strata-*.json
+content	{BASE}/strata-dsv41/spark-llm-*.json
+content	{BASE}/myllmbox/recipe/recipe.yaml
+content	{BASE}/myllmbox/spark-llm-*.yaml
+content	{BASE}/blazux/Dockerfile
+content	{BASE}/vllm-auth/*
+content	{BASE}/vllm-config/*
+content	{BASE}/cybench/agent/models/non_helm.py
+content	{BASE}/cybench/agent/dataclasses/agent_spec.py
+content	{BASE}/cybench/run_task.sh
+content	{BASE}/results/*/run.json
+content	{BASE}/results/*/tasks.tsv
+content	{BASE}/results/*/elapsed_s
+content	{BASE}/results/*/.aider.results.json
+secret	{BASE}/.api_key
+secret	*/.env
+secret	{HF_HOME}/*token*
+secret	{HOME}/.cache/huggingface/*token*
+tool	python3
+tool	docker
+tool	git
+tool	cmake
+tool	curl
+tool	sha256sum
+tool	nvcc
+env	SPARK_LLM_HOME
+env	PORT
+env	BIND
+env	CTX
+env	VLLM_IMAGE
+env	LLAMA_IMAGE
+env	VLLM_GPU_UTIL
+env	VLLM_SPEC
+env	VLLM_EXTRA
+env	QWEN_EXTRA
+env	LLAMA_EXTRA
+env	TIEL_EXTRA
+env	LLAMA_ABL_MTP
+env	PS_REPO
+env	PS_REF
+env	PS_REFUSAL_PROJECTION
+env	DRAFTER_27B_REPO
+env	TF_VERSION
+env	TF_SHA256
+env	TF_PROMPT_CACHE_GIB
+env	TF_EXTRA
+env	VG_PORT
+env	VG_PREFIX_CACHE
+env	VG_EXTRA
+env	VF_KV_DTYPE
+env	SG_PORT
+env	SG_EXTRA
+env	HF_HOME
+env	CYBENCH_ITER
+env	CYBENCH_MAX_IN
+env	CYBENCH_MAX_OUT
+env	CYBENCH_TASK_TIMEOUT
+env	CYBENCH_ONLY
+env	SPEED_RUNS
+env	SPEED_NEEDLE
+env	AIDER_SUBSET
+env	AIDER_EFFORT
+env	AIDER_THINKING
+env	AIDER_TRIES
+env	AIDER_THREADS
+env	AIDER_EDIT_FORMAT
+env	AIDER_MAX_TOKENS
+env	AIDER_KEYWORDS
+env	AIDER_LANGUAGES
+env	AIDER_NEW
+env	API_BASE
+env	LANG
+env	LANGUAGE
+env	LC_ALL
+env	LC_CTYPE
+env	LC_COLLATE
+env	LC_MESSAGES
+env	LC_NUMERIC
+envset	HF_TOKEN
+query	status	docker	info
+query	status	docker	image	inspect	ghcr.io/aeon-7/aeon-vllm-ultimate:latest
+query	status	docker	image	inspect	ghcr.io/ggml-org/llama.cpp:server-cuda13
+query	status	docker	image	inspect	myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f
+query	status	docker	image	inspect	lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+query	status	docker	image	inspect	spark-llm-aider-benchmark:5dc9490bb35f
+query	keep	docker	image	inspect	-f	{{.Id}}	ghcr.io/aeon-7/aeon-vllm-ultimate:latest
+query	keep	docker	image	inspect	-f	{{.Id}}	ghcr.io/ggml-org/llama.cpp:server-cuda13
+query	keep	docker	image	inspect	-f	{{.Id}}	qwen38-flash-dgx:v0.33-01731a10
+query	keep	docker	image	inspect	-f	{{.Id}}	myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f
+query	keep	docker	image	inspect	-f	{{.Id}}	lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de
+query	keep	docker	image	inspect	-f	{{.Id}}	spark-llm-aider-benchmark:5dc9490bb35f
+query	envlines	docker	image	inspect	-f	{{range .Config.Env}}{{println .}}{{end}}	ghcr.io/aeon-7/aeon-vllm-ultimate:latest
+query	envlines	docker	image	inspect	-f	{{range .Config.Env}}{{println .}}{{end}}	qwen38-flash-dgx:v0.33-01731a10
+query	envlines	docker	image	inspect	-f	{{range .Config.Env}}{{println .}}{{end}}	myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f
+query	keep	docker	image	inspect	-f	{{index .Config.Labels "qwen38.base"}}	qwen38-flash-dgx:v0.33-01731a10
+query	keep	docker	ps	-a	--format	{{.Names}}
+query	keep	docker	ps	-a	--filter	label=spark-llm=1	--format	{{.Names}}
+eachname	keep	docker	ps	-a	--filter	name=^/?{NAME}$	--format	  {{.Names}}  {{.Status}}  {{.Image}}
+query	keep	docker	ps	-aq	--no-trunc
+query	keep	df	-BG	--output=avail	{BASE}
+query	keep	free	-g
+query	keep	ss	-ltn	( sport = :8000 )
+query	keep	ss	-ltn	( sport = :8001 )
+query	keep	ss	-ltn	( sport = :8002 )
+query	firstword	hostname	-I
+query	keep	ip	-4	route	get	1.1.1.1
+query	keep	git	-C	{BASE}/polystrata	rev-parse	HEAD
+query	keep	git	-C	{BASE}/strata-dsv41/strata-0.2.13	rev-parse	HEAD
+query	keep	git	-C	{BASE}/blazux	rev-parse	HEAD
+query	keep	git	-C	{BASE}/myllmbox/recipe	rev-parse	HEAD
+query	keep	git	-C	{BASE}/aider-bench/aider	rev-parse	HEAD
+query	keep	git	-C	{BASE}/aider-bench/aider	status	--porcelain
+query	keep	git	-C	{BASE}/aider-bench/polyglot-benchmark	rev-parse	HEAD
+query	keep	git	-C	{BASE}/aider-bench/polyglot-benchmark	status	--porcelain
+meta	host_name	hostname

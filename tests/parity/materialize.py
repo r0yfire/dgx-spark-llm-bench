@@ -157,7 +157,7 @@ def nodes(entries: Iterable[object], side: Side) -> list[Node]:
 
 def stub_script(side: Side, kind: str) -> str:
     """A thin stub: it names its case folder and sources the stub core (stubs/stub.sh)."""
-    return f"#!/bin/bash\nP_SIDE={shlex.quote(str(side.root))}\nP_KIND={kind}\n. {shlex.quote(str(STUB_CORE))}\n"
+    return f"#!/bin/bash -p\nP_SIDE={shlex.quote(str(side.root))}\nP_KIND={kind}\n. {shlex.quote(str(STUB_CORE))}\n"
 
 
 def _held(path: Path, side: Side, *, follow: bool, effect: bool) -> None:

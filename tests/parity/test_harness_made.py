@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import stat
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -602,3 +603,31 @@ def test_the_curl_stub_writes_no_file_on_the_package_side(
     package_refuses(
         lambda p, side, out: p.commands.query(oracle_script(CURL_OUT, out).split()), tmp_path, outside, monkeypatch
     )
+
+
+def test_the_harnesss_programs_run_nothing_of_bash_env_or_an_exported_function(tmp_path: Path) -> None:
+    """Every stub, guard wrapper and stub node starts as `#!/bin/bash -p`: a BASH_ENV, ENV or exported function
+    (BASH_FUNC_name%%) in the environment a tool passes runs nothing it wrote (the guard reads readlink's answers with
+    mapfile; a function named mapfile would hand it any paths)."""
+    case = cases.Case(scenario="installed", action="status")
+    side = harness.prepare(case, tmp_path / "bash", "bash", materialize.ORACLE_DIR).side
+    programs = [*side.stubs.iterdir(), *(p for p in side.tools.iterdir() if not p.is_symlink()), side.base / NODE]
+    assert programs and all(p.read_bytes().startswith(b"#!/bin/bash -p\n") for p in programs), programs
+    evil = side.work / "evil.sh"
+    evil.write_text(f"echo ran > {side.work / 'marker'}\n")
+    env = {
+        **harness.case_env(case, side),
+        "BASH_ENV": str(evil),
+        "ENV": str(evil),
+        "BASH_FUNC_mapfile%%": f"() {{ echo ran > {side.work / 'marker-fn'}; }}",
+        "BASH_FUNC_printf%%": f"() {{ echo ran > {side.work / 'marker-fn'}; }}",
+    }
+    date = subprocess.run([str(side.stubs / "date"), "+%s"], env=env, capture_output=True, text=True, check=False)
+    touched = subprocess.run(
+        [str(side.tools / "touch"), str(side.work / "made-by-touch")], env=env, capture_output=True, check=False
+    )
+    assert (date.returncode, date.stdout) == (0, "1796292000\n"), date.stderr
+    assert touched.returncode == 0, touched.stderr
+    assert (side.work / "made-by-touch").exists()
+    assert not (side.work / "marker").exists()
+    assert not (side.work / "marker-fn").exists()

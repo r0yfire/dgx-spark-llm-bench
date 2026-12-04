@@ -11,6 +11,7 @@ a glob and repeated spaces, one invalid value each, BIND=127.0.0.1, PORT=8100, C
 and actions they affect, so the suite stays fast enough for every gate.
 """
 
+import dataclasses
 import fnmatch
 import functools
 import json
@@ -119,9 +120,15 @@ class Case:
     extra_owner: int = 0  # a task the variant needs beyond the action's own (an engine-specific check)
     images: tuple[str, ...] = ()  # Docker images the variant adds to the scenario (a custom VLLM_IMAGE, pulled)
     active: tuple[str, ...] = ()  # model, engine, bind: the server .active names instead of the scenario's own
+    xtrace: bool = (
+        False  # the oracle runs under `set -x` into <case folder>/xtrace (test_capture.py; not a parity case)
+    )
 
     def __hash__(self) -> int:
         return hash(self.id)
+
+    def with_xtrace(self) -> Case:
+        return dataclasses.replace(self, xtrace=True)
 
     @property
     def id(self) -> str:
@@ -519,12 +526,45 @@ def _benchmarks() -> list[Case]:
     return found
 
 
+def recorded_settings(name: str) -> dict[str, object]:
+    """A recorded scenario's environment as Case fields: its variables (env) and its locale (LANG)."""
+    scenario = scenarios.load(name)
+    env = {key: value for key, value in scenario.env.items() if key != "LANG"}
+    return {"env": env, "locale": scenario.env.get("LANG", LOCALES[0])}
+
+
+def recorded_cases(name: str) -> list[Case]:
+    """Every action that applies, on a recorded scenario (scenarios/<name>/, capture/writer.py): list, status, stop,
+    every build's start and install, each cleanup level (all of them real and dry run where the oracle has both),
+    speed and parity on the model it serves, Cybench's setup and a one-task run, Aider's setup, a two-exercise run,
+    the toolchain check and the stats of its latest run. They run in the machine's own environment as recorded, its
+    locale (LANG) included; the owners are the same as on any scenario."""
+    more = recorded_settings(name)
+    found = [Case(scenario=name, action="list", **more), Case(scenario=name, action="status", **more)]  # type: ignore[arg-type]
+    found += [Case(scenario=name, action="stop", dry_run=dry, **more) for dry in (False, True)]  # type: ignore[arg-type]
+    for action in ("start", "install"):
+        found += _per_build(name, action, **more)
+    for level in ("stop", "containers", "weights", "all"):
+        found += [Case(scenario=name, action="cleanup", args=(level,), dry_run=dry, **more) for dry in (False, True)]  # type: ignore[arg-type]
+    found += [Case(scenario=name, action=action, **more) for action in ("speed", "parity")]  # type: ignore[arg-type]
+    found += [Case(scenario=name, action="cybench-setup", dry_run=dry, **more) for dry in (False, True)]  # type: ignore[arg-type]
+    found += [Case(scenario=name, action="cybench-run", args=("1",), dry_run=dry, **more) for dry in (False, True)]  # type: ignore[arg-type]
+    found += [
+        Case(scenario=name, action=action, args=args, **more)  # type: ignore[arg-type]
+        for action, args in (("aider-setup", ()), ("aider-run", ("2",)), ("aider-toolchains", ()), ("aider-stats", ()))
+    ]
+    return found
+
+
 @functools.cache
 def all_cases() -> tuple[Case, ...]:
     found: list[Case] = []
     for locale in LOCALES:
         found += [Case(scenario=s, action="list", locale=locale) for s in ("empty-home", "installed")]
-    for name in scenarios.names():
+    recorded = scenarios.recorded_names()
+    for name in recorded:
+        found += recorded_cases(name)
+    for name in (name for name in scenarios.names() if name not in recorded):
         found.append(Case(scenario=name, action="status"))
         found += [Case(scenario=name, action="stop", dry_run=dry) for dry in (False, True)]
     found += [Case(scenario="bash-server-running", action=a, locale="C") for a in ("status", "stop")]

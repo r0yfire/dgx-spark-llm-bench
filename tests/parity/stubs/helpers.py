@@ -341,8 +341,9 @@ def physical_tops(side: Path, tops: Sequence[Path]) -> list[Path]:
     case folder `side`), fixed: the case folder's own physical path with each folder's place in it, never the folders as
     they are now. The case folder and every folder above it are out of both tools' reach, so these do not change during
     a run; a writable folder itself may be removed and made a link (the oracle removes its state folder, and a link may
-    point anywhere), and it then resolves outside every one of these, so nothing is written through it.
-    harness.write_tools writes the same values into the guards (P_TOPS_REAL), once."""
+    point anywhere), and nothing is written through it unless it leads into another writable folder (a link from one
+    writable folder into another is allowed; one out, to the case folder or to bin/tools resolves outside every one of
+    these). harness.write_tools writes the same values into the guards (P_TOPS_REAL), once."""
     root = Path(os.path.realpath(side))
     return [root / Path(top).relative_to(side) for top in tops]
 

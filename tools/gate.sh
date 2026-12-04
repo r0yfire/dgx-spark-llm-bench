@@ -35,7 +35,9 @@
 # Settings (the Spark's address is not committed):
 #   SPARK_LLM_GATE_HOST           ssh destination of the Spark, for example user@host (needed by the Spark half)
 #   SPARK_LLM_GATE_SSH_OPTS       extra ssh options, split on spaces
-#   SPARK_LLM_GATE_LITERALS_FILE  optional file of secret values (one per line) the secret scan must not find
+#   SPARK_LLM_GATE_LITERALS_FILE  optional file of secret values (one per line) the secret scan must not find; the
+#                                 scan always also looks for the Spark's address and /home/<user>, <user>@ from
+#                                 SPARK_LLM_GATE_HOST (the file must sit outside the repository, or be ignored)
 #
 # Works with the Mac's bash 3.2.
 set -euo pipefail
@@ -115,11 +117,37 @@ step() {
   "$@" || failed "$name"
 }
 
-mac_half() {
-  local scan=(uv run --frozen python tools/secret_scan.py)
-  if [ -n "${SPARK_LLM_GATE_LITERALS_FILE:-}" ]; then
-    scan+=(--literals-file "$SPARK_LLM_GATE_LITERALS_FILE")
+# scan_literals FILE: write to FILE the values the secret scan must never find: the Spark's address and the forms of
+# its user name that name the machine (/home/<user>, <user>@; a bare short name would match ordinary words), from
+# SPARK_LLM_GATE_HOST (user@host, or ssh://user@host:port), then every line of SPARK_LLM_GATE_LITERALS_FILE.
+scan_literals() {
+  local out=$1 dest=${SPARK_LLM_GATE_HOST:-} user="" address
+  dest=${dest#ssh://}
+  if [ -n "$dest" ]; then
+    case $dest in *@*) user=${dest%%@*}; address=${dest#*@} ;; *) address=$dest ;; esac
+    case $address in
+      \[*\]*) address=${address#\[}; address=${address%%\]*} ;;  # [IPv6] or [IPv6]:port
+      *:*:*) ;;                                                    # a bare IPv6 address
+      *:*) address=${address%:*} ;;                                # host:port
+    esac
+    printf '%s\n' "$address" >>"$out"
+    if [ -n "$user" ]; then printf '%s\n' "/home/$user" "$user@" >>"$out"; fi
+  else
+    echo "gate: SPARK_LLM_GATE_HOST is not set: the secret scan does not look for the Spark's address" >&2
   fi
+  if [ -n "${SPARK_LLM_GATE_LITERALS_FILE:-}" ]; then
+    cat -- "$SPARK_LLM_GATE_LITERALS_FILE" >>"$out" ||
+      failed "cannot read SPARK_LLM_GATE_LITERALS_FILE ($SPARK_LLM_GATE_LITERALS_FILE)"
+  fi
+}
+
+mac_half() {
+  # The literals live in a mode-600 file outside the repository (the scan refuses one git could commit), removed
+  # when the gate ends, whatever happens.
+  GATE_LITERALS=$(umask 077 && mktemp "${TMPDIR:-/tmp}/spark-llm-gate-literals.XXXXXX")
+  trap 'rm -f "$GATE_LITERALS"' EXIT
+  scan_literals "$GATE_LITERALS"
+  local scan=(uv run --frozen python tools/secret_scan.py --literals-file "$GATE_LITERALS")
   step "uv sync --locked (the lockfile matches pyproject.toml)" uv sync --locked
   step "ruff check" uv run --frozen ruff check
   step "ruff format --check" uv run --frozen ruff format --check

@@ -138,7 +138,7 @@ def write_tools(side: materialize.Side) -> None:
     for name in GUARDED:
         path = side.tools / name
         path.write_text(
-            f"#!/bin/bash\n{folders}P_TOOL={shlex.quote(world.system_tool(name))}\n"
+            f"#!/bin/bash -p\n{folders}P_TOOL={shlex.quote(world.system_tool(name))}\n"
             f"P_READLINK={shlex.quote(world.system_tool('readlink'))}\n. {shlex.quote(str(GUARD))}\n"
         )
         path.chmod(0o755)
@@ -221,6 +221,7 @@ def _runner_conf(case: Case, root: Path) -> str:
         f"PARITY_PY={shlex.quote(sys.executable)}\n"
         f"PARITY_HELPERS={shlex.quote(str(helpers.HELPERS))}\n"
         f"PARITY_ENV_BIN={shlex.quote(world.system_tool('env'))}\n"
+        f"PARITY_XTRACE={shlex.quote(str(root / 'xtrace')) if case.xtrace else ''}\n"
     )
 
 
