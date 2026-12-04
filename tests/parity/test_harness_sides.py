@@ -13,6 +13,7 @@ from spark_llm import cli
 from spark_llm.adapters import LinuxProcesses, SubprocessCommands, SystemClock, TerminalConsole
 from spark_llm.core.allowlists import native_env
 from spark_llm.environment import Environment
+from spark_llm.errors import CommandFailed
 from spark_llm.ports import Quiet
 from spark_llm.settings import Settings
 from tests.parity import cases, harness, materialize, package_runner, trace, world
@@ -209,6 +210,44 @@ def test_package_commands_refuse_a_program_outside_the_case(program: str, tmp_pa
 
     assert (result.returncode, status) == (126, 126)
     assert not ran.exists()  # nothing ran
+    assert side.errors.read_text().count("harness: ") == 2
+
+
+def guarded_commands(tmp_path: Path) -> tuple[package_runner.GuardedCommands, materialize.Side]:
+    """GuardedCommands on a case folder whose tools hold `true` and an UNguarded `touch` (to see whether it ran)."""
+    side = materialize.Side(tmp_path / "package")
+    side.tools.mkdir(parents=True)
+    side.work.mkdir()
+    (side.tools / "true").symlink_to(world.system_tool("true"))
+    (side.tools / "mark").symlink_to(world.system_tool("touch"))
+    env = Environment({"PATH": str(side.tools)})
+    return package_runner.GuardedCommands(SubprocessCommands(env), env, side), side
+
+
+@pytest.mark.parametrize("append", [False, True])
+def test_package_commands_refuse_a_log_outside_the_case(append: bool, tmp_path: Path) -> None:
+    commands, side = guarded_commands(tmp_path)
+    log = tmp_path / "server.log"
+    log.write_text("the real server's log\n")
+
+    with pytest.raises(CommandFailed):
+        commands.run(["true"], log=log, append=append)
+    assert commands.run(["true"], log=log, append=append, check=False) == 126
+
+    assert log.read_text() == "the real server's log\n"  # neither truncated nor appended to
+    assert side.errors.read_text().count("harness: ") == 2
+
+
+def test_package_commands_refuse_a_folder_outside_the_case(tmp_path: Path) -> None:
+    commands, side = guarded_commands(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    assert commands.query(["mark", "ran"], cwd=elsewhere).returncode == 126
+    with pytest.raises(CommandFailed):
+        commands.run(["mark", "ran"], cwd=elsewhere)
+
+    assert list(elsewhere.iterdir()) == []  # nothing ran there
     assert side.errors.read_text().count("harness: ") == 2
 
 

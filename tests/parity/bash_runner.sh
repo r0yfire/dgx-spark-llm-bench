@@ -35,7 +35,7 @@ unset SECONDS
 SECONDS=0
 sleep(){ command sleep "$@"; SECONDS=$((SECONDS + ${1%%.*})); }
 command_not_found_handle(){
-  printf 'command not found: %s\n' "$1" >> "$PARITY_SIDE/errors"
+  printf 'harness: command not found: %s\n' "$1" >> "$PARITY_SIDE/errors"
   printf 'bash: %s: command not found\n' "$1" >&2
   return 127
 }

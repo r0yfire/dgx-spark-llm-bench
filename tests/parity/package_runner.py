@@ -75,21 +75,30 @@ def _harness_code(side: materialize.Side, what: str) -> Iterator[None]:
 
 
 def _inside(path: Path, side: materialize.Side) -> bool:
-    return side.root in Path(os.path.normpath(Path.cwd() / path)).parents
+    return helpers.inside(path, side.root)  # the one case-folder test, shared with the oracle side's helpers
 
 
 class GuardedCommands:
     """SubprocessCommands that runs only what resolves inside the case folder (the stubs, the allowed tools, the
     tree's executables): an absolute argv[0] elsewhere (/usr/bin/docker), or a name the run's PATH does not find there,
     runs nothing and is a `harness:` error (status 126; `run` raises CommandFailed when `check`), as the oracle side's
-    command_not_found_handle and PATH make it there."""
+    command_not_found_handle and PATH make it there. A working folder or a log outside the case folder is refused the
+    same way, before anything is opened (a launch's rule)."""
 
     def __init__(self, inner: SubprocessCommands, env: Environment, side: materialize.Side) -> None:
         self._inner = inner
         self._env = env
         self._side = side
 
-    def _allowed(self, argv: list[str], cwd: Path | None, env: Environment | None) -> bool:
+    def _allowed(self, argv: list[str], cwd: Path | None, env: Environment | None, log: Path | None = None) -> bool:
+        """The launch's rule for a program: its folder and its log inside the case folder (checked before anything is
+        opened, so an outside log is neither truncated nor appended to), and argv[0] resolving inside it."""
+        for name, where in (("working folder", cwd), ("log", log)):
+            if where is not None and not _inside(where, self._side):
+                _problem(
+                    self._side, f"the package would run {argv[0]} with its {name} {where}, outside the case folder"
+                )
+                return False
         program = argv[0]
         if "/" in program:
             path: Path | None = (cwd or Path.cwd()) / program
@@ -129,7 +138,7 @@ class GuardedCommands:
         quiet: Quiet = Quiet.NONE,
         check: bool = True,
     ) -> int:
-        if not self._allowed(argv, cwd, env):
+        if not self._allowed(argv, cwd, env, log):
             if check:
                 raise CommandFailed(list(argv), 126, "", shown=True)
             return 126

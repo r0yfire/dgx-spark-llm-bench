@@ -334,6 +334,8 @@ VARIANTS: tuple[Variant, ...] = (
         ("install",),
         scenario="empty-home",
     ),
+    # spark-llm.sh 1580: a start writes ps_repo=$PS_REPO into .active.json
+    Variant("ps-repo", {"PS_REPO": "https://example.invalid/PolyStrata.git"}, ("*:polystrata",)),
     Variant(
         "ps-ref",
         {"PS_REF": "0123456789abcdef0123456789abcdef01234567"},

@@ -50,3 +50,13 @@ never overlap; the oracle has none. The lock file the package creates is not com
 [difference.tolerates]
 side = "package"
 tree = ["{BASE}/.bench.lock"]
+
+[[difference]]
+id = "oracle-mktemp-leak"
+reason = """aider-polyglot.sh's --run makes its model settings in a temporary file (`tmp=$(mktemp)`, line 223) and then \
+checks the settings (model_settings); when it refuses one (AIDER_THINKING, AIDER_EFFORT, AIDER_MAX_TOKENS, or a model \
+it has no sampling for) it dies and leaves that file in TMPDIR. The package does not leave it. Tolerated: only that \
+file, on the oracle's side: an added `tmp.` plus mktemp's ten random characters directly in the run's TMPDIR."""
+[difference.tolerates]
+side = "bash"
+tree = ["{SIDE}/tmp/tmp.??????????"]

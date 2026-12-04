@@ -6,7 +6,9 @@
 # It records the call into $P_SIDE/trace (format: helpers.py) and answers it from the compiled world (world.py):
 #   - real tools the world lists as `real` run as themselves, unrecorded (python3 heredocs, sha256sum of a small file);
 #   - `env` and `timeout` are recorded, then run as themselves, but only when the program they run resolves inside the
-#     case folder (the stubs, the tools, the tree): anything else is a harness error and nothing runs;
+#     case folder (the stubs, the tools, the tree) with the folder and PATH they give it (-i or unsetting PATH leaves
+#     none), and only with the options the harness knows (-S and any other is refused): anything else is a harness
+#     error and nothing runs;
 #   - curl to the model server becomes an `http` record answered from the world's HTTP table;
 #   - git rev-parse HEAD and git status --porcelain read the checkout's .git folder in the tree;
 #   - sleep only records;
@@ -204,42 +206,68 @@ p_write kind 1 exec
 
 # ---------------------------------------------------------------- answers from the tree or the world
 if [ "$p_name" = sleep ]; then exit 0; fi
-p_inside(){   # $1 program as `env` or `timeout` would run it, $2 its folder, $3 its PATH: resolves inside the case?
-  local p=$1 d
+p_inside(){   # $1 program, $2 its folder, $3 its PATH: does it resolve inside the case folder? Fails closed: no PATH
+  local p=$1 d   # (the exec's default /bin:/usr/bin), an empty or relative PATH entry, or `..` is outside
   if [[ $p != */* ]]; then
+    [ -n "$3" ] || return 1
     local IFS=:
-    for d in $3; do if [ -x "$d/$p" ] && [ ! -d "$d/$p" ]; then p=$d/$p; break; fi; done
+    for d in $3; do
+      [[ $d == /* ]] || return 1
+      if [ -x "$d/$p" ] && [ ! -d "$d/$p" ]; then p=$d/$p; break; fi
+    done
     [[ $p == */* ]] || return 1
   fi
   [[ $p == /* ]] || p=$2/$p
   case $p in */../*|*/..) return 1 ;; "$P_SIDE"/*) return 0 ;; *) return 1 ;; esac
 }
-p_runs(){   # the program `env` or `timeout` runs, its folder and its PATH -> P_RUN, P_RUN_DIR, P_RUN_PATH
-  local i=1 a
-  P_RUN=""; P_RUN_DIR=$PWD; P_RUN_PATH=$PATH
+p_unset(){ if [ "$1" = PATH ]; then P_RUN_PATH=""; fi; }
+p_chdir(){ P_RUN_DIR=$1; [[ $P_RUN_DIR == /* ]] || P_RUN_DIR=$PWD/$P_RUN_DIR; }
+p_runs(){   # the program `env` or `timeout` runs, its folder and its PATH -> P_RUN, P_RUN_DIR, P_RUN_PATH; status 1
+  local i=1 a  # (and P_RUN_WHY) for an option this does not know: it fails closed rather than guess what it does
+  P_RUN=""; P_RUN_DIR=$PWD; P_RUN_PATH=$PATH; P_RUN_WHY=""
   if [ "$p_name" = timeout ]; then
     while [ "$i" -lt "${#p_argv[@]}" ]; do
-      case ${p_argv[i]} in -k|-s|--kill-after|--signal) i=$((i + 2)) ;; -*) i=$((i + 1)) ;; *) break ;; esac
+      a=${p_argv[i]}
+      case $a in
+        -k|-s|--kill-after|--signal) i=$((i + 2)) ;;
+        -k?*|-s?*|--kill-after=*|--signal=*|--foreground|--preserve-status|-v|--verbose) i=$((i + 1)) ;;
+        --) i=$((i + 1)); break ;;
+        -*) P_RUN_WHY="option $a"; return 1 ;;
+        *) break ;;
+      esac
     done
     i=$((i + 1))   # the duration
   else
     while [ "$i" -lt "${#p_argv[@]}" ]; do
       a=${p_argv[i]}
       case $a in
-        -C|--chdir) P_RUN_DIR=${p_argv[i+1]}; [[ $P_RUN_DIR == /* ]] || P_RUN_DIR=$PWD/$P_RUN_DIR; i=$((i + 2)) ;;
-        -u|--unset) i=$((i + 2)) ;;
+        -i|--ignore-environment|-) P_RUN_PATH=""; i=$((i + 1)) ;;   # no PATH left: a name is searched outside
+        -0|--null|-v|--debug) i=$((i + 1)) ;;
+        -u|--unset) p_unset "${p_argv[i+1]-}"; i=$((i + 2)) ;;
+        --unset=*) p_unset "${a#--unset=}"; i=$((i + 1)) ;;
+        -u?*) p_unset "${a#-u}"; i=$((i + 1)) ;;
+        -C|--chdir) p_chdir "${p_argv[i+1]-}"; i=$((i + 2)) ;;
+        --chdir=*) p_chdir "${a#--chdir=}"; i=$((i + 1)) ;;
+        -C?*) p_chdir "${a#-C}"; i=$((i + 1)) ;;
         --) i=$((i + 1)); break ;;
-        -*) i=$((i + 1)) ;;
-        PATH=*) P_RUN_PATH=${a#PATH=}; i=$((i + 1)) ;;
-        *=*) i=$((i + 1)) ;;
+        -*) P_RUN_WHY="option $a"; return 1 ;;   # -S/--split-string and everything else
         *) break ;;
       esac
+    done
+    while [ "$i" -lt "${#p_argv[@]}" ] && [[ ${p_argv[i]} == *=* ]]; do   # NAME=VALUE: PATH= sets the search path
+      a=${p_argv[i]}
+      if [[ $a == PATH=* ]]; then P_RUN_PATH=${a#PATH=}; fi
+      i=$((i + 1))
     done
   fi
   P_RUN=${p_argv[i]-}
 }
 if p_lookup P_RR "$p_sq"; then   # env and timeout: recorded, then run, only for a program inside the case
-  p_runs
+  if ! p_runs; then
+    p_error "harness: $p_name with $P_RUN_WHY, which the harness does not know (it refuses rather than guess)"
+    printf 'parity stub: %s refused: %s\n' "$p_name" "$P_RUN_WHY" >&2
+    exit 126
+  fi
   if [ -n "$P_RUN" ] && ! p_inside "$P_RUN" "$P_RUN_DIR" "$P_RUN_PATH"; then
     p_error "harness: $p_name would run $P_RUN, outside the case folder (stubs, tools and tree)"
     printf 'parity stub: %s refused to run %s (outside the case folder)\n' "$p_name" "$P_RUN" >&2

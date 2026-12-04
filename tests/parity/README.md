@@ -48,10 +48,17 @@ The parity tier runs on the Spark while it may be serving a model.
   `command_not_found_handle` and fails the case; it never falls through to the machine.
 - HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder. The writing tools (rm, mv, cp, ln, mkdir, touch, chmod,
   tee, mktemp) refuse any path outside it, and so does the package side's file adapter (`GuardedFiles`).
+- The allowed tools that could write or run a program through an option are behind the same guard
+  (`stubs/guard.sh`) and fail closed: find only in its reading forms (no -delete, -exec, -execdir, -ok, -okdir,
+  -fprint*, -fls), sort without -o, -T or --compress-program, sed without -i or -f and under `--sandbox` (no w, W,
+  r or e), awk (gawk) with only -F and -v and under `--sandbox` (no system(), pipes or redirections). uniq and
+  realpath are not allowed at all.
 - The package side runs only what resolves inside the case folder (`GuardedCommands`): an absolute program elsewhere
-  (`/usr/bin/docker`) or a name its PATH does not find there runs nothing. The `env` and `timeout` stubs (both sides)
-  run another program only when it resolves inside the case folder too. A launch whose PID file, log or folder is
-  outside the case folder is refused on both sides. Each refusal is a harness error.
+  (`/usr/bin/docker`) or a name its PATH does not find there runs nothing, and neither does a run whose folder or log
+  is outside it (checked before the log is opened). The `env` and `timeout` stubs (both sides) run another program
+  only when it resolves inside the case folder with the folder and PATH they would give it, and fail closed on the
+  rest: `-i` or unsetting PATH leaves no search path, `-S` and any option they do not know are refused. A launch whose
+  PID file, log or folder is outside the case folder is refused on both sides. Each refusal is a harness error.
 - Nothing opens a socket: curl to the model server and the package's HTTP port are answered from the world; the
   package side's `socket.connect` raises for the whole run. Ports 8000-8002 are only numbers in argv.
 - Native launches are recorded and replaced by dummy processes (`stubs/helpers.py`), whose command line holds the
@@ -105,5 +112,5 @@ When a task lands, it adds its number to `LANDED`, and every case it owns must p
 
 ## Speed
 
-On the Spark, the whole tier (768 cases and the harness tests) takes about 3 minutes; the oracle side costs about
+On the Spark, the whole tier (772 cases and the harness tests) takes about 3 minutes; the oracle side costs about
 0.2 s a case. There is no cache of the oracle side.

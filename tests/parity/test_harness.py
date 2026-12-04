@@ -472,9 +472,9 @@ def test_no_variant_sets_two_invalid_engine_values() -> None:
 
 def test_settings_variants_cover_ps_repo_and_ctx_over_each_engines_limit() -> None:
     every = cases.all_cases()
-    ps_repo = {c.args for c in every if c.variant == "ps-repo"}
-    assert ps_repo == {b for b in cases.BUILDS if b[1] == "polystrata"}
-    assert all(c.action == "install" and c.owner == 19 for c in every if c.variant == "ps-repo")
+    ps_repo = [c for c in every if c.variant == "ps-repo" and c.action == "install"]
+    assert {c.args for c in ps_repo} == {b for b in cases.BUILDS if b[1] == "polystrata"}
+    assert all(c.scenario == "empty-home" and c.owner == 19 for c in ps_repo)
     capped = {"strata", "velogb10", "vllm-flash", "vllm-myllmbox", "sglang"}  # spark-llm.sh 1526-1539
     over = [c for c in every if c.variant == "ctx-over-limit"]
     assert {c.args[1] for c in over} == capped
@@ -483,6 +483,33 @@ def test_settings_variants_cover_ps_repo_and_ctx_over_each_engines_limit() -> No
         assert int(c.env["CTX"]) > {"strata": 1048576, "sglang": 1048576}.get(c.args[1], 262144)
     just_over = [c for c in every if c.variant == "ctx-just-over-262144"]
     assert {c.args[1] for c in just_over} == {"velogb10", "vllm-flash", "vllm-myllmbox", "strata", "sglang"}
+
+
+def test_ps_repo_reaches_the_run_config_of_a_polystrata_start(tmp_path: Path) -> None:
+    # spark-llm.sh 1580: a start writes ps_repo=$PS_REPO into .active.json; the variant covers it, owned by Task 19
+    starts = [c for c in cases.all_cases() if c.variant == "ps-repo" and c.action == "start"]
+    assert {c.args for c in starts} == {b for b in cases.BUILDS if b[1] == "polystrata"}
+    assert all(c.scenario == "installed" and c.owner == 19 for c in starts)
+    case = next(c for c in starts if c.args == ("flashnext", "polystrata"))
+    result = harness.run_bash(case, tmp_path).check()
+    assert result.status == 0 and "Ready: " in result.stdout.splitlines()[-1]
+    assert '"ps_repo": "https://example.invalid/PolyStrata.git"' in str(result.tree["{BASE}/.active.json"]["content"])
+
+
+def test_the_oracles_leaked_mktemp_file_is_an_intentional_difference(tmp_path: Path) -> None:
+    # aider-polyglot.sh 223-224: `tmp=$(mktemp)`, then model_settings dies on a refused setting and leaves the file
+    case = next(c for c in cases.all_cases() if c.id == AIDER_REFUSED)
+    bash = harness.run_bash(case, tmp_path).check()
+    leaked = [path for path in bash.tree if path.startswith("{SIDE}/tmp/")]
+    assert len(leaked) == 1 and bash.tree[leaked[0]]["change"] == "added"
+
+    kept, applied = compare.tolerate(bash, compare.differences())
+    assert applied == ["oracle-mktemp-leak"] and not any(path.startswith("{SIDE}/tmp/") for path in kept.tree)
+    package = trace.Result("package", [], "", "", 1, tree=dict(bash.tree))
+    assert compare.tolerate(package, compare.differences())[1] == []  # the package may not leak one
+
+
+AIDER_REFUSED = "bash-server-running-aider-thinking-invalid-aider-run-2-real-en_US.UTF-8"
 
 
 def test_norecursedirs_keeps_build_and_dist_folders() -> None:

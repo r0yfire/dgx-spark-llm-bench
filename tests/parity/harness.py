@@ -37,32 +37,29 @@ TIMEOUT = 120
 # The allowed real tools: deterministic text and file-system programs the oracle runs on the case's own tree.
 # The writing ones run behind stubs/guard.sh. Everything else the oracle calls is a stub (world.stub_names).
 TOOLS = (
-    "awk",
     "basename",
     "cat",
     "comm",
     "cut",
     "dirname",
     "du",
-    "find",
     "grep",
     "head",
     "id",
     "ls",
     "paste",
     "readlink",
-    "realpath",
-    "sed",
-    "sort",
     "stat",
     "tail",
     "tr",
-    "uniq",
     "wc",
     "true",
     "false",
 )
-GUARDED = ("chmod", "cp", "ln", "mkdir", "mktemp", "mv", "rm", "tee", "touch")
+# Behind stubs/guard.sh: the tools that write (to paths inside the case folder only), and those that could write or
+# run a program through an option (find, sort, sed, awk: only their reading forms). uniq and realpath are not allowed
+# (neither tool uses them; uniq writes its second operand).
+GUARDED = ("chmod", "cp", "ln", "mkdir", "mktemp", "mv", "rm", "tee", "touch", "find", "sort", "sed", "awk")
 REAL_BIN = ("python3", "sha256sum", "env", "timeout", "readlink")
 
 

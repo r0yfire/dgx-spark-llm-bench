@@ -33,3 +33,9 @@ Tolerated: nothing (the cases avoid it).
 The package takes a lock, {BASE}/.bench.lock (flock), for install, start and every benchmark, so two runs never overlap; the oracle has none. The lock file the package creates is not compared.
 
 Tolerated, on the package side: `tree "{BASE}/.bench.lock"`.
+
+## oracle-mktemp-leak
+
+aider-polyglot.sh's --run makes its model settings in a temporary file (`tmp=$(mktemp)`, line 223) and then checks the settings (model_settings); when it refuses one (AIDER_THINKING, AIDER_EFFORT, AIDER_MAX_TOKENS, or a model it has no sampling for) it dies and leaves that file in TMPDIR. The package does not leave it. Tolerated: only that file, on the oracle's side: an added `tmp.` plus mktemp's ten random characters directly in the run's TMPDIR.
+
+Tolerated, on the bash side: `tree "{SIDE}/tmp/tmp.??????????"`.
