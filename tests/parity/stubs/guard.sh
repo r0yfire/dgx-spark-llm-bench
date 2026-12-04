@@ -1,11 +1,24 @@
 # shellcheck shell=bash
 # The guard in front of a real tool that can write or run a program, sourced by a thin script that sets P_SIDE (the
-# case folder) and P_TOOL (the real program). Both tools' programs reach these tools through PATH (bin/tools/), so the
-# guard holds for the oracle and the package alike. It fails closed: what it does not know as safe is refused, the
-# refusal goes to $P_SIDE/errors as a `harness:` line (which fails the case) and the status is 126; nothing runs.
+# case folder), P_TOOL (the real program) and P_READLINK (the real readlink). Both tools' programs reach these tools
+# through PATH (bin/tools/), so the guard holds for the oracle and the package alike. It fails closed: every option a
+# tool takes must be on its allow-list (any other dash word is refused), and every path a writer writes must be inside
+# the case folder twice over: as written (no `..`) and physically, once every link on the way is followed (readlink
+# -m), so a link made inside the case folder that points out cannot carry a write out. A refusal goes to
+# $P_SIDE/errors as a `harness:` line (which fails the case) and the status is 126; nothing runs.
 #
-#   rm mv cp ln mkdir touch chmod tee mktemp   every path the tool would write must be inside the case folder, written
-#                                              without `..` (for ln and cp only the last path is written)
+#   writers (only the forms the two oracles use; the paths each writes, checked as above):
+#     mkdir   -p                    each operand (through a link at it too)
+#     rm      -f -r -R (and -rf..)  each operand, the entry itself (a link is removed, not followed; `x/` is)
+#     mv      -f                    each source (the entry), and the destination (through a link at it)
+#     cp      -r -R -a -p -f        the destination (through a link at it); the sources are only read
+#     ln      -s -f -n (and -sfn)   the link being made (through a link at it); its target may point anywhere
+#     touch   (none)                each operand (through a link at it)
+#     tee     -a                    each operand (through a link at it)
+#     chmod   -R; a mode not starting with `-`   each path after the mode (through a link at it)
+#     mktemp  -d, no template       the run's TMPDIR
+#   so -t/--target-directory, --reference, -p/--tmpdir, a template, `-w` as chmod's "mode" and any other option are
+#   refused
 #   find   only reading forms: -delete, -exec, -execdir, -ok, -okdir, -fprint, -fprint0, -fprintf, -fls (and any
 #          other option it does not know) are refused
 #   sort   only reading options: -o/--output, -T, --compress-program (and any other it does not know) are refused
@@ -20,6 +33,56 @@ p_refuse(){
   printf 'harness: guard: %s\n' "$1" >> "$P_SIDE/errors"
   printf 'guard: %s refused: %s\n' "$p_tool" "$1" >&2
   exit 126
+}
+
+P_SIDE_REAL=""
+p_write(){   # $1 a path the writer writes, $2 1 when the tool writes through a link at the path itself
+  local p=$1 r
+  [[ $p == /* ]] || p=$PWD/$p
+  case /$p/ in */../*) p_refuse "$p_tool would write $p (a path with .. is refused)" ;; esac
+  [ "$p" = /dev/null ] && return 0
+  case $p in "$P_SIDE"/*) ;; *) p_refuse "$p_tool would write $p, outside the case folder" ;; esac
+  [ -n "$P_SIDE_REAL" ] || P_SIDE_REAL=$("$P_READLINK" -f -- "$P_SIDE")
+  if [ "$2" = 1 ] || [[ $p == */ ]]; then r=$("$P_READLINK" -m -- "$p")
+  else r=$("$P_READLINK" -m -- "${p%/*}")/${p##*/}; fi
+  case $r in "$P_SIDE_REAL"/*) ;; *) p_refuse "$p_tool would write $p, which is $r: outside the case folder" ;; esac
+}
+
+p_writer(){   # the writers: their allowed options (any other dash word is refused), then every path they write
+  local a dd=0
+  local -a ops=()
+  for a in "$@"; do
+    if [ "$dd" = 1 ] || [[ $a != -* ]] || [ "$a" = - ]; then ops+=("$a"); continue; fi
+    if [ "$a" = -- ]; then dd=1; continue; fi
+    case $p_tool:$a in
+      mkdir:-p|mkdir:--parents|mv:-f|mv:--force|tee:-a|tee:--append|chmod:-R|chmod:--recursive) ;;
+      mktemp:-d|mktemp:--directory|rm:--force|rm:--recursive) ;;
+      cp:--recursive|cp:--archive|cp:--force|cp:--preserve|ln:--symbolic|ln:--force|ln:--no-dereference) ;;
+      rm:-*) [[ ${a#-} =~ ^[fRr]+$ ]] || p_refuse "rm $a is not an option the guard knows" ;;
+      cp:-*) [[ ${a#-} =~ ^[rRapf]+$ ]] || p_refuse "cp $a is not an option the guard knows" ;;
+      ln:-*) [[ ${a#-} =~ ^[sfn]+$ ]] || p_refuse "ln $a is not an option the guard knows" ;;
+      *) p_refuse "$p_tool $a is not an option the guard knows" ;;
+    esac
+  done
+  case $p_tool in
+    mkdir|touch|tee) for a in "${ops[@]}"; do p_write "$a" 1; done ;;
+    rm) for a in "${ops[@]}"; do p_write "$a" 0; done ;;
+    chmod)
+      [ ${#ops[@]} -ge 2 ] || p_refuse "chmod needs a mode and a path"
+      for a in "${ops[@]:1}"; do p_write "$a" 1; done ;;
+    mv|cp)
+      [ ${#ops[@]} -ge 2 ] || p_refuse "$p_tool needs a source and a destination"
+      if [ "$p_tool" = mv ]; then for a in "${ops[@]:0:${#ops[@]}-1}"; do p_write "$a" 0; done; fi
+      p_write "${ops[-1]}" 1 ;;
+    ln)
+      [ ${#ops[@]} -ge 1 ] || p_refuse "ln needs a target"
+      if [ ${#ops[@]} -eq 1 ]; then p_write "$PWD/${ops[0]##*/}" 1; else p_write "${ops[-1]}" 1; fi ;;
+    mktemp)
+      [ ${#ops[@]} -eq 0 ] || p_refuse "mktemp ${ops[0]}: a template is refused (the run's TMPDIR only)"
+      p_write "${TMPDIR:-/tmp}/" 1 ;;
+    *) p_refuse "$p_tool is not a tool the guard knows" ;;
+  esac
+  exec "$P_TOOL" "$@"
 }
 
 p_options(){   # $1 options taking a value, $2 options without one (space-padded lists); then the tool's arguments:
@@ -79,24 +142,4 @@ case $p_tool in
     p_sandboxed "$@" ;;
 esac
 
-# the writing tools: every path they would write must be inside the case folder
-p_paths=()
-p_first=1
-for p_a in "$@"; do
-  case $p_a in -*) continue ;; esac
-  if [ "$p_tool" = chmod ] && [ "$p_first" = 1 ]; then p_first=0; continue; fi   # the mode
-  p_paths+=("$p_a")
-done
-if [ "$p_tool" = ln ] || [ "$p_tool" = cp ]; then
-  if [ ${#p_paths[@]} -gt 0 ]; then p_paths=("${p_paths[-1]}"); fi
-fi
-if [ "$p_tool" = mktemp ]; then p_paths=("${TMPDIR:-/tmp}/x"); fi
-for p_a in "${p_paths[@]}"; do
-  if [[ $p_a != /* ]]; then p_a=$PWD/$p_a; fi
-  case $p_a in
-    */../*|*/..) ;;
-    "$P_SIDE"/*|/dev/null) continue ;;
-  esac
-  p_refuse "$p_tool would write $p_a, outside the case folder"
-done
-exec "$P_TOOL" "$@"
+p_writer "$@"

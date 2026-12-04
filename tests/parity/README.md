@@ -46,19 +46,28 @@ The parity tier runs on the Spark while it may be serving a model.
 
 - PATH holds only the stubs and the allowed tools. A command that is neither is caught by the runner's
   `command_not_found_handle` and fails the case; it never falls through to the machine.
-- HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder. The writing tools (rm, mv, cp, ln, mkdir, touch, chmod,
-  tee, mktemp) refuse any path outside it, and so does the package side's file adapter (`GuardedFiles`).
-- The allowed tools that could write or run a program through an option are behind the same guard
-  (`stubs/guard.sh`) and fail closed: find only in its reading forms (no -delete, -exec, -execdir, -ok, -okdir,
-  -fprint*, -fls), sort without -o, -T or --compress-program, sed without -i or -f and under `--sandbox` (no w, W,
-  r or e), awk (gawk) with only -F and -v and under `--sandbox` (no system(), pipes or redirections). uniq and
-  realpath are not allowed at all.
-- The package side runs only what resolves inside the case folder (`GuardedCommands`): an absolute program elsewhere
-  (`/usr/bin/docker`) or a name its PATH does not find there runs nothing, and neither does a run whose folder or log
-  is outside it (checked before the log is opened). The `env` and `timeout` stubs (both sides) run another program
-  only when it resolves inside the case folder with the folder and PATH they would give it, and fail closed on the
-  rest: `-i` or unsetting PATH leaves no search path, `-S` and any option they do not know are refused. A launch whose
-  PID file, log or folder is outside the case folder is refused on both sides. Each refusal is a harness error.
+- HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder. Every case-folder check, on both sides, is made twice:
+  on the path as written (no `..`) and physically, once every link on the way is followed, so a link made inside
+  the case folder that points out cannot carry a write, a log, a working folder, a PID file or a program out. Making
+  such a link is allowed (the oracle links snapshot files to `/src/...` on purpose); writing through it is not.
+- The tools that write or could write (`stubs/guard.sh`) fail closed: each has an allow-list of the options the two
+  oracles use and refuses any other dash word. The writers (mkdir -p; rm -f/-r; mv -f; cp -r/-R/-a/-p/-f; ln
+  -s/-f/-n; touch; tee -a; chmod with a mode that does not start with `-`, -R; mktemp with no template, -d) check
+  every path they write, so -t/--target-directory, --reference, a template, -p/--tmpdir and `chmod -w` are refused.
+  find only reads (no -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls), sort writes no file (no -o, -T,
+  --compress-program), sed has no -i or -f and runs under `--sandbox` (no w, W, r or e), awk (gawk) takes only -F
+  and -v and runs under `--sandbox` (no system(), pipes or redirections). uniq and realpath are not allowed at all.
+  The package side's file adapter (`GuardedFiles`) makes the same checks for every change.
+- The package side runs only what resolves inside the case folder (`GuardedCommands`): an absolute program elsewhere,
+  a program reached through a link that points out (the allowed tools' own links excepted), or a name its PATH does
+  not find there runs nothing, and neither does a run whose folder or log is outside (checked before the log is
+  opened). The `env` and `timeout` stubs (both sides) run another program only when it resolves inside the case
+  folder with the folder and PATH they would give it, and fail closed on the rest: `-i` or unsetting PATH leaves no
+  search path, `-S` and any option they do not know are refused. A launch whose PID file, log or folder is outside the
+  case folder is refused on both sides.
+- `python3 -` and `python3 -c` (the oracle's heredocs, which the world runs as the real python3, unsandboxed) are the
+  oracle's only: on the package side the python3 stub refuses any run whose program comes from stdin or `-c`.
+- Each refusal is a harness error.
 - Nothing opens a socket: curl to the model server and the package's HTTP port are answered from the world; the
   package side's `socket.connect` raises for the whole run. Ports 8000-8002 are only numbers in argv.
 - Native launches are recorded and replaced by dummy processes (`stubs/helpers.py`), whose command line holds the

@@ -146,10 +146,11 @@ def stub_script(side: Side, kind: str) -> str:
     return f"#!/bin/bash\nP_SIDE={shlex.quote(str(side.root))}\nP_KIND={kind}\n. {shlex.quote(str(STUB_CORE))}\n"
 
 
-def _inside(path: Path, side: Side) -> None:
-    resolved = Path(os.path.normpath(path))
-    if resolved != side.root and side.root not in resolved.parents:
-        raise ValueError(f"{path} is outside the case folder {side.root}")
+def _inside(path: Path, side: Side, *, follow: bool = True) -> None:
+    from tests.parity.stubs import helpers  # (helpers loads this module itself, lazily)
+
+    if not helpers.inside(path, side.root, follow=follow):
+        raise ValueError(f"{path} is outside the case folder {side.root} (or reached through a link that points out)")
 
 
 def write_nodes(found: Iterable[Node], side: Side) -> None:
@@ -157,7 +158,7 @@ def write_nodes(found: Iterable[Node], side: Side) -> None:
     modes and modification times (folders' times last, deepest first, since writing into a folder changes its own)."""
     folders: list[Node] = []
     for node in found:
-        _inside(node.path, side)
+        _inside(node.path, side, follow=node.type == "dir")  # a file or link replaces what is there; mkdir follows
         node.path.parent.mkdir(parents=True, exist_ok=True)
         if node.type == "dir":
             node.path.mkdir(exist_ok=True)
@@ -191,7 +192,7 @@ def write_nodes(found: Iterable[Node], side: Side) -> None:
 def remove_paths(paths: Iterable[str], side: Side) -> None:
     for text in paths:
         path = Path(side.resolve(text))
-        _inside(path, side)
+        _inside(path, side, follow=False)
         if path.is_symlink() or path.is_file():
             path.unlink()
         elif path.is_dir():

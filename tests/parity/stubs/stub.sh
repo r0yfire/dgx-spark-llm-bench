@@ -93,6 +93,38 @@ p_lookup(){   # $1 table name, $2 stdin qualifier ("" when it cannot be used) ->
 }
 p_error(){ printf '%s\n' "$*" >> "$P_ERRORS"; }
 
+p_python_inline(){   # python3's own options: does it take its program from stdin (`-`, or nothing) or from -c?
+  local i=1 a c k
+  while [ "$i" -lt "${#p_argv[@]}" ]; do
+    a=${p_argv[i]}
+    case $a in
+      -) return 0 ;;
+      --) a=${p_argv[i+1]-}; [ -z "$a" ] || [ "$a" = - ]; return ;;
+      --*) ;;
+      -*)
+        for ((k = 1; k < ${#a}; k++)); do
+          c=${a:k:1}
+          case $c in
+            c) return 0 ;;
+            m) return 1 ;;   # a module
+            X|W) if [ "$k" -eq $((${#a} - 1)) ]; then i=$((i + 1)); fi; break ;;   # its value: the rest or the next
+          esac
+        done ;;
+      *) return 1 ;;   # a script
+    esac
+    i=$((i + 1))
+  done
+  return 0
+}
+# The oracle's heredocs (`python3 -`) and `python3 -c` programs run as the real python3, unsandboxed, because they are
+# frozen and were checked; the package does that work in Python, so on its side such a run is refused.
+if [ "$P_SIDE_NAME" = package ] && [ "$p_name" = python3 ] && p_python_inline; then
+  p_error "harness: the package ran python3 with its program on stdin or in -c (${p_argv[*]:0:4}): the oracle's \
+heredoc passthrough runs unsandboxed, so the package does that work in Python"
+  printf 'parity stub: python3 - and python3 -c are refused on the package side\n' >&2
+  exit 126
+fi
+
 case $p_in in pipe|heredoc) p_sq=pipe ;; *) p_sq=$p_in ;; esac   # a real program's answer: any pipe
 if p_lookup P_R "$p_sq"; then exec "${P_REAL_BIN[$p_name]}" "${p_argv[@]:1}"; fi
 
@@ -206,9 +238,10 @@ p_write kind 1 exec
 
 # ---------------------------------------------------------------- answers from the tree or the world
 if [ "$p_name" = sleep ]; then exit 0; fi
-p_inside(){   # $1 program, $2 its folder, $3 its PATH: does it resolve inside the case folder? Fails closed: no PATH
-  local p=$1 d   # (the exec's default /bin:/usr/bin), an empty or relative PATH entry, or `..` is outside
-  if [[ $p != */* ]]; then
+p_phys(){ "${P_REAL_BIN[readlink]}" -m -- "$1"; }   # a path once every link on the way is followed
+p_inside(){   # $1 program, $2 its folder, $3 its PATH: does it run inside the case folder? Fails closed: no PATH (the
+  local p=$1 d side real dir   # exec's default /bin:/usr/bin), an empty or relative PATH entry, `..`, a folder or a
+  if [[ $p != */* ]]; then     # program reached through a link that points out (but the allowed tools' own links)
     [ -n "$3" ] || return 1
     local IFS=:
     for d in $3; do
@@ -218,7 +251,15 @@ p_inside(){   # $1 program, $2 its folder, $3 its PATH: does it resolve inside t
     [[ $p == */* ]] || return 1
   fi
   [[ $p == /* ]] || p=$2/$p
-  case $p in */../*|*/..) return 1 ;; "$P_SIDE"/*) return 0 ;; *) return 1 ;; esac
+  case /$p/ in */../*) return 1 ;; esac
+  case $p in "$P_SIDE"/*) ;; *) return 1 ;; esac
+  side=$(p_phys "$P_SIDE")
+  real=$(p_phys "$2"); case $real/ in "$side"/*) ;; *) return 1 ;; esac
+  dir=$(p_phys "${p%/*}"); case $dir/ in "$side"/*) ;; *) return 1 ;; esac
+  if [ -L "$p" ] && [ "$dir" != "$side/bin/tools" ]; then
+    real=$(p_phys "$p"); case $real in "$side"/*) ;; *) return 1 ;; esac
+  fi
+  return 0
 }
 p_unset(){ if [ "$1" = PATH ]; then P_RUN_PATH=""; fi; }
 p_chdir(){ P_RUN_DIR=$1; [[ $P_RUN_DIR == /* ]] || P_RUN_DIR=$PWD/$P_RUN_DIR; }

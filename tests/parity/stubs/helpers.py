@@ -292,9 +292,29 @@ def _dummy() -> None:
         time.sleep(0.5)
 
 
-def inside(path: Path, side: Path) -> bool:
-    """Whether `path`, written without following links and with `..` taken out, is inside the case folder."""
-    return Path(side) in Path(os.path.normpath(Path.cwd() / path)).parents
+def inside(path: Path, side: Path, *, follow: bool = True) -> bool:
+    """Whether a path something is written at (or run in) is inside the case folder `side`, written there AND
+    physically: no `..` part, under `side` as written, and under it again once every link on the way is followed (the
+    longest part that exists is resolved, os.path.realpath), so a link made inside the case folder that points out
+    cannot carry a write out. `follow` False: the path's own last part is not followed (a remove, a rename, a link
+    being made: they act on the entry itself, which may be a link pointing out)."""
+    full = Path.cwd() / path
+    if ".." in full.parts or Path(side) not in full.parents:
+        return False
+    real = Path(os.path.realpath(full)) if follow else Path(os.path.realpath(full.parent)) / full.name
+    return Path(os.path.realpath(side)) in real.parents
+
+
+def runnable(path: Path, side: Path) -> bool:
+    """Whether a program at `path` may run: inside the case folder in its folder (followed), and the program itself
+    too unless it is one of the harness's own allowed tools (bin/tools/, links to the system's tools by design)."""
+    full = Path.cwd() / path
+    if not inside(full, side, follow=False):
+        return False
+    tools = Path(os.path.realpath(Path(side) / "bin" / "tools"))
+    if full.is_symlink() and Path(os.path.realpath(full.parent)) != tools:
+        return inside(full, side, follow=True)
+    return True
 
 
 def harness_error(side: Path, text: str) -> None:

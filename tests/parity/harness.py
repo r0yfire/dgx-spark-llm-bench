@@ -125,7 +125,7 @@ def _bin(side: materialize.Side, scenario: scenarios.Scenario) -> None:
         path = side.tools / name
         path.write_text(
             f"#!/bin/bash\nP_SIDE={shlex.quote(str(side.root))}\nP_TOOL={shlex.quote(world.system_tool(name))}\n"
-            f". {shlex.quote(str(GUARD))}\n"
+            f"P_READLINK={shlex.quote(world.system_tool('readlink'))}\n. {shlex.quote(str(GUARD))}\n"
         )
         path.chmod(0o755)
 

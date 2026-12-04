@@ -74,8 +74,8 @@ def _harness_code(side: materialize.Side, what: str) -> Iterator[None]:
         raise
 
 
-def _inside(path: Path, side: materialize.Side) -> bool:
-    return helpers.inside(path, side.root)  # the one case-folder test, shared with the oracle side's helpers
+def _inside(path: Path, side: materialize.Side, *, follow: bool = True) -> bool:
+    return helpers.inside(path, side.root, follow=follow)  # the one case-folder test, shared with the oracle side
 
 
 class GuardedCommands:
@@ -91,8 +91,9 @@ class GuardedCommands:
         self._side = side
 
     def _allowed(self, argv: list[str], cwd: Path | None, env: Environment | None, log: Path | None = None) -> bool:
-        """The launch's rule for a program: its folder and its log inside the case folder (checked before anything is
-        opened, so an outside log is neither truncated nor appended to), and argv[0] resolving inside it."""
+        """The launch's rule for a program: its folder and its log inside the case folder, written and physically
+        (checked before anything is opened, so an outside log is neither truncated nor appended to), and argv[0]
+        resolving inside it (helpers.runnable: an allowed tool's own link out is the one link it may run)."""
         for name, where in (("working folder", cwd), ("log", log)):
             if where is not None and not _inside(where, self._side):
                 _problem(
@@ -106,10 +107,12 @@ class GuardedCommands:
             search = os.pathsep.join(os.get_exec_path((env or self._env).as_dict()))
             found = shutil.which(program, path=search)
             path = None if found is None else Path(found)
-        if path is not None and _inside(path, self._side):
+        if path is not None and helpers.runnable(path, self._side.root):
             return True
         _problem(
-            self._side, f"the package would run {program} ({path or 'not found on its PATH'}), outside the case folder"
+            self._side,
+            f"the package would run {program} ({path or 'not found on its PATH'}), outside the case folder "
+            "(or through a link that points out)",
         )
         return False
 
@@ -163,10 +166,11 @@ class GuardedFiles(LocalFiles):
             return self._side.root / "machine" / path.relative_to("/")
         return path
 
-    def _writable(self, path: Path) -> Path:
-        normal = Path(os.path.normpath(path))
-        if self._side.root not in normal.parents:
-            _problem(self._side, f"the package would change {path}, outside the case folder")
+    def _writable(self, path: Path, *, follow: bool = True) -> Path:
+        """`path` when a change there stays in the case folder, written and physically (helpers.inside); `follow`
+        False for a change to the entry itself (remove, rename, a link being made)."""
+        if not _inside(path, self._side, follow=follow):
+            _problem(self._side, f"the package would change {path}, outside the case folder (or through a link out)")
             raise PermissionError(f"parity: {path} is outside the case folder")
         return path
 
@@ -192,16 +196,16 @@ class GuardedFiles(LocalFiles):
         super().mkdir(self._writable(path))
 
     def remove(self, path: Path) -> None:
-        super().remove(self._writable(path))
+        super().remove(self._writable(path, follow=False))
 
     def remove_tree(self, path: Path) -> None:
-        super().remove_tree(self._writable(path))
+        super().remove_tree(self._writable(path, follow=False))
 
     def rename(self, source: Path, target: Path) -> None:
-        super().rename(self._writable(source), self._writable(target))
+        super().rename(self._writable(source, follow=False), self._writable(target, follow=False))
 
     def symlink(self, target: Path, link: Path) -> None:
-        super().symlink(target, self._writable(link))
+        super().symlink(target, self._writable(link, follow=False))  # the link may point out; not what is under it
 
     def chmod(self, path: Path, mode: int) -> None:
         super().chmod(self._writable(path), mode)
