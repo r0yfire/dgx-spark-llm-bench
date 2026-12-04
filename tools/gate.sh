@@ -9,16 +9,20 @@
 # ~/spark-llm/.bench.lock, installs the locked environment on a uv-managed CPython (the version in .python-version;
 # on the first run uv downloads it, checksum-verified, into its own Python folder, ~/.local/share/uv/python, and
 # keeps it for later runs; the Spark's system Python is never used for the venv, and the gate prints the interpreter
-# it got) and runs the integration and parity tests with a temporary SPARK_LLM_HOME and free high ports. The lock is
+# it got) and runs the integration and parity tests with a temporary SPARK_LLM_HOME and free high ports, as two pytest
+# runs: the integration tier as the gate's user (it needs Docker and its local stand-ins), then the parity tier inside
+# an OS sandbox (tools/parity_sandbox.sh: bwrap under passwordless sudo, then setpriv; no network, no Docker, no host
+# process, a read-only host but for a per-run scratch folder the gate makes and removes, the home hidden, no
+# privilege), whose conftest refuses to run anywhere else. The gate prints each tier's pytest status. The lock is
 # a flock that only serializes the runs that take it: this gate, the owner's benchmark scripts and, later, the
 # package's benchmarks. spark-llm.sh does not take it, so the gate does not wait for a --speed or --cybench-run
 # started with the Bash tool. The tests themselves
 # keep off the Spark's real state, ports 8000-8002 and the model it may be serving; opening the lock creates
 # ~/spark-llm/.bench.lock when it is missing (and fails when ~/spark-llm is), the one file the gate puts in the real
-# state folder. When tests/integration or
-# tests/parity exists, a run that selects none of their tests (pytest's status 5, for example `-- -k <expr>` matching
-# only Mac tests) fails the gate. The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its
-# folder; tests/spark is left out by addopts). With no option both halves run; extra pytest args go to both test runs.
+# state folder. Every tier that exists must run a test (pytest's status 5 fails it); with extra pytest args, a tier
+# may select none, but a run that selects no test of either (for example `-- -k <expr>` matching only Mac tests)
+# fails the gate. The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its
+# folder; tests/spark is left out by addopts). With no option both halves run; extra pytest args go to every test run.
 #
 # Settings (the Spark's address is not committed):
 #   SPARK_LLM_GATE_HOST           ssh destination of the Spark, for example user@host (needed by the Spark half)
@@ -154,18 +158,49 @@ for s in socks:
 print(" ".join(str(s.getsockname()[1]) for s in socks))
 ')
   read -r port vg_port sg_port <<<"$ports"
+  # GATE_WORK holds the integration tier's SPARK_LLM_HOME; SANDBOX_WORK is the parity tier's scratch folder, the one
+  # host folder its sandbox can write. Both go when this script ends, whatever happened.
   GATE_WORK=$(mktemp -d)
-  trap 'rm -rf "$GATE_WORK"' EXIT
+  SANDBOX_WORK=$(mktemp -d)
+  trap 'rm -rf "$GATE_WORK" "$SANDBOX_WORK"' EXIT
   mkdir "$GATE_WORK/home"
-  echo "== gate: integration and parity tests (${tiers[*]}, every test in them)"
-  echo "SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port"
-  local status=0
-  SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
-    "$uv" run --no-sync pytest "${tiers[@]}" "$@" || status=$?
-  if [ "$status" -eq 5 ]; then  # pytest ran no test: the folders exist, so the arguments deselected all of them
+  local status results=() failed=0 ran=0
+  for tier in "${tiers[@]}"; do
+    status=0
+    case $tier in
+      tests/integration)  # outside the sandbox: it needs Docker and its local stand-ins
+        echo "== gate: $tier (every test in it)"
+        echo "SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port"
+        SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
+          "$uv" run --no-sync pytest "$tier" "$@" || status=$?
+        ;;
+      tests/parity)  # inside the OS sandbox; the benchmark lock's descriptor stays out of it
+        echo "== gate: $tier (every test in it, in the OS sandbox of tools/parity_sandbox.sh)"
+        echo "scratch folder $SANDBOX_WORK, PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port"
+        PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
+          "$dir/tools/parity_sandbox.sh" "$SANDBOX_WORK" "$py_dir" -- "$dir/.venv/bin/pytest" "$tier" "$@" 9>&- ||
+          status=$?
+        ;;
+    esac
+    results+=("$tier: pytest status $status")
+    case $status in
+      0) ran=1 ;;
+      5)  # no test ran: only extra pytest args may deselect a whole tier
+        if [ $# -eq 0 ]; then
+          echo "gate: $tier ran no test (pytest status 5)" >&2
+          failed=1
+        fi
+        ;;
+      *) failed=1 ;;
+    esac
+  done
+  echo "== gate: Spark tiers"
+  printf 'gate: %s\n' "${results[@]}"
+  if [ "$failed" = 0 ] && [ "$ran" = 0 ]; then  # the folders exist, so the arguments deselected every test
     echo "gate: no integration or parity test ran (pytest status 5) although ${tiers[*]} exists" >&2
+    return 5
   fi
-  return "$status"
+  [ "$failed" = 0 ]
 }
 gate_remote "$@" </dev/null
 REMOTE

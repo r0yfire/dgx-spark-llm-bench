@@ -44,6 +44,21 @@ checks that each record kind comes out the same from both producers for the same
 
 The parity tier runs on the Spark while it may be serving a model.
 
+- The whole tier runs inside an OS sandbox (`tools/parity_sandbox.sh`, started by `tools/gate.sh --spark` under the
+  benchmark lock; the integration tier runs outside it), so nothing either tool runs can reach the machine, whatever
+  it does: bwrap (under passwordless sudo, since unprivileged namespaces are blocked there) gives it a network
+  namespace of its own (only `lo`: ports 8000-8002, the host's addresses and everything else are out of reach), a PID
+  namespace of its own (no host process is visible or can be signaled), its own IPC and UTS namespaces and a new
+  session; the whole host read-only, with a private `/tmp`, `/dev` and `/proc`, `/run` hidden (Docker's socket, D-Bus,
+  the user's systemd), and the home hidden but for uv's Python folder (read-only) and the repository, which is the
+  run's scratch copy (the gate's `.venv` over it read-only); the one writable host folder is a scratch folder the gate
+  makes per run and removes after it. setpriv then runs pytest as the gate's user with no supplementary group (so no
+  docker group), no capability and no_new_privs, with a cleared environment. `conftest.py` checks each of these
+  properties for real before any test runs and fails the session (a usage error, never a skip) when one is missing,
+  so the tier does not run outside the sandbox; `test_sandbox.py` proves each one again as a test (it fails when its
+  property does not hold), against a canary the sandbox script starts on the host (a listener on every host address,
+  a process of the same user). `tests/unit/test_parity_sandbox.py` checks the sandbox's command line on the Mac. The
+  guards below stay as the loud layer: an escape attempt is still a `harness:` error and fails the case.
 - PATH holds only the stubs and the allowed tools. A command that is neither is caught by the runner's
   `command_not_found_handle` and fails the case; it never falls through to the machine.
 - HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder, and a tool may change only those three and its working
