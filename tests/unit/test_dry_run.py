@@ -77,6 +77,20 @@ def test_dry_run_queries_and_which_still_run() -> None:
     assert console.lines == []
 
 
+def test_dry_run_queries_pass_an_input_file_on() -> None:
+    # A query reads under dry run too (st_verify's sha256sum < "$f" runs only in a real run, but nothing is dropped).
+    inner, console = FakeCommands(), FakeConsole()
+    shard = Path("/m/a.gguf")
+    inner.answer(["sha256sum"], "ab  -\n", input_file=shard)
+    commands = DryRunCommands(inner, console)
+
+    result = commands.query(["sha256sum"], input_file=shard)
+
+    assert result == CommandResult(0, "ab  -\n", "")
+    assert inner.queries == [QueryCall(["sha256sum"], None, None, None, None, input_file=shard)]
+    assert console.lines == []
+
+
 def test_dry_run_describes_a_step() -> None:
     inner, console = FakeCommands(), FakeConsole()
 

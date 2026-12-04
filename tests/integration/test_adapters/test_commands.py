@@ -310,3 +310,32 @@ def test_run_quiet_stderr_drops_only_stderr_as_2_dev_null_does(capfd: pytest.Cap
     assert capfd.readouterr() == ("out\n", "")
     assert commands.run([missing], quiet=Quiet.STDERR, check=False) == 127
     assert capfd.readouterr() == ("", "")  # the shell's own message went to /dev/null too
+
+
+def test_query_reads_stdin_from_a_file_as_a_redirection_does(tmp_path: Path) -> None:
+    # `got=$(sha256sum < "$f")` (spark-llm.sh 604): the program reads the file itself, as bash's `<` gives it, so a
+    # file of any size streams through without the package holding it.
+    shard = tmp_path / "shard.bin"
+    shard.write_bytes(bytes(range(256)) * 4096)  # 1 MiB, every byte value
+    commands = SubprocessCommands(PATH_ONLY)
+    oracle = subprocess.run(
+        ["bash", "-c", 'sha256sum < "$1"', "_", str(shard)], capture_output=True, text=True, env=PATH_ONLY.as_dict()
+    )
+
+    result = commands.query(["sha256sum"], input_file=shard)
+
+    assert result == CommandResult(0, oracle.stdout, "")
+    assert result.stdout.endswith("  -\n")
+
+
+def test_query_with_an_input_file_it_cannot_open_runs_nothing(tmp_path: Path) -> None:
+    commands = SubprocessCommands(PATH_ONLY)
+    marker = tmp_path / "ran"
+    missing = tmp_path / "missing.bin"
+
+    result = commands.query(["sh", "-c", f"touch {shlex.quote(str(marker))}"], input_file=missing)
+
+    assert result == CommandResult(1, "", f"{missing}: No such file or directory\n")
+    assert not marker.exists()
+    with pytest.raises(ValueError, match="input"):
+        commands.query(["cat"], input="x", input_file=tmp_path / "shard.bin")

@@ -4,11 +4,13 @@ run."""
 import contextlib
 import errno
 import os
+import select
 import shutil
 import signal
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from spark_llm.environment import Environment
@@ -80,6 +82,50 @@ def _time_out(process: subprocess.Popen[bytes]) -> tuple[int, bytes, bytes]:
     return (137 if process.returncode == -signal.SIGKILL else 124), stdout, stderr
 
 
+def _settle(process: subprocess.Popen[bytes], *, own_group: bool, deadline: float | None) -> None:
+    """Ctrl-C reached the run while `process` ran: let the program finish handling it, as bash waits for its
+    foreground program (`run`, spark-llm.sh 193-197), so an interrupted `hf download` or `docker` cleans up; the
+    caller then raises the KeyboardInterrupt on. The terminal's Ctrl-C reaches every process of the foreground group:
+    a program in the run's own group got that SIGINT itself, and a second one from here would cut its cleanup short
+    (a Python program's second KeyboardInterrupt, docker's forced stop), so it is only waited for. A program in a
+    process group of its own (`own_group`, a timed query, as timeout(1) runs it) never got it, so the SIGINT is sent
+    to that group, now and on every later Ctrl-C, and the program still ends at `deadline` as a timed query does.
+    Meanwhile its stdin is closed and its output read and dropped (a query's result is never used once
+    interrupted), so it never blocks on a full pipe. Further Ctrl-Cs only wait on, as bash's do."""
+    if own_group:
+        _signal_group(process, signal.SIGINT)
+    if process.stdin is not None:
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+    streams = (process.stdout, process.stderr)
+    readers = [stream.fileno() for stream in streams if stream is not None and not stream.closed]
+    terminated_at: float | None = None
+    while True:
+        try:
+            if process.poll() is not None:
+                return
+            if readers:
+                ready, _, _ = select.select(readers, [], [], 0.05)
+                for fd in ready:
+                    if not os.read(fd, 65536):
+                        readers.remove(fd)
+            else:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=0.05)
+            now = time.monotonic()
+            if deadline is not None and terminated_at is None and now >= deadline:
+                _signal_group(process, signal.SIGTERM)  # its time is up: as _time_out ends it
+                _signal_group(process, signal.SIGCONT)
+                terminated_at = now
+            elif terminated_at is not None and now >= terminated_at + KILL_AFTER:
+                _signal_group(process, signal.SIGKILL)
+                process.wait()
+                return
+        except KeyboardInterrupt:
+            if own_group:
+                _signal_group(process, signal.SIGINT)
+
+
 def _folder_error(folder: Path) -> OSError | None:
     """What changing into `folder` fails with, checked before a program starts there; None when it can."""
     try:
@@ -113,7 +159,11 @@ class SubprocessCommands:
         input: str | None = None,
         timeout: float | None = None,
         stderr_to_stdout: bool = False,
+        input_file: Path | None = None,
     ) -> CommandResult:
+        if input is not None and input_file is not None:
+            raise ValueError("a program reads input or input_file on its stdin, not both")
+
         def result(status: int, stdout: str, stderr: str) -> CommandResult:
             # 2>&1: whatever would be on stderr (a shell message too) is on stdout; the program's own output is
             # already one stream (one pipe for both), in the order it wrote it.
@@ -125,32 +175,44 @@ class SubprocessCommands:
 
         if cwd is not None and (error := _folder_error(cwd)) is not None:
             return result(1, "", f"cd: {cwd}: {error.strerror}\n")
-        try:
-            process = subprocess.Popen(
-                argv,
-                cwd=cwd,
-                env=self._environment(env),
-                stdin=None if input is None else subprocess.PIPE,  # None: stdin stays the caller's, as in Bash
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT if stderr_to_stdout else subprocess.PIPE,
-                # With a timeout, a process group of its own, as timeout(1) gives the program it runs.
-                process_group=None if timeout is None else 0,
-            )
-        except OSError as error:
-            status, message = _cannot_start(argv[0], error)
-            return result(status, "", message)
-        with process:
+        with contextlib.ExitStack() as stack:
+            stdin: int | None = None if input is None else subprocess.PIPE  # None: the caller's, as in Bash
+            if input_file is not None:
+                try:
+                    stdin = stack.enter_context(open(input_file, "rb")).fileno()  # `< "$f"`, before the program runs
+                except OSError as error:
+                    return result(1, "", f"{input_file}: {error.strerror}\n")
             try:
-                stdout, stderr = process.communicate(None if input is None else input.encode(), timeout=timeout)
-            except subprocess.TimeoutExpired:
-                status, stdout, stderr = _time_out(process)
-                return result(status, _text(stdout), _text(stderr))
-            except BaseException:  # KeyboardInterrupt included: nothing is left running, as subprocess.run does
-                if timeout is None:
-                    process.kill()
-                else:
-                    _signal_group(process, signal.SIGKILL)
-                raise
+                process = subprocess.Popen(
+                    argv,
+                    cwd=cwd,
+                    env=self._environment(env),
+                    stdin=stdin,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT if stderr_to_stdout else subprocess.PIPE,
+                    # With a timeout, a process group of its own, as timeout(1) gives the program it runs.
+                    process_group=None if timeout is None else 0,
+                )
+            except OSError as error:
+                status, message = _cannot_start(argv[0], error)
+                return result(status, "", message)
+            stack.close()  # the program holds its own copy of the file
+            deadline = None if timeout is None else time.monotonic() + timeout
+            with process:
+                try:
+                    stdout, stderr = process.communicate(None if input is None else input.encode(), timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    status, stdout, stderr = _time_out(process)
+                    return result(status, _text(stdout), _text(stderr))
+                except KeyboardInterrupt:
+                    _settle(process, own_group=timeout is not None, deadline=deadline)
+                    raise
+                except BaseException:
+                    if timeout is None:
+                        process.kill()
+                    else:
+                        _signal_group(process, signal.SIGKILL)
+                    raise
         return result(_status(process.returncode), _text(stdout), _text(stderr))
 
     def run(
@@ -174,15 +236,14 @@ class SubprocessCommands:
             stderr = subprocess.STDOUT if output is not None else subprocess.DEVNULL if quiet in _NO_STDERR else None
             message = ""
             try:
-                done = subprocess.run(
+                process = subprocess.Popen(
                     argv,
                     cwd=cwd,
                     env=self._environment(env),
-                    input=None if input is None else input.encode(),
+                    stdin=None if input is None else subprocess.PIPE,
                     stdout=stdout,
                     stderr=stderr,
                 )
-                status = _status(done.returncode)
             except OSError as error:  # the shell prints this where the program's stderr would have gone
                 status, message = _cannot_start(argv[0], error)
                 if output is not None:
@@ -190,6 +251,17 @@ class SubprocessCommands:
                 elif quiet not in _NO_STDERR:
                     sys.stderr.write(message)
                     sys.stderr.flush()
+            else:
+                with process:
+                    try:
+                        process.communicate(None if input is None else input.encode())
+                    except KeyboardInterrupt:  # Ctrl-C: the program finishes handling it first, as under bash
+                        _settle(process, own_group=False, deadline=None)
+                        raise
+                    except BaseException:
+                        process.kill()
+                        raise
+                status = _status(process.returncode)
         if check and status != 0:
             raise CommandFailed(list(argv), status, message, shown=True)  # message: written above
         return status
@@ -219,12 +291,20 @@ class DryRunCommands:
         input: str | None = None,
         timeout: float | None = None,
         stderr_to_stdout: bool = False,
+        input_file: Path | None = None,
     ) -> CommandResult:
+        # Each option is passed on only when asked, so an inner Commands written before it existed (the parity
+        # harness's guard) still answers every other query.
+        inner = self._inner
+        if stderr_to_stdout and input_file is not None:
+            return inner.query(
+                argv, cwd=cwd, env=env, input=input, timeout=timeout, stderr_to_stdout=True, input_file=input_file
+            )
         if stderr_to_stdout:
-            return self._inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout, stderr_to_stdout=True)
-        # Passed on only when asked, so an inner Commands written before the option existed (the parity harness's
-        # guard) still answers every other query.
-        return self._inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout)
+            return inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout, stderr_to_stdout=True)
+        if input_file is not None:
+            return inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout, input_file=input_file)
+        return inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout)
 
     def run(
         self,

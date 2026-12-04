@@ -53,7 +53,10 @@ class HttpResponse:
 class Commands(Protocol):
     """Running programs, always as an argv list (no shell). `env` None means the environment the adapter was built
     with: cli.py gives it the run's own (`Environment.inherit(settings.env)`), which is what a plain command in the
-    Bash script gets. A given `env` is the whole environment of the program, never added to another."""
+    Bash script gets. A given `env` is the whole environment of the program, never added to another. On Ctrl-C (a
+    KeyboardInterrupt while a program runs) the program finishes handling the SIGINT before the KeyboardInterrupt goes
+    on, as bash waits for its foreground program; one the terminal's SIGINT cannot reach (a timed query's, in a
+    process group of its own) is sent it."""
 
     def query(
         self,
@@ -64,6 +67,7 @@ class Commands(Protocol):
         input: str | None = None,
         timeout: float | None = None,
         stderr_to_stdout: bool = False,
+        input_file: Path | None = None,
     ) -> CommandResult:
         """Run a program the Bash script calls directly rather than through its `run` helper, and capture its
         output. It runs under dry run too, so it is for programs that only read, and for the few changes the script
@@ -74,7 +78,11 @@ class Commands(Protocol):
         `timeout -k 5 <timeout>` runs it: in a process group of its own, which gets SIGTERM when the time is up, so
         its children end with it, and SIGKILL 5 s later if the program still runs (returncode 137 then); the output
         it wrote until then is kept. With `stderr_to_stdout` the program's stderr goes where its stdout goes (`2>&1`),
-        so `stdout` holds the two in the order they were written and `stderr` is "" (the messages above included)."""
+        so `stdout` holds the two in the order they were written and `stderr` is "" (the messages above included).
+        With `input_file` (absolute) the program reads that file on its stdin (`< "$f"`: `sha256sum < "$f"` hashes a
+        file of any size without the package reading it); one it cannot open gives returncode 1 and `<path>:
+        <reason>` on stderr without running anything, as the shell's failed redirection does. `input` and
+        `input_file` together are a ValueError."""
         ...
 
     def run(

@@ -1,6 +1,6 @@
 """FakeCommands: the Commands port with answers scripted per exact argv."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +22,7 @@ class QueryCall:
     input: str | None
     timeout: float | None
     stderr_to_stdout: bool = False
+    input_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -48,9 +49,13 @@ class WhichCall:
 
 type CommandCall = QueryCall | RunCall | DescribeCall | WhichCall
 
-# What an answer is scripted for: the exact argv, working folder and standard input (None included). The environment is
-# recorded, never matched.
-type _Key = tuple[tuple[str, ...], Path | None, str | None]
+# What an answer is scripted for: the exact argv, working folder and standard input (None included): the text given as
+# `input`, or the file given as `input_file` (a Path, so the two never compare equal). The environment is recorded,
+# never matched.
+type _Stdin = str | Path | None
+type _Key = tuple[tuple[str, ...], Path | None, _Stdin]
+# A scripted run: its result, and what it does to the machine when it is taken (a program writing a file).
+type _Run = tuple[CommandResult, Callable[[], object] | None]
 
 
 def _merged(result: CommandResult, stderr_to_stdout: bool) -> CommandResult:
@@ -60,29 +65,39 @@ def _merged(result: CommandResult, stderr_to_stdout: bool) -> CommandResult:
     return CommandResult(result.returncode, result.stdout + result.stderr, "")
 
 
-def _shown(cwd: Path | None, input: str | None) -> str:
-    text = repr(input) if input is None or len(input) <= 80 else f"{input[:80]!r}... ({len(input)} characters)"
+def _stdin(input: str | None, input_file: Path | None) -> _Stdin:
+    if input is not None and input_file is not None:
+        raise ValueError("a program reads input or input_file on its stdin, not both")
+    return input_file if input_file is not None else input
+
+
+def _shown(cwd: Path | None, stdin: _Stdin) -> str:
+    if isinstance(stdin, Path):
+        return f"cwd={cwd!r} input_file={stdin!r}"
+    text = repr(stdin) if stdin is None or len(stdin) <= 80 else f"{stdin[:80]!r}... ({len(stdin)} characters)"
     return f"cwd={cwd!r} input={text}"
 
 
 class FakeCommands:
-    """Commands with scripted answers. A query is answered only when its argv (the whole list), `cwd` and `input` are
-    exactly those of a scripted answer (None included) and fails the test otherwise; the environment is recorded, not
-    matched. A query with `stderr_to_stdout` gets the scripted stdout, then the scripted stderr, as its stdout (a
-    test that needs another interleaving scripts it all as stdout). A run exits 0 unless a status was scripted for
-    the same three. `which` answers from the mapping given; a name not in it is not installed.
+    """Commands with scripted answers. A query is answered only when its argv (the whole list), `cwd` and stdin (its
+    `input`, or its `input_file`) are exactly those of a scripted answer (None included) and fails the test otherwise;
+    the environment is recorded, not matched. A query with `stderr_to_stdout` gets the scripted stdout, then the
+    scripted stderr, as its stdout (a test that needs another interleaving scripts it all as stdout). A run exits 0
+    unless a status was scripted for the same three. `which` answers from the mapping given; a name not in it is
+    not installed.
 
     With `files`, the MemoryFiles the other fakes of the test share, it acts on that machine: a query whose `cwd` is
-    not a folder there fails as `cd` does (status 1, nothing scripted needed), a run raises what the real call raises,
-    and a run's log is created, truncated or appended there with the scripted output, raising what the real calls
-    raise when a folder is missing. Without it nothing is checked or written."""
+    not a folder there fails as `cd` does (status 1, nothing scripted needed), a query whose `input_file` is not there
+    fails as a redirection does (status 1), a run raises what the real call raises, a run's log is created, truncated
+    or appended there with the scripted output, raising what the real calls raise when a folder is missing, and a
+    scripted run's `effect` changes it. Without it nothing is checked or written."""
 
     def __init__(self, *, which: Mapping[str, str] | None = None, files: MemoryFiles | None = None) -> None:
         self.calls: list[CommandCall] = []
         self._which = dict(which or {})
         self._files = files
         self._queries: Answers[_Key, CommandResult] = Answers()
-        self._runs: Answers[_Key, CommandResult] = Answers()
+        self._runs: Answers[_Key, _Run] = Answers()
 
     def answer(
         self,
@@ -94,10 +109,12 @@ class FakeCommands:
         stderr: str = "",
         returncode: int = 0,
         repeat: bool = False,
+        input_file: Path | None = None,
     ) -> None:
-        """Script one answer to the query `argv` run in `cwd` with `input` on stdin. Several for the same three are
-        given out in order; with `repeat`, this one answers every later time too."""
-        self._queries.add((tuple(argv), cwd, input), CommandResult(returncode, stdout, stderr), repeat=repeat)
+        """Script one answer to the query `argv` run in `cwd` with `input` (or the file `input_file`) on stdin. Several
+        for the same three are given out in order; with `repeat`, this one answers every later time too."""
+        key = (tuple(argv), cwd, _stdin(input, input_file))
+        self._queries.add(key, CommandResult(returncode, stdout, stderr), repeat=repeat)
 
     def run_returns(
         self,
@@ -109,12 +126,14 @@ class FakeCommands:
         stdout: str = "",
         stderr: str = "",
         repeat: bool = False,
+        effect: Callable[[], object] | None = None,
     ) -> None:
-        """Script one run of `argv` in `cwd` with `input` (in order, like `answer`): its exit status and the output a
-        log gets (`stdout` then `stderr`, with `files`). As with the real adapter, a failing run's CommandFailed has
-        stderr "" and shown=True (the program's stderr went to the terminal or the log): code that reads a failing
-        program's stderr uses a query (`answer`)."""
-        self._runs.add((tuple(argv), cwd, input), CommandResult(returncode, stdout, stderr), repeat=repeat)
+        """Script one run of `argv` in `cwd` with `input` (in order, like `answer`): its exit status, the output a
+        log gets (`stdout` then `stderr`, with `files`) and its `effect`, called when the run is taken, before it
+        returns (what the program does to the machine: curl writing a file). As with the real adapter, a failing
+        run's CommandFailed has stderr "" and shown=True (the program's stderr went to the terminal or the log): code
+        that reads a failing program's stderr uses a query (`answer`)."""
+        self._runs.add((tuple(argv), cwd, input), (CommandResult(returncode, stdout, stderr), effect), repeat=repeat)
 
     @property
     def queries(self) -> list[QueryCall]:
@@ -128,8 +147,9 @@ class FakeCommands:
     def descriptions(self) -> list[str]:
         return [call.text for call in self.calls if isinstance(call, DescribeCall)]
 
-    def unused(self) -> list[tuple[str, list[str], Path | None, str | None]]:
-        """Scripted answers never given out, one entry each: ("query" or "run", argv, cwd, input)."""
+    def unused(self) -> list[tuple[str, list[str], Path | None, _Stdin]]:
+        """Scripted answers never given out, one entry each: ("query" or "run", argv, cwd, stdin), stdin being the
+        `input` text or the `input_file` Path."""
         return [("query", list(argv), cwd, input) for argv, cwd, input in self._queries.unused()] + [
             ("run", list(argv), cwd, input) for argv, cwd, input in self._runs.unused()
         ]
@@ -143,18 +163,23 @@ class FakeCommands:
         input: str | None = None,
         timeout: float | None = None,
         stderr_to_stdout: bool = False,
+        input_file: Path | None = None,
     ) -> CommandResult:
-        self.calls.append(QueryCall(list(argv), cwd, env, input, timeout, stderr_to_stdout))
+        stdin = _stdin(input, input_file)  # both: the adapter's ValueError, before anything is recorded
+        self.calls.append(QueryCall(list(argv), cwd, env, input, timeout, stderr_to_stdout, input_file))
         try:
             self._enter(cwd)
         except OSError as error:  # ( cd "$DIR" && ... ): the cd fails and the program never runs
             return _merged(CommandResult(1, "", f"cd: {cwd}: {error.strerror}\n"), stderr_to_stdout)
-        key = (tuple(argv), cwd, input)
+        if input_file is not None and self._files is not None and not self._files.exists(input_file):
+            # `< "$f"` fails before the program runs
+            return _merged(CommandResult(1, "", f"{input_file}: No such file or directory\n"), stderr_to_stdout)
+        key = (tuple(argv), cwd, stdin)
         result = self._queries.take(key)
         if result is None:
-            near = [_shown(c, i) for a, c, i in self._queries.scripted() if a == key[0] and (c, i) != (cwd, input)]
+            near = [_shown(c, i) for a, c, i in self._queries.scripted() if a == key[0] and (c, i) != (cwd, stdin)]
             pytest.fail(
-                f"unscripted query: {list(argv)!r} {_shown(cwd, input)}{self._queries.why_none(key)}"
+                f"unscripted query: {list(argv)!r} {_shown(cwd, stdin)}{self._queries.why_none(key)}"
                 + (f"; scripted for this argv: {'; '.join(near)}" if near else "")
             )
         return _merged(result, stderr_to_stdout)
@@ -175,7 +200,9 @@ class FakeCommands:
         self.calls.append(RunCall(list(argv), cwd, env, input, log, append, quiet, check))
         self._enter(cwd)
         before = self._open_log(log, append)
-        result = self._runs.take((tuple(argv), cwd, input)) or CommandResult(0, "", "")
+        result, effect = self._runs.take((tuple(argv), cwd, input)) or (CommandResult(0, "", ""), None)
+        if effect is not None:
+            effect()
         if self._files is not None and log is not None and result.stdout + result.stderr:
             self._files.write_text(log, before + result.stdout + result.stderr)
         if check and result.returncode != 0:

@@ -290,3 +290,72 @@ def test_fake_commands_records_quiet_stderr() -> None:
     assert (commands.runs[0].quiet, commands.runs[0].check) == (Quiet.STDERR, False)
     with pytest.raises(ValueError, match="quiet"):
         commands.run(fetch, log=Path("/logs/git.log"), quiet=Quiet.STDERR)
+
+
+# ---------------------------------------------------------------- stdin from a file, and a run's effect (Task 11)
+
+SHARD = Path("/home/ada/spark-llm/models/deepseek41/shared/engram.gguf")
+
+
+def test_fake_commands_match_an_input_file_exactly() -> None:
+    # spark-llm.sh 604: got=$(sha256sum < "$f"): the program reads the file itself on its stdin.
+    commands = FakeCommands()
+    commands.answer(["sha256sum"], "ab  -\n", input_file=SHARD)
+
+    assert commands.query(["sha256sum"], input_file=SHARD).stdout == "ab  -\n"
+    with pytest.raises(UNSCRIPTED, match="unscripted query"):
+        commands.query(["sha256sum"], input_file=SHARD.with_name("other.gguf"))
+    with pytest.raises(UNSCRIPTED, match="unscripted query"):
+        commands.query(["sha256sum"], input=str(SHARD))  # the file's name as text is not the file
+    with pytest.raises(UNSCRIPTED, match="unscripted query"):
+        commands.query(["sha256sum"])
+    assert commands.queries[0] == QueryCall(["sha256sum"], None, None, None, None, input_file=SHARD)
+    assert commands.unused() == []
+
+
+def test_fake_commands_input_file_shows_in_unused_and_near_misses() -> None:
+    commands = FakeCommands()
+    commands.answer(["sha256sum"], "ab  -\n", input_file=SHARD)
+
+    assert commands.unused() == [("query", ["sha256sum"], None, SHARD)]
+    with pytest.raises(UNSCRIPTED) as raised:
+        commands.query(["sha256sum"], input_file=SHARD.with_name("other.gguf"))
+    assert f"scripted for this argv: cwd=None input_file={SHARD!r}" in str(raised.value)
+
+
+def test_fake_commands_take_input_or_input_file_not_both() -> None:
+    commands = FakeCommands()
+
+    with pytest.raises(ValueError, match="input"):
+        commands.answer(["sha256sum"], input="x", input_file=SHARD)
+    with pytest.raises(ValueError, match="input"):
+        commands.query(["sha256sum"], input="x", input_file=SHARD)
+    assert commands.calls == []
+
+
+def test_fake_commands_input_file_must_be_there_on_a_machine() -> None:
+    # As the adapter: a file that cannot be opened runs nothing, status 1 and the reason on stderr (`< "$f"`).
+    files = MemoryFiles()
+    files.add_file(SHARD, b"abc")
+    commands = FakeCommands(files=files)
+    commands.answer(["sha256sum"], "ab  -\n", input_file=SHARD)
+    missing = SHARD.with_name("missing.gguf")
+
+    assert commands.query(["sha256sum"], input_file=missing) == CommandResult(
+        1, "", f"{missing}: No such file or directory\n"
+    )
+    assert commands.query(["sha256sum"], input_file=SHARD).stdout == "ab  -\n"
+
+
+def test_fake_commands_run_effect_happens_when_the_run_is_taken() -> None:
+    # A scripted run can change the machine as the program would (curl growing a .part file).
+    files = MemoryFiles()
+    files.add_dir(SHARD.parent)
+    commands = FakeCommands(files=files)
+    part = Path(f"{SHARD}.part")
+    commands.run_returns(["curl", "-o", str(part)], 18, effect=lambda: files.add_file(part, b"half"))
+
+    assert not files.exists(part)
+    assert commands.run(["curl", "-o", str(part)], check=False) == 18
+    assert files.read_bytes(part) == b"half"
+    assert commands.run(["curl", "-o", str(part)], check=False) == 0  # nothing more scripted: no effect either
