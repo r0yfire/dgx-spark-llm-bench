@@ -10,8 +10,8 @@ Each side (the Bash oracle, the package) gets a case folder of its own:
   <root>/state/   which response each answer gave last <root>/pids    the harness's dummy processes
   <root>/tmp/     the run's TMPDIR                     <root>/made    what the harness made (stubs/helpers.py)
   <root>/out, err, in    the run's stdout, stderr and stdin
-A tool may change only the state folder, HOME, the working folder and TMPDIR (Side.writable); the rest is the
-harness's own.
+A tool may change only the state folder, HOME, the working folder and TMPDIR (Side.writable), checked against their
+physical paths as laid out here (stubs/helpers.physical_tops), never as they are now; the rest is the harness's own.
 
 This module imports nothing from pydantic, so stubs/helpers.py can load it quickly for the world's effects.
 """
@@ -160,19 +160,34 @@ def stub_script(side: Side, kind: str) -> str:
     return f"#!/bin/bash\nP_SIDE={shlex.quote(str(side.root))}\nP_KIND={kind}\n. {shlex.quote(str(STUB_CORE))}\n"
 
 
-def _inside(path: Path, side: Side, *, follow: bool = True) -> None:
+def _held(path: Path, side: Side, *, follow: bool, effect: bool) -> None:
+    """Where a node may be written or a path removed. A world answer's effects (`effect`: what a tool's command does)
+    only where a tool may write (helpers.writable: the state folder, HOME, the working folder and TMPDIR, as written
+    and physically, against their fixed physical paths), so an effect whose path runs through a link a tool made (one
+    to the case folder, or a writable folder made a link) never lands among the harness's own files; the harness's own
+    materialization of the scenario anywhere inside the case folder (its machine/ folder too: kit machine-cuda).
+    ValueError otherwise, before anything is written."""
     from tests.parity.stubs import helpers  # (helpers loads this module itself, lazily)
 
-    if not helpers.inside(path, side.root, follow=follow):
+    if effect:
+        if not helpers.writable(path, side.root, side.writable, follow=follow):
+            raise ValueError(
+                f"{path} is not in a folder a tool may write ({side.root}'s state folder, HOME, working folder or "
+                "TMPDIR), or is reached through a link that points out of them"
+            )
+    elif not helpers.inside(path, side.root, follow=follow):
         raise ValueError(f"{path} is outside the case folder {side.root} (or reached through a link that points out)")
 
 
-def write_nodes(found: Iterable[Node], side: Side) -> None:
+def write_nodes(found: Iterable[Node], side: Side, *, effect: bool = False) -> None:
     """Write the nodes into `side`'s folder: parents created as needed, sparse files by truncation, real symlinks,
-    modes and modification times (folders' times last, deepest first, since writing into a folder changes its own)."""
+    modes and modification times (folders' times last, deepest first, since writing into a folder changes its own).
+    `effect`: a world answer's effects, held to the folders a tool may write (`_held`); each node is checked as it is
+    written, so a link an earlier node made is followed for the next."""
     folders: list[Node] = []
     for node in found:
-        _inside(node.path, side, follow=node.type == "dir")  # a file or link replaces what is there; mkdir follows
+        # a file or link replaces what is there (the entry itself); mkdir follows
+        _held(node.path, side, follow=node.type == "dir", effect=effect)
         node.path.parent.mkdir(parents=True, exist_ok=True)
         if node.type == "dir":
             node.path.mkdir(exist_ok=True)
@@ -208,9 +223,11 @@ def write_nodes(found: Iterable[Node], side: Side) -> None:
 
 
 def remove_paths(paths: Iterable[str], side: Side) -> None:
+    """A world answer's effects: remove each path (the entry itself; a folder's tree, never through a link in it),
+    only where a tool may write (`_held`)."""
     for text in paths:
         path = Path(side.resolve(text))
-        _inside(path, side, follow=False)
+        _held(path, side, follow=False, effect=True)
         if path.is_symlink() or path.is_file():
             path.unlink()
         elif path.is_dir():
@@ -278,6 +295,8 @@ def snapshot(side: Side) -> dict[str, Item]:
         if not top.exists() and not top.is_symlink():
             continue
         found[name] = _item(top)
+        if top.is_symlink():  # a tool made the folder a link: the link is the change, what it leads to is not read
+            continue
         for folder, dirs, files in os.walk(top):
             for entry in sorted(dirs + files):
                 path = Path(folder) / entry

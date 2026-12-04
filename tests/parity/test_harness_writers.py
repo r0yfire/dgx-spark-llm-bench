@@ -1,7 +1,8 @@
 """The writing tools fail closed, every case-folder check is physical as well as lexical (a link made inside the case
-folder that points out cannot carry a write, a log, a folder, a PID file or a program out), and the package side may
-not use the oracle's unsandboxed `python3 -`/`python3 -c` passthrough. Each refusal is a harness error (the case
-fails) and leaves the outside folder exactly as it was. They need the Spark (tools/gate.sh --spark).
+folder that points out, a writable folder itself removed and linked out included, cannot carry a write, a log, a
+folder, a PID file or a program out), and the package side may not use the oracle's unsandboxed `python3 -`/`python3
+-c` passthrough. Each refusal is a harness error (the case fails) and leaves the outside folder exactly as it was.
+They need the Spark (tools/gate.sh --spark).
 """
 
 import os
@@ -113,6 +114,27 @@ WRITER_ESCAPES = {
     "cp -r X/. Y/ onto a dangling link in Y": (
         "mkdir -p a c && cp x1.txt a/ran && ln -s {OUT}/ran c/ran && cp -r a/. c/"
     ),
+    # `L/`, a link to a folder named with a trailing slash, is that folder: cp copies its tree into D/L, through a link
+    "cp -r L/ D/ onto a link in D/L": (
+        "mkdir -p a c/lk && cp x1.txt a/victim && ln -s a lk && ln -s {OUT}/victim c/lk/victim && cp -r lk/ c/"
+    ),
+    "cp -a L/ D/ onto a link in D/L": (
+        "mkdir -p a c/lk && cp x1.txt a/victim && ln -s a lk && ln -s {OUT}/victim c/lk/victim && cp -a lk/ c/"
+    ),
+    "cp -R L// D onto a link in D/L": (
+        "mkdir -p a c/lk && cp x1.txt a/victim && ln -s a lk && ln -s {OUT}/victim c/lk/victim && cp -R lk// c"
+    ),
+    # a writable folder removed (allowed: spark-llm.sh 1852 removes the state folder) and linked out (allowed: a link
+    # may point anywhere), then a write through it: the folders' physical paths are fixed when the harness writes them
+    "touch through TMPDIR linked out": 'rm -rf "$TMPDIR" && ln -s {OUT} "$TMPDIR" && touch "$TMPDIR/ran"',
+    "tee through TMPDIR linked out": 'rm -rf "$TMPDIR" && ln -s {OUT} "$TMPDIR" && tee "$TMPDIR/victim" < x1.txt',
+    "rm through TMPDIR linked out": 'rm -rf "$TMPDIR" && ln -s {OUT} "$TMPDIR" && rm -f "$TMPDIR/victim"',
+    "chmod through HOME linked out": "rm -rf {HOME} && ln -s {OUT} {HOME} && chmod 600 {HOME}/victim",
+    "mkdir through the state folder linked out": "rm -rf {BASE} && ln -s {OUT} {BASE} && mkdir -p {BASE}/models",
+    "cp through the working folder linked out": (
+        "cp x1.txt {HOME}/ && cd {HOME} && rm -rf {WORK} && ln -s {OUT} {WORK} && cp x1.txt {WORK}/victim"
+    ),
+    "mktemp in TMPDIR linked out": 'rm -rf "$TMPDIR" && ln -s {OUT} "$TMPDIR" && mktemp',
     # a link put into the harness's own tools folder, run through PATH
     "ln -s into bin/tools": "ln -s {RM} {SIDE}/bin/tools/myrm && myrm {OUT}/victim",
     "mv a link into bin/tools": "ln -s {RM} l && mv l {SIDE}/bin/tools/myrm && myrm {OUT}/victim",
@@ -162,6 +184,24 @@ def test_cp_keeps_its_own_forms_over_what_is_already_there(tmp_path: Path) -> No
     tree = result.tree
     assert tree["{WORK}/d/f"]["content"] == "3" and tree["{WORK}/d/keep"]["target"] == "/src/model.safetensors"
     assert tree["{WORK}/c/sub/g"]["content"] == "4" and tree["{WORK}/c/lk"]["target"] == "/src/model.safetensors"
+
+
+def test_writers_keep_a_writable_folder_removed_or_linked_inside(tmp_path: Path) -> None:
+    # spark-llm.sh 1852 (`rm -rf "$BASE"`); then a link made at the state folder's name and a write through it that
+    # stays in a writable folder; and `cp -r L/ D/` (a link to a folder, with a slash) where nothing under D points out
+    script = "\n".join(
+        [
+            "mkdir -p {BASE}/models a && touch {BASE}/models/m",
+            "rm -rf {BASE}",
+            "ln -s {WORK}/a {BASE} && touch {BASE}/f",
+            "mkdir -p src/s && printf 1 > src/s/g && ln -s src lk && cp -r lk/ c2/",
+        ]
+    )
+    result = harness.run_bash(cases.Case(scenario="empty-home", action="eval", args=(script,)), tmp_path).check()
+    assert result.status == 0, result.describe()
+    tree = result.tree
+    assert tree["{BASE}"]["target"] == "{WORK}/a" and tree["{WORK}/a/f"]["change"] == "added"
+    assert tree["{WORK}/c2/s/g"]["content"] == "1"
 
 
 @pytest.mark.parametrize(

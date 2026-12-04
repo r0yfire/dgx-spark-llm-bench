@@ -3,7 +3,8 @@ package in the same kind of folder; compare.py compares the two Results.
 
 Safety: each side gets its own temporary case folder; the oracle's PATH holds only the stubs and the allowed tools
 (the writing ones behind a guard that refuses any path but the state folder, HOME, the working folder and TMPDIR,
-so the harness's own files are read-only); HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder; what the
+as written and physically against their physical paths fixed when the guard is written, so the harness's own files
+are read-only whatever links a tool makes); HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder; what the
 harness made is recorded (<side>/made), and the package side runs nothing else; the dummy processes are the
 harness's own and are killed by PID, start time and command line.
 """
@@ -11,6 +12,7 @@ harness's own and are killed by PID, start time and command line.
 import contextlib
 import functools
 import json
+import os
 import secrets
 import shlex
 import subprocess
@@ -118,19 +120,26 @@ def _stub_conf(side: materialize.Side, side_name: str, case: Case) -> str:
 
 def write_tools(side: materialize.Side) -> None:
     """bin/tools: a link to the system's tool for each NAME of TOOLS, and the GUARDED tools behind stubs/guard.sh
-    (told the case folder, the real tool and the folders a tool may write in). Each is recorded as made by the harness
-    (stubs/helpers.py), so the package side runs these and no other link or file put there (helpers.runnable)."""
+    (told the case folder, the real tool and the folders a tool may write in, with the physical paths of both resolved
+    here, once: helpers.physical_tops, never from the live tree, where a tool may have replaced a writable folder by a
+    link). Each is recorded as made by the harness (stubs/helpers.py), so the package side runs these and no other
+    link or file put there (helpers.runnable)."""
     side.tools.mkdir(parents=True, exist_ok=True)
     for name in TOOLS:
         target = world.system_tool(name)
         (side.tools / name).symlink_to(target)
         helpers.register_link(side.root, side.tools / name, target)
     tops = " ".join(shlex.quote(str(top)) for top in side.writable)
+    real = " ".join(shlex.quote(str(top)) for top in helpers.physical_tops(side.root, side.writable))
+    folders = (
+        f"P_SIDE={shlex.quote(str(side.root))}\nP_SIDE_REAL={shlex.quote(os.path.realpath(side.root))}\n"
+        f"P_TOPS=({tops})\nP_TOPS_REAL=({real})\n"
+    )
     for name in GUARDED:
         path = side.tools / name
         path.write_text(
-            f"#!/bin/bash\nP_SIDE={shlex.quote(str(side.root))}\nP_TOOL={shlex.quote(world.system_tool(name))}\n"
-            f"P_READLINK={shlex.quote(world.system_tool('readlink'))}\nP_TOPS=({tops})\n. {shlex.quote(str(GUARD))}\n"
+            f"#!/bin/bash\n{folders}P_TOOL={shlex.quote(world.system_tool(name))}\n"
+            f"P_READLINK={shlex.quote(world.system_tool('readlink'))}\n. {shlex.quote(str(GUARD))}\n"
         )
         path.chmod(0o755)
         helpers.register_file(side.root, path)

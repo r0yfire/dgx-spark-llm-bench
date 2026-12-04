@@ -7,10 +7,13 @@ cannot:
              the stubs and the allowed tools, and the tree's executables are stubs, so the same bash stubs
              (stubs/stub.sh) record and answer the package's programs as they do the oracle's; a program the harness
              did not make (an absolute /usr/bin/docker, a file the package wrote or copied, any link but the harness's
-             own tool links) does not run and is a harness error
+             own tool links), or a name looked up through a PATH with an empty or relative entry, does not run and is a
+             harness error
   Files      the real LocalFiles behind a guard: a change only in the state folder, HOME, the working folder and
-             TMPDIR (never the harness's own files, never through a link out); /usr/local/cuda reads the case's
-             machine folder (the same fact bash_runner.sh gives the oracle)
+             TMPDIR, checked against their physical paths as the harness laid them out (helpers.physical_tops), so
+             never the harness's own files and never through a link out, whatever links the package makes (one at a
+             writable folder's own name included); /usr/local/cuda reads the case's machine folder (the same fact
+             bash_runner.sh gives the oracle)
   Http       WorldHttp: an `http` record and the world's answer (world.http_answer), never a socket
   Clock      fixed at the world's instant; sleep records a `sleep` and returns at once
   Processes  LinuxProcesses (its pgrep, pkill and ss go to the stubs; /proc is real), with launch replaced by the
@@ -88,10 +91,11 @@ def _writable(path: Path, side: materialize.Side, *, follow: bool = True) -> boo
 class GuardedCommands:
     """SubprocessCommands that runs only what the harness made (helpers.runnable: its stubs, its own tool links and
     guards, the tree's stub nodes, each by path and identity): an absolute argv[0] elsewhere (/usr/bin/docker), a name
-    the run's PATH does not find, a file the package wrote or copied into the case folder, or any link but the
-    harness's own tool links runs nothing and is a `harness:` error (status 126; `run` raises CommandFailed when
-    `check`). A working folder outside the case folder, or a log that is not where a tool may write, is refused the
-    same way, before anything is opened (a launch's rule)."""
+    the run's PATH does not find, a name looked up through a PATH with an empty or relative entry (the child would read
+    it against its own folder), a file the package wrote or copied into the case folder, or any link but the harness's
+    own tool links runs nothing and is a `harness:` error (status 126; `run` raises CommandFailed when `check`). A
+    working folder outside the case folder, or a log that is not where a tool may write, is refused the same way,
+    before anything is opened (a launch's rule)."""
 
     def __init__(self, inner: SubprocessCommands, env: Environment, side: materialize.Side) -> None:
         self._inner = inner
@@ -115,10 +119,22 @@ class GuardedCommands:
                 return False
         program = argv[0]
         if "/" in program:
-            path: Path | None = (cwd or Path.cwd()) / program
+            path: Path | None = (cwd or Path.cwd()) / program  # the child reads it against its folder, as here
         else:
-            search = os.pathsep.join(os.get_exec_path((env or self._env).as_dict()))
-            found = shutil.which(program, path=search)
+            # The child's exec searches these folders (os.get_exec_path, as subprocess does) after changing into `cwd`,
+            # so an empty or relative entry would name a folder under `cwd`, where shutil.which here would look under
+            # this process's own folder: the program checked would not be the program run. Such a PATH is refused (as
+            # the env and timeout stubs refuse it); with absolute entries only, both find the same file.
+            search = os.get_exec_path((self._env if env is None else env).as_dict())
+            relative = [entry for entry in search if not entry.startswith("/")]
+            if relative:
+                _problem(
+                    self._side,
+                    f"the package would run {program} with a PATH whose entry {relative[0]!r} is empty or relative: "
+                    f"its exec would read it against the program's folder ({cwd or Path.cwd()}), so it is refused",
+                )
+                return False
+            found = shutil.which(program, path=os.pathsep.join(search))
             path = None if found is None else Path(found)
         if path is not None and helpers.runnable(path, self._side.root):
             return True

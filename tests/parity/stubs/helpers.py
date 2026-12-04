@@ -197,7 +197,7 @@ def apply_effects(side: Path, effects: Mapping[str, object]) -> None:
     create = effects.get("create") or []
     assert isinstance(remove, list) and isinstance(create, list)
     materialize.remove_paths([str(path) for path in remove], where)
-    materialize.write_nodes(materialize.nodes(create, where), where)
+    materialize.write_nodes(materialize.nodes(create, where), where, effect=True)  # the writable folders only
 
 
 # ---------------------------------------------------------------- dummy processes
@@ -336,18 +336,34 @@ def inside(path: Path, side: Path, *, follow: bool = True) -> bool:
     return Path(os.path.realpath(side)) in real.parents
 
 
+def physical_tops(side: Path, tops: Sequence[Path]) -> list[Path]:
+    """The physical paths of `tops`, the folders a tool may write in (materialize.Side.writable, each a folder of the
+    case folder `side`), fixed: the case folder's own physical path with each folder's place in it, never the folders as
+    they are now. The case folder and every folder above it are out of both tools' reach, so these do not change during
+    a run; a writable folder itself may be removed and made a link (the oracle removes its state folder, and a link may
+    point anywhere), and it then resolves outside every one of these, so nothing is written through it.
+    harness.write_tools writes the same values into the guards (P_TOPS_REAL), once."""
+    root = Path(os.path.realpath(side))
+    return [root / Path(top).relative_to(side) for top in tops]
+
+
 def writable(path: Path, side: Path, tops: Sequence[Path], *, follow: bool = True) -> bool:
-    """Whether a tool may change `path`: inside the case folder (`inside`, with the same `follow`), and in one of
-    `tops`, the folders a tool writes in (materialize.Side.writable: the state folder, HOME, the working folder and
-    TMPDIR), both as written and physically. The rest of the case folder is the harness's own (stub.conf, side.json,
-    world/, bin/, errors, trace/, state/, pids, made, runner.conf...), read-only to both tools: a write there could
-    turn a guard off."""
+    """Whether a tool may change `path`: inside the case folder (`inside`, with the same `follow`: the case-folder
+    test, written and physically), and in one of `tops`, the folders a tool writes in (materialize.Side.writable: the
+    state folder, HOME, the working folder and TMPDIR), both as written and physically, against their fixed physical
+    paths (`physical_tops`), so a writable folder a tool has made a link (to the case folder, to bin/tools, out) carries
+    nothing. The rest of the case folder is the harness's own (stub.conf, side.json, world/, bin/, errors, trace/,
+    state/, pids, made, runner.conf...), read-only to both tools whatever links they make: a write there could turn a
+    guard off."""
     full = Path.cwd() / path
     if not inside(full, side, follow=follow):
         return False
     real = Path(os.path.realpath(full)) if follow else Path(os.path.realpath(full.parent)) / full.name
     written = [Path(top) for top in tops]
-    physical = [Path(os.path.realpath(top)) for top in tops]
+    try:
+        physical = physical_tops(side, written)
+    except ValueError:  # a top outside the case folder: nothing is writable
+        return False
     return any(full == top or top in full.parents for top in written) and any(
         real == top or top in real.parents for top in physical
     )

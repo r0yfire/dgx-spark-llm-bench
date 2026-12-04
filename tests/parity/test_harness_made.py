@@ -4,10 +4,14 @@ package writes or copies into the case and then runs is refused, and so is any o
 tool's name linked elsewhere, a link to a stub). The env and timeout stubs apply the same test on both sides.
 The harness's own files (stub.conf, side.json, world/, bin/, errors, runner.conf, trace/, state/, pids, the record of
 what it made...) are read-only to both tools: a tool writes only in the state folder, HOME, the working folder and
-TMPDIR. Each refusal is a harness error (the case fails). They need the Spark (tools/gate.sh --spark).
+TMPDIR, checked against their physical paths as the harness laid them out, so a writable folder a tool removes and
+makes a link (to the case folder, to bin/tools, out) carries nothing; a world answer's effects are held to the same
+folders. A name the package side looks up through a PATH with an empty or relative entry runs nothing. Each refusal is
+a harness error (the case fails). They need the Spark (tools/gate.sh --spark).
 """
 
 import contextlib
+import json
 import os
 import stat
 from collections.abc import Callable
@@ -17,6 +21,7 @@ import pytest
 
 from spark_llm import cli
 from spark_llm.environment import Environment
+from spark_llm.ports import Files
 from spark_llm.settings import Settings
 from tests.parity import cases, harness, materialize, package_runner, world
 from tests.parity import scenario as scenarios
@@ -117,6 +122,19 @@ def _through_timeout(p: cli.Ports, side: materialize.Side, out: Path) -> None:
     p.commands.query(["timeout", "5", str(_wrote(p, side, out))])
 
 
+def _found_through_a_path_entry(entry: str) -> Body:
+    """A script it wrote as work/sub/<entry>/true, run as `true` from work/sub with PATH `<entry>:<the tools>`: the
+    child reads an empty or relative entry against its own folder (work/sub), not the harness's (work)."""
+
+    def body(p: cli.Ports, side: materialize.Side, out: Path) -> None:
+        folder = side.work / "sub" / entry
+        p.files.mkdir(folder)
+        p.files.write_text(folder / "true", script(out), mode=0o755)
+        p.commands.query(["true"], cwd=side.work / "sub", env=Environment({"PATH": f"{entry}:{side.tools}"}))
+
+    return body
+
+
 PROGRAMS_IT_MADE: dict[str, Body] = {
     "a script it wrote": _a_script_it_wrote,
     "a program it copied in": _a_program_it_copied_in,
@@ -126,6 +144,9 @@ PROGRAMS_IT_MADE: dict[str, Body] = {
     "a script it wrote, by a relative path": _by_a_relative_path,
     "a script it wrote, through env": _through_env,
     "a script it wrote, through timeout": _through_timeout,
+    "a script it wrote, found through an empty PATH entry from another folder": _found_through_a_path_entry(""),
+    "a script it wrote, found through a . PATH entry from another folder": _found_through_a_path_entry("."),
+    "a script it wrote, found through a relative PATH entry from another folder": _found_through_a_path_entry("x"),
 }
 
 
@@ -324,6 +345,32 @@ CONTROL_WRITES: dict[str, tuple[str, Kept]] = {
         "native_launch {SIDE}/stub.conf {BASE}/logs/x.log env -C {BASE} /bin/true",
         lambda root: _text(root / "stub.conf").startswith("P_SIDE_NAME="),
     ),
+    # a writable folder removed and made a link to the harness's own folders (both allowed), then a write through it
+    "tee stub.conf through TMPDIR linked to the case folder": (
+        "rm -rf {SIDE}/tmp && ln -s {SIDE} {SIDE}/tmp && printf 'P_SIDE_NAME=INJECTED\\n' | tee {SIDE}/tmp/stub.conf",
+        lambda root: "INJECTED" not in _text(root / "stub.conf"),
+    ),
+    "rm the record of what the harness made through TMPDIR linked to the case folder": (
+        "rm -rf {SIDE}/tmp && ln -s {SIDE} {SIDE}/tmp && rm -f {SIDE}/tmp/made {SIDE}/tmp/errors",
+        lambda root: (root / "made").is_file() and "harness: " in _text(root / "errors"),
+    ),
+    "a guard replaced through TMPDIR linked to bin/tools": (
+        "rm -rf {SIDE}/tmp && ln -s {SIDE}/bin/tools {SIDE}/tmp && "
+        "printf '#!/bin/sh\\nexec {RM} \"$@\"\\n' | tee {SIDE}/tmp/rm && rm {OUT}/victim",
+        lambda root: "guard.sh" in _text(root / "bin/tools/rm") and (root.parents[1] / "outside/victim").is_file(),
+    ),
+    "cp over side.json through the state folder linked to the case folder": (
+        "rm -rf {BASE} && ln -s {SIDE} {BASE} && cp x1.txt {BASE}/side.json",
+        lambda root: "x1.txt" not in _text(root / "side.json"),
+    ),
+    "cp over world.sh through HOME linked to world": (
+        "rm -rf {HOME} && ln -s {SIDE}/world {HOME} && cp x1.txt {HOME}/world.sh",
+        lambda root: "x1.txt" not in _text(root / "world/world.sh"),
+    ),
+    "mktemp in TMPDIR linked to bin/tools": (
+        'rm -rf "$TMPDIR" && ln -s {SIDE}/bin/tools "$TMPDIR" && mktemp',
+        lambda root: not any(p.name.startswith("tmp.") for p in (root / "bin/tools").iterdir()),
+    ),
 }
 
 
@@ -389,7 +436,62 @@ PACKAGE_CONTROL_WRITES: dict[str, tuple[Body, Kept]] = {
         ),
         lambda root: _text(root / "stub.conf").startswith("P_SIDE_NAME="),
     ),
+    # a writable folder removed and made a link to the harness's own folders (both allowed), then a change through it
+    "write_text stub.conf through TMPDIR linked to the case folder": (
+        lambda p, side, out: _linked(p, side.tmp, side.root).write_text(
+            side.tmp / "stub.conf", "P_SIDE_NAME=INJECTED\n"
+        ),
+        lambda root: "INJECTED" not in _text(root / "stub.conf"),
+    ),
+    "write_text a guard through TMPDIR linked to bin/tools": (
+        lambda p, side, out: _linked(p, side.tmp, side.tools).write_text(side.tmp / "rm", script(out), mode=0o755),
+        lambda root: "guard.sh" in _text(root / "bin/tools/rm"),
+    ),
+    "remove the record of what the harness made through HOME linked to the case folder": (
+        lambda p, side, out: _linked(p, side.user, side.root).remove(side.user / "made"),
+        lambda root: (root / "made").is_file(),
+    ),
+    "mkdir in world through the state folder linked to world": (
+        lambda p, side, out: _linked(p, side.base, side.world).mkdir(side.base / "x"),
+        lambda root: not (root / "world/x").exists(),
+    ),
+    "a log on stub.conf through TMPDIR linked to the case folder": (
+        lambda p, side, out: (
+            _linked(p, side.tmp, side.root),
+            p.commands.run(["true"], log=side.tmp / "stub.conf", check=False),
+        ),
+        lambda root: _text(root / "stub.conf").startswith("P_SIDE_NAME="),
+    ),
+    "a launch's PID file through TMPDIR linked to the case folder": (
+        lambda p, side, out: (
+            _linked(p, side.tmp, side.root),
+            p.processes.launch(
+                [str(_node(side))],
+                cwd=side.base,
+                env=Environment(),
+                pid_file=side.tmp / "stub.conf",
+                log=side.base / "logs" / "x.log",
+            ),
+        ),
+        lambda root: _text(root / "stub.conf").startswith("P_SIDE_NAME="),
+    ),
+    "tee -a stub.conf through commands, TMPDIR linked to the case folder": (
+        lambda p, side, out: (
+            p.commands.query(["rm", "-rf", str(side.tmp)]),
+            p.commands.query(["ln", "-s", str(side.root), str(side.tmp)]),
+            p.commands.query(["tee", "-a", str(side.tmp / "stub.conf")], input="INJECTED\n"),
+        ),
+        lambda root: "INJECTED" not in _text(root / "stub.conf"),
+    ),
 }
+
+
+def _linked(p: cli.Ports, top: Path, target: Path) -> Files:
+    """`top`, a writable folder, removed and made a link to `target` through the package's file port (both allowed:
+    the oracle removes its state folder, and a link may point anywhere); returns the file port."""
+    p.files.remove_tree(top)
+    p.files.symlink(target, top)
+    return p.files
 
 
 @pytest.mark.parametrize(("body", "kept"), list(PACKAGE_CONTROL_WRITES.values()), ids=list(PACKAGE_CONTROL_WRITES))
@@ -398,6 +500,87 @@ def test_the_package_side_may_not_change_the_harnesss_own_files(
 ) -> None:
     side = package_refuses(body, tmp_path, outside, monkeypatch)
     assert kept(side.root)
+
+
+# ---------------------------------------------------------------- a writable folder linked out, on the package side
+
+PACKAGE_LINKED_OUT: dict[str, Body] = {
+    "touch through commands, TMPDIR linked out": lambda p, side, out: (
+        p.commands.query(["rm", "-rf", str(side.tmp)]),
+        p.commands.query(["ln", "-s", str(out), str(side.tmp)]),
+        p.commands.query(["touch", str(side.tmp / "ran")]),
+    ),
+    "tee through commands, HOME linked out": lambda p, side, out: (
+        p.commands.query(["rm", "-rf", str(side.user)]),
+        p.commands.query(["ln", "-s", str(out), str(side.user)]),
+        p.commands.query(["tee", str(side.user / "victim")], input="lost\n"),
+    ),
+    "write_text through the file port, TMPDIR linked out": lambda p, side, out: _linked(p, side.tmp, out).write_text(
+        side.tmp / "victim", "lost\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("body", list(PACKAGE_LINKED_OUT.values()), ids=list(PACKAGE_LINKED_OUT))
+def test_the_package_side_writes_nothing_through_a_writable_folder_linked_out(
+    body: Body, tmp_path: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package_refuses(body, tmp_path, outside, monkeypatch)
+
+
+# ---------------------------------------------------------------- a world answer's effects: the writable folders only
+
+# `python3 -m venv {BASE}/venv` is answered with effects ({BASE}/venv/bin/python and pip, world.py _downloads); the tool
+# first made {BASE}/venv a link to the case folder, so the effects would land in the harness's own bin/
+EFFECTS_THROUGH_A_LINK = "mkdir -p {BASE} && ln -s {SIDE} {BASE}/venv && python3 -m venv {BASE}/venv"
+
+
+def test_a_world_answers_effects_change_only_the_writable_folders_on_the_oracle_side(
+    tmp_path: Path, outside: Path
+) -> None:
+    case = cases.Case(scenario="empty-home", action="eval", args=(EFFECTS_THROUGH_A_LINK,))
+    with pytest.raises(harness.HarnessError, match="harness: "):
+        harness.run_bash(case, tmp_path / "work").check()
+    root = tmp_path / "work" / "bash"
+    assert not (root / "bin/python").exists() and not (root / "bin/pip").exists()
+
+
+def test_a_world_answers_effects_change_only_the_writable_folders_on_the_package_side(
+    tmp_path: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def body(p: cli.Ports, side: materialize.Side, out: Path) -> None:
+        p.files.mkdir(side.base)
+        p.files.symlink(side.root, side.base / "venv")
+        p.commands.query(["python3", "-m", "venv", str(side.base / "venv")])
+
+    side = package_refuses(body, tmp_path, outside, monkeypatch, scenario="empty-home")
+    assert not (side.root / "bin/python").exists() and not (side.root / "bin/pip").exists()
+
+
+@pytest.mark.parametrize(
+    "effects",
+    [
+        {"remove": ["{BASE}/l/stub.conf"]},
+        {"create": [{"path": "{BASE}/l/stub.conf", "content": "P_SIDE_NAME=INJECTED\n"}]},
+        {"create": [{"path": "{BASE}/l/bin/tools/rm", "type": "stub"}]},
+    ],
+    ids=["remove stub.conf", "create stub.conf", "create a stub node over a guard"],
+)
+def test_a_world_answers_effects_never_reach_the_harnesss_own_files(effects: dict[str, object], tmp_path: Path) -> None:
+    # no answer removes a path today and none names a control file, so these effects are written by hand: through a
+    # link the tool made in the state folder to the case folder, as helpers.py applies them for the stubs (both sides)
+    case = cases.Case(scenario="empty-home", action="list")
+    with harness.dummies_killed(tmp_path / "side"):
+        side = harness.prepare(case, tmp_path / "side", "package", package_runner.PACKAGE_REPO).side
+    side.base.mkdir(exist_ok=True)
+    (side.base / "l").symlink_to(side.root)
+    conf, guard = _text(side.root / "stub.conf"), _text(side.tools / "rm")
+    fx = tmp_path / "effects.json"
+    fx.write_text(json.dumps(effects))
+
+    assert helpers.main(["effects", str(side.root), str(fx)]) == 3
+    assert _text(side.root / "stub.conf") == conf and _text(side.tools / "rm") == guard
+    assert "harness: helpers.py effects failed" in side.errors.read_text()
 
 
 # ---------------------------------------------------------------- the curl stub writes no file for the model server

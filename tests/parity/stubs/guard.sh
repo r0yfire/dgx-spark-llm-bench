@@ -1,13 +1,16 @@
 # shellcheck shell=bash
 # The guard in front of a real tool that can write or run a program, sourced by a thin script that sets P_SIDE (the
-# case folder), P_TOOL (the real program), P_READLINK (the real readlink) and P_TOPS (the folders a tool may write in:
-# the state folder, HOME, the working folder and TMPDIR; harness.write_tools). Both tools' programs reach these tools
-# through PATH (bin/tools/), so the guard holds for the oracle and the package alike. It fails closed: every option a
-# tool takes must be on its allow-list (any other dash word is refused), and every path a writer writes must be in one
-# of P_TOPS twice over: as written (no `..`) and physically, once every link on the way is followed (readlink -m), so a
-# link made inside the case folder that points out cannot carry a write out, and the harness's own files (stub.conf,
-# world/, bin/, errors, the trace, the record of what it made...) are read-only. A refusal goes to $P_SIDE/errors as a
-# `harness:` line (which fails the case) and the status is 126; nothing runs.
+# case folder), P_TOOL (the real program), P_READLINK (the real readlink), P_TOPS (the folders a tool may write in: the
+# state folder, HOME, the working folder and TMPDIR), and P_SIDE_REAL and P_TOPS_REAL, their physical paths, resolved
+# once when the harness wrote the script (harness.write_tools; never from the live tree, where a tool may have replaced
+# a writable folder by a link). Both tools' programs reach these tools through PATH (bin/tools/), so the guard holds for
+# the oracle and the package alike. It fails closed: every option a tool takes must be on its allow-list (any other
+# dash word is refused), and every path a writer writes must be in one of P_TOPS as written (no `..`), and, once every
+# link on the way is followed (readlink -m), inside P_SIDE_REAL and in one of P_TOPS_REAL. So a link made inside the
+# case folder that points out (a writable folder itself removed and linked elsewhere included) cannot carry a write out,
+# and the harness's own files (stub.conf, world/, bin/, errors, the trace, the record of what it made...) are read-only
+# whatever links a tool makes. A refusal goes to $P_SIDE/errors as a `harness:` line (which fails the case) and the
+# status is 126; nothing runs.
 #
 #   writers (only the forms the two oracles use; the paths each writes, checked as above):
 #     mkdir   -p                    each operand (through a link at it too)
@@ -16,7 +19,9 @@
 #     cp      -r -R -a -p -f        every path it writes: the destination, or in a folder <folder>/<name of each
 #                                   source>, and with -r/-R/-a every path of the tree under each source there; each
 #                                   through a link at it (cp writes a file through one), but an entry whose source is a
-#                                   link it copies as a link (-r/-R/-a), which replaces it; the sources are only read
+#                                   link it copies as a link (-r/-R/-a, the operand without a trailing slash), which
+#                                   replaces it; `lk/` names the folder the link leads to, whose tree cp copies, so it
+#                                   is listed like any folder. The sources are only read
 #     ln      -s (required) -f -n   the link being made (through a link at it; with -n, the entry itself, which ln
 #                                   replaces); its target may point anywhere. No hard link: neither oracle makes one, and
 #                                   a hard link to an outside file carries every later write out past any path check
@@ -50,11 +55,14 @@ p_in_tops(){   # $1 a path, then the folders: is it one of them or under one?
   return 1
 }
 
-P_TOPS_REAL=()
 p_writes(){   # $1 1 when the tool writes through a link at each path (0: it changes the entry itself); then the paths
   local follow=$1 p r i
   shift
   local -a full=() ask=() real=()
+  # the physical folders, fixed when the harness wrote the wrapper: without them nothing is written (fails closed)
+  if [ -z "${P_SIDE_REAL:-}" ] || [ "${#P_TOPS_REAL[@]}" -ne "${#P_TOPS[@]}" ]; then
+    p_refuse "$p_tool: the wrapper does not name the case folder's physical writable folders"
+  fi
   for p in "$@"; do
     [[ $p == /* ]] || p=$PWD/$p
     case /$p/ in */../*) p_refuse "$p_tool would write $p (a path with .. is refused)" ;; esac
@@ -65,30 +73,31 @@ p_writes(){   # $1 1 when the tool writes through a link at each path (0: it cha
     if [ "$follow" = 1 ] || [[ $p == */ ]]; then ask+=("$p"); else ask+=("${p%/*}"); fi
   done
   [ ${#full[@]} -gt 0 ] || return 0
-  if [ ${#P_TOPS_REAL[@]} -eq 0 ]; then mapfile -d '' -t P_TOPS_REAL < <("$P_READLINK" -zm -- "${P_TOPS[@]}"); fi
   mapfile -d '' -t real < <("$P_READLINK" -zm -- "${ask[@]}")
-  if [ ${#real[@]} -ne ${#full[@]} ] || [ ${#P_TOPS_REAL[@]} -ne ${#P_TOPS[@]} ]; then
-    p_refuse "$p_tool: readlink could not resolve the paths it would write"
-  fi
+  if [ ${#real[@]} -ne ${#full[@]} ]; then p_refuse "$p_tool: readlink could not resolve the paths it would write"; fi
   for i in "${!full[@]}"; do
     r=${real[i]}
     if [ "$follow" != 1 ] && [[ ${full[i]} != */ ]]; then r=$r/${full[i]##*/}; fi
+    p_in_tops "$r" "$P_SIDE_REAL" || p_refuse "$p_tool would write ${full[i]}, which is $r: outside the case folder"
     p_in_tops "$r" "${P_TOPS_REAL[@]}" || p_refuse "$p_tool would write ${full[i]}, which is $r: outside the case \
 folder's writable folders ($P_WHERE)"
   done
 }
 
 p_cp(){   # $1 1 with -r/-R/-a; then cp's sources and its destination: every path cp would write (see the header)
-  local rec=$1 d s e f
+  local rec=$1 d s e f given
   shift
   local -a srcs=("${@:1:$#-1}") through=() entries=()
   d=${!#}
   while [[ $d == */ && $d != / ]]; do d=${d%/}; done
   shopt -s globstar dotglob nullglob   # `**` lists the tree, dot files too, without descending a linked folder
-  for s in "${srcs[@]}"; do
+  for given in "${srcs[@]}"; do
+    s=$given
     while [[ $s == */ && $s != / ]]; do s=${s%/}; done
     if [ -d "$d" ]; then e=$d/${s##*/}; else e=$d; fi   # into a folder (through a link to one): <folder>/<name>
-    if [ "$rec" = 1 ] && [ -L "$s" ]; then entries+=("$e"); continue; fi   # copied as a link: replaces the entry
+    # copied as a link, which replaces the entry: a link named as it is; `lk/` (a trailing slash) is the folder it leads
+    # to, as the kernel resolves it, and cp copies that folder's tree, so it is listed below like any folder
+    if [ "$rec" = 1 ] && [[ $given != */ ]] && [ -L "$s" ]; then entries+=("$e"); continue; fi
     through+=("$e")
     if [ "$rec" = 1 ] && [ -d "$s" ]; then
       for f in "$s"/**; do

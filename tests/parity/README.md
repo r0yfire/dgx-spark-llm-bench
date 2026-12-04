@@ -68,7 +68,13 @@ The parity tier runs on the Spark while it may be serving a model.
 - Every such check, on both sides, is made twice: on the path as written (no `..`) and physically, once every link on
   the way is followed, so a link made inside the case folder that points out (or at the harness's own files) cannot
   carry a write, a log, a working folder, a PID file or a program there. Making such a link is allowed (the oracle
-  links snapshot files to `/src/...` on purpose); writing through it is not.
+  links snapshot files to `/src/...` on purpose); writing through it is not. The physical test compares with the case
+  folder's and the writable folders' physical paths as the harness laid them out, resolved once when it writes the
+  case folder (the guards' `P_SIDE_REAL` and `P_TOPS_REAL`, `stubs/helpers.physical_tops`), never as they are now: a
+  tool may remove a writable folder (the oracle removes its state folder) and make a link at its name, but nothing is
+  written through that link, wherever it leads (out, to the case folder, to `bin/tools`). A world answer's effects
+  (`materialize.write_nodes`, `remove_paths`) are held to the same folders, and the tree snapshot records a writable
+  folder made a link as that link, without reading what it leads to.
 - The tools that write or could write (`stubs/guard.sh`) fail closed: each has an allow-list of the options the two
   oracles use and refuses any other dash word. The writers (mkdir -p; rm -f/-r; mv -f; cp -r/-R/-a/-p/-f; ln -s with
   -f/-n; touch; tee -a; chmod with a mode that does not start with `-`, -R; mktemp with no template, -d) check every
@@ -76,22 +82,25 @@ The parity tier runs on the Spark while it may be serving a model.
   without `-s` is refused: neither oracle makes a hard link, and one to an outside file would carry every later write
   out past any path check. `ln -n` replaces the link it is given rather than following it. `cp` checks every path it
   writes: the destination, or in a folder `<folder>/<name>` of each source and, with -r/-R/-a, every path of the tree
-  under it, through a link at each (cp writes a file through one) unless the source entry is a link it copies as a
-  link. find only reads (no -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls), sort writes no file (no -o, -T,
-  --compress-program), sed has no -i or -f and runs under `--sandbox` (no w, W, r or e), awk (gawk) takes only -F
-  and -v and runs under `--sandbox` (no system(), pipes or redirections). uniq and realpath are not allowed at all.
-  The package side's file adapter (`GuardedFiles`) makes the same checks for every change. The curl stub writes no
-  file for the model server but `/dev/null`.
+  under it, through a link at each (cp writes a file through one) unless the source entry is a link it copies as a link
+  (named without a trailing slash: `lk/` is the folder the link leads to, whose tree cp copies). find only reads (no
+  -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls), sort writes no file (no -o, -T, --compress-program), sed has
+  no -i or -f and runs under `--sandbox` (no w, W, r or e), awk (gawk) takes only -F and -v and runs under `--sandbox`
+  (no system(), pipes or redirections). uniq and realpath are not allowed at all. The package side's file adapter
+  (`GuardedFiles`) makes the same checks for every change. The curl stub writes no file for the model server but
+  `/dev/null`.
 - The package side runs only what the harness made (`GuardedCommands`, `stubs/helpers.runnable`): its stubs, its own
   tool links (a name of `harness.TOOLS` still linking `world.system_tool(name)`), its guards and the tree's stub nodes.
   Each is recorded when the harness writes it (`<case folder>/made`: its physical path and identity, device, inode and
   the SHA-256 of its bytes), so a file the package writes, copies, renames there or rewrites in place, any other link
   (one put into `bin/tools`, a tool's name linked elsewhere, a link to a stub), an absolute program elsewhere and a name
-  its PATH does not find run nothing; neither does a run whose folder is outside the case folder or whose log is not
-  where a tool may write (checked before the log is opened). The `env` and `timeout` stubs (both sides) apply the same
-  test to the program they would run, found with the folder and PATH they would give it, and fail closed on the rest:
-  `-i` or unsetting PATH leaves no search path, `-S` and any option they do not know are refused. A launch whose PID
-  file or log is not where a tool may write, or whose folder is outside the case folder, is refused on both sides.
+  its PATH does not find and a name looked up through a PATH with an empty or relative entry (the child's exec would
+  read that entry against its own folder, not the one checked) run nothing; neither does a run whose folder is outside
+  the case folder or whose log is not where a tool may write (checked before the log is opened). The `env` and `timeout`
+  stubs (both sides) apply the same test to the program they would run, found with the folder and PATH they would give
+  it, and fail closed on the rest: `-i` or unsetting PATH leaves no search path, `-S` and any option they do not know
+  are refused. A launch whose PID file or log is not where a tool may write, or whose folder is outside the case folder,
+  is refused on both sides.
 - Each refusal is a harness error.
 - Nothing opens a socket: curl to the model server and the package's HTTP port are answered from the world; the
   package side's `socket.connect` raises for the whole run. Ports 8000-8002 are only numbers in argv.
