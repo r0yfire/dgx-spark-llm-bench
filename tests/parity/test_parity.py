@@ -18,11 +18,16 @@ def _param(case: cases.Case) -> object:
     return pytest.param(case, id=case.id, marks=[] if mark is None else [mark])
 
 
-@pytest.mark.parametrize("case", [_param(case) for case in cases.all_cases()])
-def test_parity(case: cases.Case) -> None:
+def run_case(case: cases.Case) -> None:
+    """Run the case on both sides and compare: HarnessError on a harness problem, ParityMismatch on a difference."""
     with tempfile.TemporaryDirectory(prefix="spark-llm-parity-") as work:
         bash = harness.run_bash(case, Path(work)).check()
         package = package_runner.run(case, Path(work)).check()
     found = compare.compare(bash, package)
     if not found.ok:
         raise compare.ParityMismatch(f"{case.id}\n{found.report()}")
+
+
+@pytest.mark.parametrize("case", [_param(case) for case in cases.all_cases()])
+def test_parity(case: cases.Case) -> None:
+    run_case(case)

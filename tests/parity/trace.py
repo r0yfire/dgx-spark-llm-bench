@@ -64,19 +64,36 @@ class Tokens:
         return cls(plain, dict(pids or {}), dict(starts or {}))
 
     def normalize(self, text: str) -> str:
+        """`text` with this side's values as placeholders. A dummy's PID only where the tools print a PID (`pid N`,
+        `session N`, `-s N`): it may equal any other number of the run (a port, a size), which stays as it is."""
         for value, name in self.plain:
             text = text.replace(value, name)
         text = _ISO_TIME.sub("{TS}", text)
         for pid, token in self.pids.items():
-            text = re.sub(rf"(?<![0-9]){re.escape(pid)}(?![0-9])", f"{{PID:{token}}}", text)
-        for start, token in self.starts.items():
-            text = re.sub(rf"(?<![0-9]){re.escape(start)}(?![0-9])", f"{{START:{token}}}", text)
+            pattern = re.compile(rf"(?<![\w-])(pid|session|-s) {re.escape(pid)}(?![0-9])")
+            text = pattern.sub(lambda match, token=token: f"{match.group(1)} {{PID:{token}}}", text)
         return text
 
-    def element(self, text: str) -> str:
-        """One argv element: a dummy's PID alone is its token (as the stubs' lookups see it)."""
-        if text in self.pids:
-            return f"{{PID:{self.pids[text]}}}"
+    def argv(self, argv: list[str]) -> list[str]:
+        """An argv, normalized: a dummy's PID as an element of its own after `-s` (pgrep -s, pkill -s), as the stubs'
+        lookups see it."""
+        found = []
+        for index, arg in enumerate(argv):
+            if index > 0 and argv[index - 1] == "-s" and arg in self.pids:
+                found.append(f"{{PID:{self.pids[arg]}}}")
+            else:
+                found.append(self.normalize(arg))
+        return found
+
+    def pid_file(self, text: str) -> str:
+        """A PID file's text, "PID START" (native_launch's wrapper writes it): the dummy's PID and start time as
+        tokens."""
+        fields = text.split(" ", 1)
+        if len(fields) == 2 and fields[0] in self.pids:
+            start = fields[1].rstrip("\n")
+            token = self.pids[fields[0]]
+            shown = f"{{START:{self.starts[start]}}}" if start in self.starts else start
+            return f"{{PID:{token}}} {shown}" + fields[1][len(start) :]
         return self.normalize(text)
 
 
@@ -125,7 +142,7 @@ def canonical(fields: Mapping[str, list[str]], tokens: Tokens) -> dict[str, obje
     values = {pairs[i]: tokens.normalize(pairs[i + 1]) for i in range(0, len(pairs), 2)}
     record: dict[str, object] = {
         "kind": kind,
-        "argv": [tokens.element(arg) for arg in fields["argv"]],
+        "argv": tokens.argv(fields["argv"]),
         "cwd": tokens.normalize(fields["cwd"][0]),
         "env": sorted(fields.get("env", [])),
         "env_values": dict(sorted(values.items())),
@@ -208,11 +225,11 @@ def collect(side_name: str, side: materialize.Side, before: Mapping[str, materia
     changes = materialize.diff(before, materialize.snapshot(side))
     tree: dict[str, dict[str, object]] = {}
     for path, item in changes.added.items():
-        tree[tokens.normalize(path)] = {"change": "added", **_shown(item, tokens)}
+        tree[tokens.normalize(path)] = {"change": "added", **_shown(path, item, tokens)}
     for path, item in changes.removed.items():
-        tree[tokens.normalize(path)] = {"change": "removed", **_shown(item, tokens)}
+        tree[tokens.normalize(path)] = {"change": "removed", **_shown(path, item, tokens)}
     for path, (_, item) in changes.changed.items():
-        tree[tokens.normalize(path)] = {"change": "changed", **_shown(item, tokens)}
+        tree[tokens.normalize(path)] = {"change": "changed", **_shown(path, item, tokens)}
     errors = side.errors.read_text().splitlines() if side.errors.exists() else []
     return Result(
         side=side_name,
@@ -226,10 +243,12 @@ def collect(side_name: str, side: materialize.Side, before: Mapping[str, materia
     )
 
 
-def _shown(item: materialize.Item, tokens: Tokens) -> dict[str, object]:
+def _shown(path: str, item: materialize.Item, tokens: Tokens) -> dict[str, object]:
     shown = item.shown()
     for name in ("content", "target"):
         value = shown.get(name)
         if isinstance(value, str):
-            shown[name] = tokens.normalize(value)
+            shown[name] = (
+                tokens.pid_file(value) if name == "content" and path.endswith(".pid") else tokens.normalize(value)
+            )
     return shown

@@ -35,7 +35,10 @@ env=..., ports=...)`. Both sides' programs hit the same stubs, so one implementa
 compares the two `trace.Result`s.
 
 The trace record kinds (`exec`, `launch`, `http`, `sleep`) and their fields are described in `trace.py`; the record
-files' format in `stubs/helpers.py`; the world's tables in `world.py`.
+files' format in `stubs/helpers.py`; the world's tables in `world.py`. The tree both sides are compared on is the
+state folder, the home folder, the working folder and the run's TMPDIR. A dummy's PID and start time are masked only
+where the tools print them (`pid N`, `session N`, `-s N`, a PID file), never elsewhere. `test_harness_sides.py`
+checks that each record kind comes out the same from both producers for the same call.
 
 ## Safety
 
@@ -45,10 +48,16 @@ The parity tier runs on the Spark while it may be serving a model.
   `command_not_found_handle` and fails the case; it never falls through to the machine.
 - HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder. The writing tools (rm, mv, cp, ln, mkdir, touch, chmod,
   tee, mktemp) refuse any path outside it, and so does the package side's file adapter (`GuardedFiles`).
+- The package side runs only what resolves inside the case folder (`GuardedCommands`): an absolute program elsewhere
+  (`/usr/bin/docker`) or a name its PATH does not find there runs nothing. The `env` and `timeout` stubs (both sides)
+  run another program only when it resolves inside the case folder too. A launch whose PID file, log or folder is
+  outside the case folder is refused on both sides. Each refusal is a harness error.
 - Nothing opens a socket: curl to the model server and the package's HTTP port are answered from the world; the
   package side's `socket.connect` raises for the whole run. Ports 8000-8002 are only numbers in argv.
 - Native launches are recorded and replaced by dummy processes (`stubs/helpers.py`), whose command line holds the
-  launched argv so the tools' own `/proc` checks find their markers. `pkill` and `pgrep` are stubs, so neither tool
+  launched argv so the tools' own `/proc` checks find their markers. The oracle's launch record holds the environment
+  its server would get, printed by the real `env -0` after the oracle's own scrub_env (not the recorder's own:
+  CPython adds `LC_CTYPE` under the C locale). `pkill` and `pgrep` are stubs, so neither tool
   signals anything. The harness kills only its own dummies, checking PID, start time and their command line, and a
   dummy exits by itself once its case folder is gone.
 - The API key is generated at run time, per side, and normalized to `{KEY}` in every record; a record keeps the value
@@ -56,6 +65,15 @@ The parity tier runs on the Spark while it may be serving a model.
   kept by name only.
 - `/usr/local/cuda` is the one machine path the oracle reads (ps_install's nvcc): the runner points that line at the
   case's `machine/` folder (a scenario fact, kit `machine-cuda`), and the package side's file adapter does the same.
+
+## Harness faults
+
+A fault of the harness itself fails the case, even while its owner has not landed: an unlisted command, a query the
+world cannot answer (oracle side), a refused path or program, the effects of a world answer that cannot be applied,
+a launch recorder or dummy that fails, and any exception in the package side's own adapters (`WorldHttp`,
+`WorldClock`, the launch recorder). Each is a `harness:` line in the side's `errors`, and `Result.check` raises
+`HarnessError`, which a strict xfail (`raises=ParityMismatch`) does not absorb (`test_harness_sides.py` proves it
+with a pytester run of a case marked as not landed).
 
 ## Owners and expected failures
 
@@ -87,5 +105,5 @@ When a task lands, it adds its number to `LANDED`, and every case it owns must p
 
 ## Speed
 
-On the Spark, the whole tier (754 cases and the harness tests) takes about 3 minutes; the oracle side costs about
+On the Spark, the whole tier (768 cases and the harness tests) takes about 3 minutes; the oracle side costs about
 0.2 s a case. There is no cache of the oracle side.

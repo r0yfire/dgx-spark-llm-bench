@@ -3,15 +3,19 @@ this process, on its own copy of the case's tree.
 
 The adapters are the real ones where the stubs already stand in for the machine, and recording ones where they
 cannot:
-  Commands   the real SubprocessCommands with the case's environment: its PATH holds only the stubs and the allowed
-             tools, and the tree's executables are stubs, so the same bash stubs (stubs/stub.sh) record and answer the
-             package's programs as they do the oracle's
+  Commands   the real SubprocessCommands with the case's environment, behind GuardedCommands: its PATH holds only
+             the stubs and the allowed tools, and the tree's executables are stubs, so the same bash stubs
+             (stubs/stub.sh) record and answer the package's programs as they do the oracle's; a program that does
+             not resolve inside the case folder (an absolute /usr/bin/docker) does not run and is a harness error
   Files      the real LocalFiles behind a guard: no change outside the case folder; /usr/local/cuda reads the case's
              machine folder (the same fact bash_runner.sh gives the oracle)
   Http       WorldHttp: an `http` record and the world's answer (world.http_answer), never a socket
   Clock      fixed at the world's instant; sleep records a `sleep` and returns at once
   Processes  LinuxProcesses (its pgrep, pkill and ss go to the stubs; /proc is real), with launch replaced by the
-             harness's recorder and dummy (stubs/helpers.py), the same one the oracle's native_launch gets
+             harness's recorder and dummy (stubs/helpers.py), the same one the oracle's native_launch gets; a launch
+             whose PID file, log or folder is outside the case folder is refused and a harness error
+An exception in these adapters' own code is a harness fault: recorded as a `harness:` error, so the case fails even
+while its owner has not landed (the package's own exceptions are its output, a parity difference).
   Console    the real TerminalConsole, on the case's stdin, stdout and stderr
 For the run, file descriptors 0, 1 and 2 are the case's files (so a program the package runs writes where the oracle's
 would), the working folder is the case's, the umask is 022, and any socket connect raises (recorded as a harness
@@ -24,6 +28,7 @@ repository root's, until a task moves them into the package and changes it.
 import contextlib
 import io
 import os
+import shutil
 import signal
 import socket
 import sys
@@ -36,8 +41,8 @@ from typing import TYPE_CHECKING
 from spark_llm import cli
 from spark_llm.adapters import LinuxProcesses, LocalFiles, SubprocessCommands, TerminalConsole
 from spark_llm.environment import Environment
-from spark_llm.errors import SparkLlmError
-from spark_llm.ports import HttpResponse
+from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.ports import CommandResult, HttpResponse, Quiet
 from spark_llm.settings import Settings
 from tests.parity import harness, materialize, trace, world
 from tests.parity import scenario as scenarios
@@ -55,8 +60,86 @@ _main = cli.main
 
 
 def _problem(side: materialize.Side, text: str) -> None:
-    with open(side.errors, "a") as errors:
-        errors.write(f"harness: {text}\n")
+    helpers.harness_error(side.root, text)
+
+
+@contextlib.contextmanager
+def _harness_code(side: materialize.Side, what: str) -> Iterator[None]:
+    """Code of the harness's own adapters: any exception in it is a harness fault, recorded as a `harness:` line (so
+    the case fails, even while its owner has not landed) before it goes on to the package."""
+    try:
+        yield
+    except Exception as error:
+        _problem(side, f"{what} failed: {type(error).__name__}: {error}")
+        raise
+
+
+def _inside(path: Path, side: materialize.Side) -> bool:
+    return side.root in Path(os.path.normpath(Path.cwd() / path)).parents
+
+
+class GuardedCommands:
+    """SubprocessCommands that runs only what resolves inside the case folder (the stubs, the allowed tools, the
+    tree's executables): an absolute argv[0] elsewhere (/usr/bin/docker), or a name the run's PATH does not find there,
+    runs nothing and is a `harness:` error (status 126; `run` raises CommandFailed when `check`), as the oracle side's
+    command_not_found_handle and PATH make it there."""
+
+    def __init__(self, inner: SubprocessCommands, env: Environment, side: materialize.Side) -> None:
+        self._inner = inner
+        self._env = env
+        self._side = side
+
+    def _allowed(self, argv: list[str], cwd: Path | None, env: Environment | None) -> bool:
+        program = argv[0]
+        if "/" in program:
+            path: Path | None = (cwd or Path.cwd()) / program
+        else:
+            search = os.pathsep.join(os.get_exec_path((env or self._env).as_dict()))
+            found = shutil.which(program, path=search)
+            path = None if found is None else Path(found)
+        if path is not None and _inside(path, self._side):
+            return True
+        _problem(
+            self._side, f"the package would run {program} ({path or 'not found on its PATH'}), outside the case folder"
+        )
+        return False
+
+    def query(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Environment | None = None,
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        if not self._allowed(argv, cwd, env):
+            return CommandResult(126, "", f"parity: refused to run {argv[0]}\n")
+        return self._inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout)
+
+    def run(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Environment | None = None,
+        input: str | None = None,
+        log: Path | None = None,
+        append: bool = False,
+        quiet: Quiet = Quiet.NONE,
+        check: bool = True,
+    ) -> int:
+        if not self._allowed(argv, cwd, env):
+            if check:
+                raise CommandFailed(list(argv), 126, "", shown=True)
+            return 126
+        return self._inner.run(argv, cwd=cwd, env=env, input=input, log=log, append=append, quiet=quiet, check=check)
+
+    def describe(self, text: str) -> None:
+        self._inner.describe(text)
+
+    def which(self, name: str) -> str | None:
+        return self._inner.which(name)
 
 
 class GuardedFiles(LocalFiles):
@@ -122,6 +205,10 @@ class WorldHttp:
         self._side = side
 
     def _request(self, method: str, url: str, key: str | None, body: str, timeout: float) -> HttpResponse:
+        with _harness_code(self._side, f"WorldHttp {method} {url}"):
+            return self._answer(method, url, key, body, timeout)
+
+    def _answer(self, method: str, url: str, key: str | None, body: str, timeout: float) -> HttpResponse:
         tokens = trace.tokens_for(self._side)
         auth = "none" if key is None else tokens.normalize(key)
         helpers.write_record(
@@ -172,7 +259,8 @@ class WorldClock:
         return self._now
 
     def sleep(self, seconds: float) -> None:
-        helpers.write_record(self._side.trace, {"kind": ["sleep"], "seconds": [f"{seconds:g}"]})
+        with _harness_code(self._side, "WorldClock.sleep"):
+            helpers.write_record(self._side.trace, {"kind": ["sleep"], "seconds": [f"{seconds:g}"]})
         self._now += seconds
 
     def now(self) -> datetime:
@@ -190,12 +278,16 @@ class RecordingProcesses:
     def launch(self, argv: list[str], *, cwd: Path | None, env: Environment, pid_file: Path, log: Path) -> None:
         if self._dry_run:
             raise SparkLlmError(f"internal: launching {argv[0]} under --dry-run")
-        for folder in ([] if cwd is None else [cwd]) + [log.parent, pid_file.parent]:
-            if not folder.is_dir():
-                raise FileNotFoundError(2, "No such file or directory", str(folder))
-        helpers.record_launch(
-            self._side.root, argv, cwd=cwd or Path.cwd(), env=env.as_dict(), pid_file=pid_file, log=log
-        )
+        folder = cwd or Path.cwd()
+        for name, path in (("PID file", pid_file), ("log", log), ("working folder", folder)):
+            if not _inside(path, self._side):  # nothing is written, recorded or started
+                _problem(self._side, f"the package would launch with its {name} {path}, outside the case folder")
+                raise PermissionError(f"parity: a launch's {name} {path} is outside the case folder")
+        for where in ([] if cwd is None else [cwd]) + [log.parent, pid_file.parent]:  # as LinuxProcesses.launch
+            if not where.is_dir():
+                raise FileNotFoundError(2, "No such file or directory", str(where))
+        with _harness_code(self._side, f"the launch recorder for {argv[0]}"):
+            helpers.record_launch(self._side.root, argv, cwd=folder, env=env.as_dict(), pid_file=pid_file, log=log)
 
     def pid_of(self, pid_file: Path, marker: str) -> int | None:
         return self._inner.pid_of(pid_file, marker)
@@ -213,7 +305,8 @@ class RecordingProcesses:
 def ports_factory(side: materialize.Side) -> cli.PortsFactory:
     def build(settings: Settings) -> cli.Ports:
         console = TerminalConsole(yes=settings.yes)
-        commands = SubprocessCommands(Environment.inherit(settings.env))
+        env = Environment.inherit(settings.env)
+        commands = GuardedCommands(SubprocessCommands(env), env, side)
         files = GuardedFiles(side)
         clock = WorldClock(side)
         inner = LinuxProcesses(commands, files, clock, console, dry_run=settings.dry_run)

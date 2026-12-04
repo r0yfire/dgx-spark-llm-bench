@@ -251,9 +251,11 @@ class TreeDiff:
 
 
 def snapshot(side: Side) -> dict[str, Item]:
-    """Every path under the state folder, the home folder and the work folder, keyed by its placeholder form."""
+    """Every path under the state folder, the home folder, the work folder and the run's TMPDIR ({SIDE}/tmp, so a
+    temporary file one tool leaves behind is a difference), keyed by its placeholder form."""
     found: dict[str, Item] = {}
-    for top, name in ((side.base, "{BASE}"), (side.user, "{HOME}"), (side.work, "{WORK}")):
+    tops = ((side.base, "{BASE}"), (side.user, "{HOME}"), (side.work, "{WORK}"), (side.root / "tmp", "{SIDE}/tmp"))
+    for top, name in tops:
         if not top.exists() and not top.is_symlink():
             continue
         found[name] = _item(top)

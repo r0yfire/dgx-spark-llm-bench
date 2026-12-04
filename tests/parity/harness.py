@@ -199,6 +199,7 @@ def _runner_conf(case: Case, root: Path) -> str:
         f"PARITY_YES={1 if case.yes else 0}\n"
         f"PARITY_PY={shlex.quote(sys.executable)}\n"
         f"PARITY_HELPERS={shlex.quote(str(helpers.HELPERS))}\n"
+        f"PARITY_ENV_BIN={shlex.quote(world.system_tool('env'))}\n"
     )
 
 

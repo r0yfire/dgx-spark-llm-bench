@@ -4,6 +4,7 @@ The runner tests run the real bash_runner.sh and the real package runner, so the
 (bash 5, GNU tools, /proc): tools/gate.sh runs them on the Spark.
 """
 
+import argparse
 import os
 import re
 import secrets
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from spark_llm import cli
 from tests.parity import cases, compare, harness, materialize, package_runner, trace, world
 from tests.parity import scenario as scenarios
 
@@ -128,6 +130,19 @@ def test_bash_runner_records_native_launch_env_names(tmp_path: Path) -> None:
     assert result.status == 0, result.describe()
 
 
+def test_oracle_launch_record_is_the_servers_environment_under_the_c_locale(tmp_path: Path) -> None:
+    # CPython adds LC_CTYPE=C.UTF-8 to its own environment under LANG=C (PEP 538, -I or not): the record must hold what
+    # the oracle's server gets, which is scrub_env's allow-list of the run's environment and nothing a recorder adds.
+    case = cases.Case(scenario="installed", action="start", args=("flashnext-abl", "velogb10"), locale="C")
+    result = harness.run_bash(case, tmp_path).check()
+
+    launches = [r for r in result.records if r["kind"] == "launch"]
+    assert len(launches) == 2
+    for launch in launches:
+        assert launch["env"] == ["HOME", "LANG", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER"]
+        assert launch["env_values"]["LANG"] == "C"
+
+
 def test_oracle_passes_an_invalid_env_name_to_its_native_servers(tmp_path: Path) -> None:
     # The fact behind the intentional difference scrub-env-invalid-name: scrub_env cannot unset `a.b`, so it reaches
     # the server; the comparator tolerates it on the oracle's side only.
@@ -200,9 +215,23 @@ def test_curl_stub_records_the_request_not_the_key(tmp_path: Path) -> None:
     assert result.key.encode() not in written  # the key went in on curl's stdin; the record holds {KEY}
 
 
-def test_package_runner_runs_list_with_its_own_environment(tmp_path: Path) -> None:
-    result = package_runner.run(cases.Case(scenario="empty-home", action="list"), tmp_path)
+def test_package_runner_gives_the_package_the_cases_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[str, str]] = []
+    dispatch = cli._dispatch
 
+    def spy(args: argparse.Namespace) -> int:
+        seen.append(dict(args.env))
+        return dispatch(args)
+
+    monkeypatch.setattr(cli, "_dispatch", spy)
+    case = cases.Case(scenario="empty-home", action="list", locale="C", env={"PORT": "8100"})
+    result = package_runner.run(case, tmp_path)
+
+    side = materialize.Side(tmp_path / "package", repo=package_runner.PACKAGE_REPO)
+    assert seen == [harness.case_env(case, side)]  # exactly the case's environment, nothing of this process's
+    assert seen[0]["PATH"] == f"{side.stubs}:{side.tools}" and seen[0]["LANG"] == "C" and seen[0]["PORT"] == "8100"
     assert result.status == 0
     assert result.stdout.startswith("  MODEL          ENGINE      TITLE")
     assert result.records == []
@@ -297,9 +326,36 @@ def test_normalize_masks_key_and_hostip(tmp_path: Path) -> None:
 
     assert (
         tokens.normalize(text)
-        == "key {KEY} at http://{HOSTIP}:8000 in {BASE}/x and {HOME}/y, pid {PID:vg} started {START:vg}"
-    )
+        == "key {KEY} at http://{HOSTIP}:8000 in {BASE}/x and {HOME}/y, pid {PID:vg} started 987654"
+    )  # a start time is masked only in a PID file (test_pid_masking_touches_only_pids_and_start_times)
     assert key not in tokens.normalize(f"Bearer {key}")
+
+
+def test_pid_masking_touches_only_pids_and_start_times(tmp_path: Path) -> None:
+    # A dummy's PID or start time may equal any other number of the run (a port, a context, a size, a time): only the
+    # places a PID or start time is printed are masked.
+    side = materialize.Side(tmp_path / "bash")
+    tokens = trace.Tokens.of(side, pids={"8000": "vg"}, starts={"262144": "vg"})
+    text = (
+        "listen 0.0.0.0:8000, port 8000, 262144 ctx; veloGB10: running (pid 8000); session 8000; ps -o pid,args -s 8000"
+    )
+    assert tokens.normalize(text) == (
+        "listen 0.0.0.0:8000, port 8000, 262144 ctx; veloGB10: running (pid {PID:vg}); session {PID:vg}; "
+        "ps -o pid,args -s {PID:vg}"
+    )
+    fields = {"kind": ["exec"], "argv": ["pkill", "-TERM", "-s", "8000"], "cwd": ["/"], "stdin": ["none"],
+              "stdout": ["pipe"], "stderr": ["pipe"]}  # fmt: skip
+    assert trace.canonical(fields, tokens)["argv"] == ["pkill", "-TERM", "-s", "{PID:vg}"]
+    fields["argv"] = ["docker", "run", "-p", "8000:8000", "--port", "8000", "--max-model-len", "262144"]
+    assert trace.canonical(fields, tokens)["argv"] == fields["argv"]
+    assert tokens.pid_file("8000 262144\n") == "{PID:vg} {START:vg}\n"
+    assert tokens.normalize("8000 262144\n") == "8000 262144\n"
+
+
+def test_temporary_files_left_behind_are_compared(tmp_path: Path) -> None:
+    case = cases.Case(scenario="empty-home", action="eval", args=('printf x > "$TMPDIR/left-behind"',))
+    result = harness.run_bash(case, tmp_path).check()
+    assert result.tree["{SIDE}/tmp/left-behind"]["change"] == "added"
 
 
 def test_intentional_differences_are_machine_readable_and_listed() -> None:
@@ -412,6 +468,21 @@ def test_no_variant_sets_two_invalid_engine_values() -> None:
     for case in cases.all_cases():
         invalid = [name for name, value in case.env.items() if cases.is_invalid(name, value)]
         assert len(invalid) <= 1, case.id
+
+
+def test_settings_variants_cover_ps_repo_and_ctx_over_each_engines_limit() -> None:
+    every = cases.all_cases()
+    ps_repo = {c.args for c in every if c.variant == "ps-repo"}
+    assert ps_repo == {b for b in cases.BUILDS if b[1] == "polystrata"}
+    assert all(c.action == "install" and c.owner == 19 for c in every if c.variant == "ps-repo")
+    capped = {"strata", "velogb10", "vllm-flash", "vllm-myllmbox", "sglang"}  # spark-llm.sh 1526-1539
+    over = [c for c in every if c.variant == "ctx-over-limit"]
+    assert {c.args[1] for c in over} == capped
+    for c in over:
+        assert c.owner == cases.ENGINE_TASK[c.args[1]]
+        assert int(c.env["CTX"]) > {"strata": 1048576, "sglang": 1048576}.get(c.args[1], 262144)
+    just_over = [c for c in every if c.variant == "ctx-just-over-262144"]
+    assert {c.args[1] for c in just_over} == {"velogb10", "vllm-flash", "vllm-myllmbox", "strata", "sglang"}
 
 
 def test_norecursedirs_keeps_build_and_dist_folders() -> None:

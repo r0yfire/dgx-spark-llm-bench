@@ -5,7 +5,8 @@
 #
 # It records the call into $P_SIDE/trace (format: helpers.py) and answers it from the compiled world (world.py):
 #   - real tools the world lists as `real` run as themselves, unrecorded (python3 heredocs, sha256sum of a small file);
-#   - `env` and `timeout` are recorded, then run as themselves;
+#   - `env` and `timeout` are recorded, then run as themselves, but only when the program they run resolves inside the
+#     case folder (the stubs, the tools, the tree): anything else is a harness error and nothing runs;
 #   - curl to the model server becomes an `http` record answered from the world's HTTP table;
 #   - git rev-parse HEAD and git status --porcelain read the checkout's .git folder in the tree;
 #   - sleep only records;
@@ -33,9 +34,11 @@ if [ -f "$P_SIDE/pids" ]; then
 fi
 p_norm(){ local s=$1 i; for i in "${!p_tok_values[@]}"; do s=${s//"${p_tok_values[i]}"/"${p_tok_names[i]}"}; done; P_N=$s; }
 p_nargv=()
-for p_e in "${p_argv[@]}"; do
-  if [[ $p_e =~ ^[0-9]+$ ]] && [ -n "${p_pid[$p_e]+x}" ]; then p_nargv+=("{PID:${p_pid[$p_e]}}")
+p_prev=""
+for p_e in "${p_argv[@]}"; do   # a dummy's PID only where a PID is written: after -s (pgrep -s, pkill -s)
+  if [ "$p_prev" = -s ] && [[ $p_e =~ ^[0-9]+$ ]] && [ -n "${p_pid[$p_e]+x}" ]; then p_nargv+=("{PID:${p_pid[$p_e]}}")
   else p_norm "$p_e"; p_nargv+=("$P_N"); fi
+  p_prev=$p_e
 done
 p_norm "$PWD"; p_cwd=$P_N
 
@@ -201,7 +204,49 @@ p_write kind 1 exec
 
 # ---------------------------------------------------------------- answers from the tree or the world
 if [ "$p_name" = sleep ]; then exit 0; fi
-if p_lookup P_RR "$p_sq"; then exec "${P_REAL_BIN[$p_name]}" "${p_argv[@]:1}"; fi
+p_inside(){   # $1 program as `env` or `timeout` would run it, $2 its folder, $3 its PATH: resolves inside the case?
+  local p=$1 d
+  if [[ $p != */* ]]; then
+    local IFS=:
+    for d in $3; do if [ -x "$d/$p" ] && [ ! -d "$d/$p" ]; then p=$d/$p; break; fi; done
+    [[ $p == */* ]] || return 1
+  fi
+  [[ $p == /* ]] || p=$2/$p
+  case $p in */../*|*/..) return 1 ;; "$P_SIDE"/*) return 0 ;; *) return 1 ;; esac
+}
+p_runs(){   # the program `env` or `timeout` runs, its folder and its PATH -> P_RUN, P_RUN_DIR, P_RUN_PATH
+  local i=1 a
+  P_RUN=""; P_RUN_DIR=$PWD; P_RUN_PATH=$PATH
+  if [ "$p_name" = timeout ]; then
+    while [ "$i" -lt "${#p_argv[@]}" ]; do
+      case ${p_argv[i]} in -k|-s|--kill-after|--signal) i=$((i + 2)) ;; -*) i=$((i + 1)) ;; *) break ;; esac
+    done
+    i=$((i + 1))   # the duration
+  else
+    while [ "$i" -lt "${#p_argv[@]}" ]; do
+      a=${p_argv[i]}
+      case $a in
+        -C|--chdir) P_RUN_DIR=${p_argv[i+1]}; [[ $P_RUN_DIR == /* ]] || P_RUN_DIR=$PWD/$P_RUN_DIR; i=$((i + 2)) ;;
+        -u|--unset) i=$((i + 2)) ;;
+        --) i=$((i + 1)); break ;;
+        -*) i=$((i + 1)) ;;
+        PATH=*) P_RUN_PATH=${a#PATH=}; i=$((i + 1)) ;;
+        *=*) i=$((i + 1)) ;;
+        *) break ;;
+      esac
+    done
+  fi
+  P_RUN=${p_argv[i]-}
+}
+if p_lookup P_RR "$p_sq"; then   # env and timeout: recorded, then run, only for a program inside the case
+  p_runs
+  if [ -n "$P_RUN" ] && ! p_inside "$P_RUN" "$P_RUN_DIR" "$P_RUN_PATH"; then
+    p_error "harness: $p_name would run $P_RUN, outside the case folder (stubs, tools and tree)"
+    printf 'parity stub: %s refused to run %s (outside the case folder)\n' "$p_name" "$P_RUN" >&2
+    exit 126
+  fi
+  exec "${P_REAL_BIN[$p_name]}" "${p_argv[@]:1}"
+fi
 if [ "$p_name" = git ]; then
   p_i=1; p_dir=$PWD
   while [ "$p_i" -lt "${#p_argv[@]}" ]; do
@@ -232,7 +277,10 @@ p_i=0
 if [ -f "$P_STATE/a$P_ID" ]; then p_i=$(<"$P_STATE/a$P_ID"); fi
 printf '%s' $((p_i + 1)) > "$P_STATE/a$P_ID"
 if (( p_i >= p_count )); then p_i=$((p_count - 1)); fi
-if [ -f "$p_d/$p_i.fx" ]; then "$P_PY" -I "$P_HELPERS" effects "$P_SIDE" "$p_d/$p_i.fx"; fi
+if [ -f "$p_d/$p_i.fx" ]; then
+  "$P_PY" -I "$P_HELPERS" effects "$P_SIDE" "$p_d/$p_i.fx" ||
+    { p_error "harness: the effects of the answer to ${p_nargv[*]} failed (see above)"; exit 127; }
+fi
 if [ -s "$p_d/$p_i.out" ]; then p_cat "$p_d/$p_i.out"; fi
 if [ -s "$p_d/$p_i.err" ]; then p_cat "$p_d/$p_i.err" >&2; fi
 exit "$(<"$p_d/$p_i.status")"

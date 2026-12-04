@@ -286,12 +286,24 @@ ONE_PER_ENGINE = (
     "deepseek41:strata",
 )
 
+CTX_CAPPED = (
+    "deepseek41:strata",
+    "flashnext-abl:velogb10",
+    "flashnext-abl:vllm-flash",
+    "flashnext-abl:vllm-myllmbox",
+    "inkling2mini-heretic:sglang",
+)
+
 VARIANTS: tuple[Variant, ...] = (
     Variant("port-8100", {"PORT": "8100"}, ONE_PER_ENGINE),
     Variant("bind-loopback", {"BIND": "127.0.0.1"}, ONE_PER_ENGINE),
     Variant("bind-invalid", {"BIND": "localhost"}, ("cybertiel:llamacpp",)),
     Variant("ctx-131072", {"CTX": "131072"}, ONE_PER_ENGINE),
     Variant("ctx-invalid", {"CTX": "abc"}, ONE_PER_ENGINE),
+    # spark-llm.sh 1526-1539: the engines that cap CTX. Over every cap (DeepSeek's and Inkling's 1,048,576 included),
+    # then just over the 262,144-token cap (under DeepSeek's and Inkling's: a start that goes on).
+    Variant("ctx-over-limit", {"CTX": "1048577"}, CTX_CAPPED),
+    Variant("ctx-just-over-262144", {"CTX": "262145"}, CTX_CAPPED),
     Variant(
         "vllm-image",
         {"VLLM_IMAGE": "registry.example/vllm:custom"},
@@ -314,6 +326,13 @@ VARIANTS: tuple[Variant, ...] = (
         ("qwen27b*:vllm",),
         ("start", "install"),
         (False, True),
+    ),
+    Variant(
+        "ps-repo",
+        {"PS_REPO": "https://example.invalid/PolyStrata.git"},
+        ("*:polystrata",),
+        ("install",),
+        scenario="empty-home",
     ),
     Variant(
         "ps-ref",
