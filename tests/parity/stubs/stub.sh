@@ -5,11 +5,13 @@
 #
 # It records the call into $P_SIDE/trace (format: helpers.py) and answers it from the compiled world (world.py):
 #   - real tools the world lists as `real` run as themselves, unrecorded (python3 heredocs, sha256sum of a small file);
-#   - `env` and `timeout` are recorded, then run as themselves, but only when the program they run resolves inside the
-#     case folder (the stubs, the tools, the tree) with the folder and PATH they give it (-i or unsetting PATH leaves
-#     none), and only with the options the harness knows (-S and any other is refused): anything else is a harness
-#     error and nothing runs;
-#   - curl to the model server becomes an `http` record answered from the world's HTTP table;
+#   - `env` and `timeout` are recorded, then run as themselves, but only when the program they run, found with the
+#     folder and PATH they give it (-i or unsetting PATH leaves none), is one the harness made (helpers.runnable: its
+#     stubs, its own tool links and guards, the tree's stub nodes, by path and identity) and runs in a folder inside
+#     the case folder, and only with the options the harness knows (-S and any other is refused): anything else is a
+#     harness error and nothing runs;
+#   - curl to the model server becomes an `http` record answered from the world's HTTP table; it writes no file but
+#     /dev/null (`-o` anything else is a harness error: neither tool asks it to);
 #   - git rev-parse HEAD and git status --porcelain read the checkout's .git folder in the tree;
 #   - sleep only records;
 #   - anything else is looked up by its argv (normalized: this side's folders, key and dummy PIDs as placeholders), its
@@ -185,6 +187,11 @@ p_curl(){
   done
   h=${url#*://}; h=${h%%/*}; host=${h%:*}
   case " $P_LOCAL_HOSTS " in *" $host "*) ;; *) return 0 ;; esac   # a download: an ordinary exec
+  if [ -n "$out" ] && [ "$out" != /dev/null ]; then   # the stub would write the world's answer there, unchecked
+    p_error "harness: curl -o $out: the curl stub writes no file for the model server but /dev/null"
+    printf 'parity stub: curl -o %s refused\n' "$out" >&2
+    exit 126
+  fi
   if [ "$cfg" = - ]; then
     local line
     while IFS= read -r line; do
@@ -227,8 +234,7 @@ p_curl(){
     if [ -n "$wfmt" ]; then printf '%s' "${wfmt//'%{http_code}'/$code}"; fi
     exit 22
   fi
-  if [ -n "$out" ] && [ "$out" != /dev/null ]; then p_cat "$d/$n.body" > "$out"
-  elif [ -z "$out" ]; then p_cat "$d/$n.body"; fi
+  if [ -z "$out" ]; then p_cat "$d/$n.body"; fi
   if [ -n "$wfmt" ]; then printf '%s' "${wfmt//'%{http_code}'/$code}"; fi
   exit 0
 }
@@ -239,10 +245,10 @@ p_write kind 1 exec
 # ---------------------------------------------------------------- answers from the tree or the world
 if [ "$p_name" = sleep ]; then exit 0; fi
 p_phys(){ "${P_REAL_BIN[readlink]}" -m -- "$1"; }   # a path once every link on the way is followed
-p_inside(){   # $1 program, $2 its folder, $3 its PATH: does it run inside the case folder? Fails closed: no PATH (the
-  local p=$1 d side real dir   # exec's default /bin:/usr/bin), an empty or relative PATH entry, `..`, a folder or a
-  if [[ $p != */* ]]; then     # program reached through a link that points out (but the allowed tools' own links)
-    [ -n "$3" ] || return 1
+p_inside(){   # $1 program, $2 its folder, $3 its PATH: may it run? Fails closed: no PATH (the exec's default
+  local p=$1 d side real   # /bin:/usr/bin), an empty or relative PATH entry, a folder outside the case folder
+  if [[ $p != */* ]]; then # (physically), and a program the harness did not make (helpers.runnable, the package
+    [ -n "$3" ] || return 1   # side's own test: by path and identity)
     local IFS=:
     for d in $3; do
       [[ $d == /* ]] || return 1
@@ -251,15 +257,9 @@ p_inside(){   # $1 program, $2 its folder, $3 its PATH: does it run inside the c
     [[ $p == */* ]] || return 1
   fi
   [[ $p == /* ]] || p=$2/$p
-  case /$p/ in */../*) return 1 ;; esac
-  case $p in "$P_SIDE"/*) ;; *) return 1 ;; esac
   side=$(p_phys "$P_SIDE")
   real=$(p_phys "$2"); case $real/ in "$side"/*) ;; *) return 1 ;; esac
-  dir=$(p_phys "${p%/*}"); case $dir/ in "$side"/*) ;; *) return 1 ;; esac
-  if [ -L "$p" ] && [ "$dir" != "$side/bin/tools" ]; then
-    real=$(p_phys "$p"); case $real in "$side"/*) ;; *) return 1 ;; esac
-  fi
-  return 0
+  "$P_PY" -I "$P_HELPERS" runnable "$P_SIDE" "$p"
 }
 p_unset(){ if [ "$1" = PATH ]; then P_RUN_PATH=""; fi; }
 p_chdir(){ P_RUN_DIR=$1; [[ $P_RUN_DIR == /* ]] || P_RUN_DIR=$PWD/$P_RUN_DIR; }
@@ -310,8 +310,10 @@ if p_lookup P_RR "$p_sq"; then   # env and timeout: recorded, then run, only for
     exit 126
   fi
   if [ -n "$P_RUN" ] && ! p_inside "$P_RUN" "$P_RUN_DIR" "$P_RUN_PATH"; then
-    p_error "harness: $p_name would run $P_RUN, outside the case folder (stubs, tools and tree)"
-    printf 'parity stub: %s refused to run %s (outside the case folder)\n' "$p_name" "$P_RUN" >&2
+    p_error "harness: $p_name would run $P_RUN, outside the case folder or not made by the harness (its stubs, \
+tool links, guards and the tree's stub nodes)"
+    printf 'parity stub: %s refused to run %s (outside the case folder, or not made by the harness)\n' "$p_name" \
+      "$P_RUN" >&2
     exit 126
   fi
   exec "${P_REAL_BIN[$p_name]}" "${p_argv[@]:1}"

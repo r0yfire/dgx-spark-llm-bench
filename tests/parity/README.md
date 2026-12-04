@@ -46,27 +46,37 @@ The parity tier runs on the Spark while it may be serving a model.
 
 - PATH holds only the stubs and the allowed tools. A command that is neither is caught by the runner's
   `command_not_found_handle` and fails the case; it never falls through to the machine.
-- HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder. Every case-folder check, on both sides, is made twice:
-  on the path as written (no `..`) and physically, once every link on the way is followed, so a link made inside
-  the case folder that points out cannot carry a write, a log, a working folder, a PID file or a program out. Making
-  such a link is allowed (the oracle links snapshot files to `/src/...` on purpose); writing through it is not.
+- HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder, and a tool may change only those three and its working
+  folder (`materialize.Side.writable`). The rest of the case folder is the harness's own (`stub.conf`, `side.json`,
+  `world/`, `bin/` with its stubs, tool links and guards, `errors`, `runner.conf`, `trace/`, `state/`, `pids`, `made`,
+  `machine/`, the run's `in`, `out` and `err`) and read-only to both tools: a write there could turn a guard off.
+- Every such check, on both sides, is made twice: on the path as written (no `..`) and physically, once every link on
+  the way is followed, so a link made inside the case folder that points out (or at the harness's own files) cannot
+  carry a write, a log, a working folder, a PID file or a program there. Making such a link is allowed (the oracle
+  links snapshot files to `/src/...` on purpose); writing through it is not.
 - The tools that write or could write (`stubs/guard.sh`) fail closed: each has an allow-list of the options the two
-  oracles use and refuses any other dash word. The writers (mkdir -p; rm -f/-r; mv -f; cp -r/-R/-a/-p/-f; ln
-  -s/-f/-n; touch; tee -a; chmod with a mode that does not start with `-`, -R; mktemp with no template, -d) check
-  every path they write, so -t/--target-directory, --reference, a template, -p/--tmpdir and `chmod -w` are refused.
-  find only reads (no -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls), sort writes no file (no -o, -T,
+  oracles use and refuses any other dash word. The writers (mkdir -p; rm -f/-r; mv -f; cp -r/-R/-a/-p/-f; ln -s with
+  -f/-n; touch; tee -a; chmod with a mode that does not start with `-`, -R; mktemp with no template, -d) check every
+  path they write, so -t/--target-directory, --reference, a template, -p/--tmpdir and `chmod -w` are refused. `ln`
+  without `-s` is refused: neither oracle makes a hard link, and one to an outside file would carry every later write
+  out past any path check. `ln -n` replaces the link it is given rather than following it. `cp` checks every path it
+  writes: the destination, or in a folder `<folder>/<name>` of each source and, with -r/-R/-a, every path of the tree
+  under it, through a link at each (cp writes a file through one) unless the source entry is a link it copies as a
+  link. find only reads (no -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls), sort writes no file (no -o, -T,
   --compress-program), sed has no -i or -f and runs under `--sandbox` (no w, W, r or e), awk (gawk) takes only -F
   and -v and runs under `--sandbox` (no system(), pipes or redirections). uniq and realpath are not allowed at all.
-  The package side's file adapter (`GuardedFiles`) makes the same checks for every change.
-- The package side runs only what resolves inside the case folder (`GuardedCommands`): an absolute program elsewhere,
-  a program reached through a link that points out (the allowed tools' own links excepted), or a name its PATH does
-  not find there runs nothing, and neither does a run whose folder or log is outside (checked before the log is
-  opened). The `env` and `timeout` stubs (both sides) run another program only when it resolves inside the case
-  folder with the folder and PATH they would give it, and fail closed on the rest: `-i` or unsetting PATH leaves no
-  search path, `-S` and any option they do not know are refused. A launch whose PID file, log or folder is outside the
-  case folder is refused on both sides.
-- `python3 -` and `python3 -c` (the oracle's heredocs, which the world runs as the real python3, unsandboxed) are the
-  oracle's only: on the package side the python3 stub refuses any run whose program comes from stdin or `-c`.
+  The package side's file adapter (`GuardedFiles`) makes the same checks for every change. The curl stub writes no
+  file for the model server but `/dev/null`.
+- The package side runs only what the harness made (`GuardedCommands`, `stubs/helpers.runnable`): its stubs, its own
+  tool links (a name of `harness.TOOLS` still linking `world.system_tool(name)`), its guards and the tree's stub nodes.
+  Each is recorded when the harness writes it (`<case folder>/made`: its physical path and identity, device, inode and
+  the SHA-256 of its bytes), so a file the package writes, copies, renames there or rewrites in place, any other link
+  (one put into `bin/tools`, a tool's name linked elsewhere, a link to a stub), an absolute program elsewhere and a name
+  its PATH does not find run nothing; neither does a run whose folder is outside the case folder or whose log is not
+  where a tool may write (checked before the log is opened). The `env` and `timeout` stubs (both sides) apply the same
+  test to the program they would run, found with the folder and PATH they would give it, and fail closed on the rest:
+  `-i` or unsetting PATH leaves no search path, `-S` and any option they do not know are refused. A launch whose PID
+  file or log is not where a tool may write, or whose folder is outside the case folder, is refused on both sides.
 - Each refusal is a harness error.
 - Nothing opens a socket: curl to the model server and the package's HTTP port are answered from the world; the
   package side's `socket.connect` raises for the whole run. Ports 8000-8002 are only numbers in argv.

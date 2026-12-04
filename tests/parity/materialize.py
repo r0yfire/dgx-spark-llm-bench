@@ -8,7 +8,10 @@ Each side (the Bash oracle, the package) gets a case folder of its own:
   <root>/bin/     stubs/ (world-answered commands) and tools/ (the allowed real tools), the only PATH
   <root>/world/   the compiled world (world.py)        <root>/trace/  one record per call (trace.py)
   <root>/state/   which response each answer gave last <root>/pids    the harness's dummy processes
+  <root>/tmp/     the run's TMPDIR                     <root>/made    what the harness made (stubs/helpers.py)
   <root>/out, err, in    the run's stdout, stderr and stdin
+A tool may change only the state folder, HOME, the working folder and TMPDIR (Side.writable); the rest is the
+harness's own.
 
 This module imports nothing from pydantic, so stubs/helpers.py can load it quickly for the world's effects.
 """
@@ -55,6 +58,17 @@ class Side:
     @property
     def tools(self) -> Path:
         return self.root / "bin" / "tools"
+
+    @property
+    def tmp(self) -> Path:
+        return self.root / "tmp"
+
+    @property
+    def writable(self) -> tuple[Path, ...]:
+        """The folders a tool may change anything in: the state folder, HOME, the working folder and TMPDIR. The rest
+        of the case folder (stub.conf, side.json, world/, bin/, errors, trace/, state/, pids, made...) is the
+        harness's own and read-only to both tools (stubs/helpers.writable, stubs/guard.sh)."""
+        return (self.base, self.user, self.work, self.tmp)
 
     @property
     def world(self) -> Path:
@@ -184,6 +198,10 @@ def write_nodes(found: Iterable[Node], side: Side) -> None:
                 stream.truncate(node.size)  # sparse: no block is written
         os.chmod(node.path, mode)
         os.utime(node.path, (node.mtime, node.mtime))
+        if node.type == "stub":  # one of the programs the package side may run (helpers.runnable)
+            from tests.parity.stubs import helpers
+
+            helpers.register_file(side.root, node.path)
     for node in sorted(folders, key=lambda node: -len(node.path.parts)):
         os.chmod(node.path, 0o755 if node.mode is None else node.mode)
         os.utime(node.path, (node.mtime, node.mtime))
@@ -255,7 +273,7 @@ def snapshot(side: Side) -> dict[str, Item]:
     """Every path under the state folder, the home folder, the work folder and the run's TMPDIR ({SIDE}/tmp, so a
     temporary file one tool leaves behind is a difference), keyed by its placeholder form."""
     found: dict[str, Item] = {}
-    tops = ((side.base, "{BASE}"), (side.user, "{HOME}"), (side.work, "{WORK}"), (side.root / "tmp", "{SIDE}/tmp"))
+    tops = ((side.base, "{BASE}"), (side.user, "{HOME}"), (side.work, "{WORK}"), (side.tmp, "{SIDE}/tmp"))
     for top, name in tops:
         if not top.exists() and not top.is_symlink():
             continue

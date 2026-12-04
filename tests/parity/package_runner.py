@@ -5,15 +5,18 @@ The adapters are the real ones where the stubs already stand in for the machine,
 cannot:
   Commands   the real SubprocessCommands with the case's environment, behind GuardedCommands: its PATH holds only
              the stubs and the allowed tools, and the tree's executables are stubs, so the same bash stubs
-             (stubs/stub.sh) record and answer the package's programs as they do the oracle's; a program that does
-             not resolve inside the case folder (an absolute /usr/bin/docker) does not run and is a harness error
-  Files      the real LocalFiles behind a guard: no change outside the case folder; /usr/local/cuda reads the case's
+             (stubs/stub.sh) record and answer the package's programs as they do the oracle's; a program the harness
+             did not make (an absolute /usr/bin/docker, a file the package wrote or copied, any link but the harness's
+             own tool links) does not run and is a harness error
+  Files      the real LocalFiles behind a guard: a change only in the state folder, HOME, the working folder and
+             TMPDIR (never the harness's own files, never through a link out); /usr/local/cuda reads the case's
              machine folder (the same fact bash_runner.sh gives the oracle)
   Http       WorldHttp: an `http` record and the world's answer (world.http_answer), never a socket
   Clock      fixed at the world's instant; sleep records a `sleep` and returns at once
   Processes  LinuxProcesses (its pgrep, pkill and ss go to the stubs; /proc is real), with launch replaced by the
              harness's recorder and dummy (stubs/helpers.py), the same one the oracle's native_launch gets; a launch
-             whose PID file, log or folder is outside the case folder is refused and a harness error
+             whose PID file or log is not where a tool may write, or whose folder is outside the case folder, is
+             refused and a harness error
 An exception in these adapters' own code is a harness fault: recorded as a `harness:` error, so the case fails even
 while its owner has not landed (the package's own exceptions are its output, a parity difference).
   Console    the real TerminalConsole, on the case's stdin, stdout and stderr
@@ -78,11 +81,16 @@ def _inside(path: Path, side: materialize.Side, *, follow: bool = True) -> bool:
     return helpers.inside(path, side.root, follow=follow)  # the one case-folder test, shared with the oracle side
 
 
+def _writable(path: Path, side: materialize.Side, *, follow: bool = True) -> bool:
+    return helpers.writable(path, side.root, side.writable, follow=follow)  # shared with the oracle side's launch
+
+
 class GuardedCommands:
-    """SubprocessCommands that runs only what resolves inside the case folder (the stubs, the allowed tools, the
-    tree's executables): an absolute argv[0] elsewhere (/usr/bin/docker), or a name the run's PATH does not find there,
-    runs nothing and is a `harness:` error (status 126; `run` raises CommandFailed when `check`), as the oracle side's
-    command_not_found_handle and PATH make it there. A working folder or a log outside the case folder is refused the
+    """SubprocessCommands that runs only what the harness made (helpers.runnable: its stubs, its own tool links and
+    guards, the tree's stub nodes, each by path and identity): an absolute argv[0] elsewhere (/usr/bin/docker), a name
+    the run's PATH does not find, a file the package wrote or copied into the case folder, or any link but the
+    harness's own tool links runs nothing and is a `harness:` error (status 126; `run` raises CommandFailed when
+    `check`). A working folder outside the case folder, or a log that is not where a tool may write, is refused the
     same way, before anything is opened (a launch's rule)."""
 
     def __init__(self, inner: SubprocessCommands, env: Environment, side: materialize.Side) -> None:
@@ -91,13 +99,18 @@ class GuardedCommands:
         self._side = side
 
     def _allowed(self, argv: list[str], cwd: Path | None, env: Environment | None, log: Path | None = None) -> bool:
-        """The launch's rule for a program: its folder and its log inside the case folder, written and physically
-        (checked before anything is opened, so an outside log is neither truncated nor appended to), and argv[0]
-        resolving inside it (helpers.runnable: an allowed tool's own link out is the one link it may run)."""
-        for name, where in (("working folder", cwd), ("log", log)):
-            if where is not None and not _inside(where, self._side):
+        """The launch's rule for a program: its folder inside the case folder and its log where a tool may write,
+        written and physically (checked before anything is opened, so a log outside, or one of the harness's own files,
+        is neither truncated nor appended to), and argv[0] one the harness made (helpers.runnable)."""
+        for name, where, ok in (
+            ("working folder", cwd, cwd is None or _inside(cwd, self._side)),
+            ("log", log, log is None or _writable(log, self._side)),
+        ):
+            if not ok:
                 _problem(
-                    self._side, f"the package would run {argv[0]} with its {name} {where}, outside the case folder"
+                    self._side,
+                    f"the package would run {argv[0]} with its {name} {where}, outside the case folder "
+                    "(or one of its own files)",
                 )
                 return False
         program = argv[0]
@@ -111,8 +124,8 @@ class GuardedCommands:
             return True
         _problem(
             self._side,
-            f"the package would run {program} ({path or 'not found on its PATH'}), outside the case folder "
-            "(or through a link that points out)",
+            f"the package would run {program} ({path or 'not found on its PATH'}), outside the case folder or not "
+            "made by the harness (its stubs, tool links, guards and the tree's stub nodes)",
         )
         return False
 
@@ -155,8 +168,8 @@ class GuardedCommands:
 
 
 class GuardedFiles(LocalFiles):
-    """LocalFiles that refuses to change anything outside the case folder, and reads /usr/local/cuda from the case's
-    machine folder."""
+    """LocalFiles that changes only the state folder, HOME, the working folder and TMPDIR (helpers.writable: never the
+    harness's own files, never through a link out), and reads /usr/local/cuda from the case's machine folder."""
 
     def __init__(self, side: materialize.Side) -> None:
         self._side = side
@@ -167,10 +180,14 @@ class GuardedFiles(LocalFiles):
         return path
 
     def _writable(self, path: Path, *, follow: bool = True) -> Path:
-        """`path` when a change there stays in the case folder, written and physically (helpers.inside); `follow`
-        False for a change to the entry itself (remove, rename, a link being made)."""
-        if not _inside(path, self._side, follow=follow):
-            _problem(self._side, f"the package would change {path}, outside the case folder (or through a link out)")
+        """`path` when a change there stays where a tool may write, written and physically (helpers.writable);
+        `follow` False for a change to the entry itself (remove, rename, a link being made)."""
+        if not _writable(path, self._side, follow=follow):
+            _problem(
+                self._side,
+                f"the package would change {path}, outside the case folder, through a link out, or among the "
+                "harness's own files",
+            )
             raise PermissionError(f"parity: {path} is outside the case folder")
         return path
 
@@ -292,15 +309,31 @@ class RecordingProcesses:
         if self._dry_run:
             raise SparkLlmError(f"internal: launching {argv[0]} under --dry-run")
         folder = cwd or Path.cwd()
-        for name, path in (("PID file", pid_file), ("log", log), ("working folder", folder)):
-            if not _inside(path, self._side):  # nothing is written, recorded or started
-                _problem(self._side, f"the package would launch with its {name} {path}, outside the case folder")
+        for name, path, ok in (
+            ("PID file", pid_file, _writable(pid_file, self._side)),
+            ("log", log, _writable(log, self._side)),
+            ("working folder", folder, _inside(folder, self._side)),
+        ):
+            if not ok:  # nothing is written, recorded or started
+                _problem(
+                    self._side,
+                    f"the package would launch with its {name} {path}, outside the case folder "
+                    "(or one of its own files)",
+                )
                 raise PermissionError(f"parity: a launch's {name} {path} is outside the case folder")
         for where in ([] if cwd is None else [cwd]) + [log.parent, pid_file.parent]:  # as LinuxProcesses.launch
             if not where.is_dir():
                 raise FileNotFoundError(2, "No such file or directory", str(where))
         with _harness_code(self._side, f"the launch recorder for {argv[0]}"):
-            helpers.record_launch(self._side.root, argv, cwd=folder, env=env.as_dict(), pid_file=pid_file, log=log)
+            helpers.record_launch(
+                self._side.root,
+                argv,
+                cwd=folder,
+                env=env.as_dict(),
+                pid_file=pid_file,
+                log=log,
+                tops=self._side.writable,
+            )
 
     def pid_of(self, pid_file: Path, marker: str) -> int | None:
         return self._inner.pid_of(pid_file, marker)

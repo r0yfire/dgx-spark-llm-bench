@@ -2,8 +2,10 @@
 package in the same kind of folder; compare.py compares the two Results.
 
 Safety: each side gets its own temporary case folder; the oracle's PATH holds only the stubs and the allowed tools
-(the writing ones behind a guard that refuses any path outside the case folder); HOME, SPARK_LLM_HOME and TMPDIR are
-inside the case folder; the dummy processes are the harness's own and are killed by PID, start time and command line.
+(the writing ones behind a guard that refuses any path but the state folder, HOME, the working folder and TMPDIR,
+so the harness's own files are read-only); HOME, SPARK_LLM_HOME and TMPDIR are inside the case folder; what the
+harness made is recorded (<side>/made), and the package side runs nothing else; the dummy processes are the
+harness's own and are killed by PID, start time and command line.
 """
 
 import contextlib
@@ -77,7 +79,7 @@ def case_env(case: Case, side: materialize.Side) -> dict[str, str]:
         "HOME": str(side.user),
         "SPARK_LLM_HOME": str(side.base),
         "LANG": case.locale,
-        "TMPDIR": str(side.root / "tmp"),
+        "TMPDIR": str(side.tmp),
         "USER": "parity",
         "LOGNAME": "parity",
         "SHELL": "/bin/bash",
@@ -114,20 +116,33 @@ def _stub_conf(side: materialize.Side, side_name: str, case: Case) -> str:
     return "\n".join(lines) + "\n"
 
 
+def write_tools(side: materialize.Side) -> None:
+    """bin/tools: a link to the system's tool for each NAME of TOOLS, and the GUARDED tools behind stubs/guard.sh
+    (told the case folder, the real tool and the folders a tool may write in). Each is recorded as made by the harness
+    (stubs/helpers.py), so the package side runs these and no other link or file put there (helpers.runnable)."""
+    side.tools.mkdir(parents=True, exist_ok=True)
+    for name in TOOLS:
+        target = world.system_tool(name)
+        (side.tools / name).symlink_to(target)
+        helpers.register_link(side.root, side.tools / name, target)
+    tops = " ".join(shlex.quote(str(top)) for top in side.writable)
+    for name in GUARDED:
+        path = side.tools / name
+        path.write_text(
+            f"#!/bin/bash\nP_SIDE={shlex.quote(str(side.root))}\nP_TOOL={shlex.quote(world.system_tool(name))}\n"
+            f"P_READLINK={shlex.quote(world.system_tool('readlink'))}\nP_TOPS=({tops})\n. {shlex.quote(str(GUARD))}\n"
+        )
+        path.chmod(0o755)
+        helpers.register_file(side.root, path)
+
+
 def _bin(side: materialize.Side, scenario: scenarios.Scenario) -> None:
     for name in world.stub_names(scenario):
         path = side.stubs / name
         path.write_text(materialize.stub_script(side, "path"))
         path.chmod(0o755)
-    for name in TOOLS:
-        (side.tools / name).symlink_to(world.system_tool(name))
-    for name in GUARDED:
-        path = side.tools / name
-        path.write_text(
-            f"#!/bin/bash\nP_SIDE={shlex.quote(str(side.root))}\nP_TOOL={shlex.quote(world.system_tool(name))}\n"
-            f"P_READLINK={shlex.quote(world.system_tool('readlink'))}\n. {shlex.quote(str(GUARD))}\n"
-        )
-        path.chmod(0o755)
+        helpers.register_file(side.root, path)
+    write_tools(side)
 
 
 def prepare(case: Case, root: Path, side_name: str, repo: Path) -> Prepared:
@@ -135,7 +150,7 @@ def prepare(case: Case, root: Path, side_name: str, repo: Path) -> Prepared:
     scenario = case.scenario_spec()
     side = materialize.Side(root, case.home_name, repo)
     materialize.materialize(scenario, root, home_name=case.home_name, repo=repo)
-    (root / "tmp").mkdir()
+    side.tmp.mkdir()
     for path in (side.out, side.err):
         path.write_bytes(b"")
     side.input.write_text(case.input)

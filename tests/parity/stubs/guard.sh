@@ -1,18 +1,25 @@
 # shellcheck shell=bash
 # The guard in front of a real tool that can write or run a program, sourced by a thin script that sets P_SIDE (the
-# case folder), P_TOOL (the real program) and P_READLINK (the real readlink). Both tools' programs reach these tools
+# case folder), P_TOOL (the real program), P_READLINK (the real readlink) and P_TOPS (the folders a tool may write in:
+# the state folder, HOME, the working folder and TMPDIR; harness.write_tools). Both tools' programs reach these tools
 # through PATH (bin/tools/), so the guard holds for the oracle and the package alike. It fails closed: every option a
-# tool takes must be on its allow-list (any other dash word is refused), and every path a writer writes must be inside
-# the case folder twice over: as written (no `..`) and physically, once every link on the way is followed (readlink
-# -m), so a link made inside the case folder that points out cannot carry a write out. A refusal goes to
-# $P_SIDE/errors as a `harness:` line (which fails the case) and the status is 126; nothing runs.
+# tool takes must be on its allow-list (any other dash word is refused), and every path a writer writes must be in one
+# of P_TOPS twice over: as written (no `..`) and physically, once every link on the way is followed (readlink -m), so a
+# link made inside the case folder that points out cannot carry a write out, and the harness's own files (stub.conf,
+# world/, bin/, errors, the trace, the record of what it made...) are read-only. A refusal goes to $P_SIDE/errors as a
+# `harness:` line (which fails the case) and the status is 126; nothing runs.
 #
 #   writers (only the forms the two oracles use; the paths each writes, checked as above):
 #     mkdir   -p                    each operand (through a link at it too)
 #     rm      -f -r -R (and -rf..)  each operand, the entry itself (a link is removed, not followed; `x/` is)
 #     mv      -f                    each source (the entry), and the destination (through a link at it)
-#     cp      -r -R -a -p -f        the destination (through a link at it); the sources are only read
-#     ln      -s -f -n (and -sfn)   the link being made (through a link at it); its target may point anywhere
+#     cp      -r -R -a -p -f        every path it writes: the destination, or in a folder <folder>/<name of each
+#                                   source>, and with -r/-R/-a every path of the tree under each source there; each
+#                                   through a link at it (cp writes a file through one), but an entry whose source is a
+#                                   link it copies as a link (-r/-R/-a), which replaces it; the sources are only read
+#     ln      -s (required) -f -n   the link being made (through a link at it; with -n, the entry itself, which ln
+#                                   replaces); its target may point anywhere. No hard link: neither oracle makes one, and
+#                                   a hard link to an outside file carries every later write out past any path check
 #     touch   (none)                each operand (through a link at it)
 #     tee     -a                    each operand (through a link at it)
 #     chmod   -R; a mode not starting with `-`   each path after the mode (through a link at it)
@@ -28,6 +35,7 @@
 #          redirections), and a sandbox refusal is made a harness error
 
 p_tool=${P_TOOL##*/}
+P_WHERE="the state folder, HOME, the working folder and TMPDIR"
 
 p_refuse(){
   printf 'harness: guard: %s\n' "$1" >> "$P_SIDE/errors"
@@ -35,51 +43,110 @@ p_refuse(){
   exit 126
 }
 
-P_SIDE_REAL=""
-p_write(){   # $1 a path the writer writes, $2 1 when the tool writes through a link at the path itself
-  local p=$1 r
-  [[ $p == /* ]] || p=$PWD/$p
-  case /$p/ in */../*) p_refuse "$p_tool would write $p (a path with .. is refused)" ;; esac
-  [ "$p" = /dev/null ] && return 0
-  case $p in "$P_SIDE"/*) ;; *) p_refuse "$p_tool would write $p, outside the case folder" ;; esac
-  [ -n "$P_SIDE_REAL" ] || P_SIDE_REAL=$("$P_READLINK" -f -- "$P_SIDE")
-  if [ "$2" = 1 ] || [[ $p == */ ]]; then r=$("$P_READLINK" -m -- "$p")
-  else r=$("$P_READLINK" -m -- "${p%/*}")/${p##*/}; fi
-  case $r in "$P_SIDE_REAL"/*) ;; *) p_refuse "$p_tool would write $p, which is $r: outside the case folder" ;; esac
+p_in_tops(){   # $1 a path, then the folders: is it one of them or under one?
+  local p=$1/ t
+  shift
+  for t in "$@"; do case $p in "$t"/*) return 0 ;; esac; done
+  return 1
+}
+
+P_TOPS_REAL=()
+p_writes(){   # $1 1 when the tool writes through a link at each path (0: it changes the entry itself); then the paths
+  local follow=$1 p r i
+  shift
+  local -a full=() ask=() real=()
+  for p in "$@"; do
+    [[ $p == /* ]] || p=$PWD/$p
+    case /$p/ in */../*) p_refuse "$p_tool would write $p (a path with .. is refused)" ;; esac
+    [ "$p" = /dev/null ] && continue
+    p_in_tops "$p" "${P_TOPS[@]}" || p_refuse "$p_tool would write $p, outside the case folder's writable folders \
+($P_WHERE)"
+    full+=("$p")
+    if [ "$follow" = 1 ] || [[ $p == */ ]]; then ask+=("$p"); else ask+=("${p%/*}"); fi
+  done
+  [ ${#full[@]} -gt 0 ] || return 0
+  if [ ${#P_TOPS_REAL[@]} -eq 0 ]; then mapfile -d '' -t P_TOPS_REAL < <("$P_READLINK" -zm -- "${P_TOPS[@]}"); fi
+  mapfile -d '' -t real < <("$P_READLINK" -zm -- "${ask[@]}")
+  if [ ${#real[@]} -ne ${#full[@]} ] || [ ${#P_TOPS_REAL[@]} -ne ${#P_TOPS[@]} ]; then
+    p_refuse "$p_tool: readlink could not resolve the paths it would write"
+  fi
+  for i in "${!full[@]}"; do
+    r=${real[i]}
+    if [ "$follow" != 1 ] && [[ ${full[i]} != */ ]]; then r=$r/${full[i]##*/}; fi
+    p_in_tops "$r" "${P_TOPS_REAL[@]}" || p_refuse "$p_tool would write ${full[i]}, which is $r: outside the case \
+folder's writable folders ($P_WHERE)"
+  done
+}
+
+p_cp(){   # $1 1 with -r/-R/-a; then cp's sources and its destination: every path cp would write (see the header)
+  local rec=$1 d s e f
+  shift
+  local -a srcs=("${@:1:$#-1}") through=() entries=()
+  d=${!#}
+  while [[ $d == */ && $d != / ]]; do d=${d%/}; done
+  shopt -s globstar dotglob nullglob   # `**` lists the tree, dot files too, without descending a linked folder
+  for s in "${srcs[@]}"; do
+    while [[ $s == */ && $s != / ]]; do s=${s%/}; done
+    if [ -d "$d" ]; then e=$d/${s##*/}; else e=$d; fi   # into a folder (through a link to one): <folder>/<name>
+    if [ "$rec" = 1 ] && [ -L "$s" ]; then entries+=("$e"); continue; fi   # copied as a link: replaces the entry
+    through+=("$e")
+    if [ "$rec" = 1 ] && [ -d "$s" ]; then
+      for f in "$s"/**; do
+        [ "$f" = "$s/" ] && continue
+        if [ -L "$f" ]; then entries+=("$e/${f#"$s"/}"); else through+=("$e/${f#"$s"/}"); fi
+      done
+    fi
+  done
+  p_writes 1 "${through[@]}"
+  p_writes 0 "${entries[@]}"
 }
 
 p_writer(){   # the writers: their allowed options (any other dash word is refused), then every path they write
-  local a dd=0
+  local a dd=0 sym=0 nd=0 rec=0
   local -a ops=()
   for a in "$@"; do
     if [ "$dd" = 1 ] || [[ $a != -* ]] || [ "$a" = - ]; then ops+=("$a"); continue; fi
     if [ "$a" = -- ]; then dd=1; continue; fi
     case $p_tool:$a in
       mkdir:-p|mkdir:--parents|mv:-f|mv:--force|tee:-a|tee:--append|chmod:-R|chmod:--recursive) ;;
-      mktemp:-d|mktemp:--directory|rm:--force|rm:--recursive) ;;
-      cp:--recursive|cp:--archive|cp:--force|cp:--preserve|ln:--symbolic|ln:--force|ln:--no-dereference) ;;
+      mktemp:-d|mktemp:--directory|rm:--force|rm:--recursive|cp:--force|cp:--preserve|ln:--force) ;;
+      cp:--recursive|cp:--archive) rec=1 ;;
+      ln:--symbolic) sym=1 ;;
+      ln:--no-dereference) nd=1 ;;
       rm:-*) [[ ${a#-} =~ ^[fRr]+$ ]] || p_refuse "rm $a is not an option the guard knows" ;;
-      cp:-*) [[ ${a#-} =~ ^[rRapf]+$ ]] || p_refuse "cp $a is not an option the guard knows" ;;
-      ln:-*) [[ ${a#-} =~ ^[sfn]+$ ]] || p_refuse "ln $a is not an option the guard knows" ;;
+      cp:-*)
+        [[ ${a#-} =~ ^[rRapf]+$ ]] || p_refuse "cp $a is not an option the guard knows"
+        if [[ $a == *[rRa]* ]]; then rec=1; fi ;;
+      ln:-*)
+        [[ ${a#-} =~ ^[sfn]+$ ]] || p_refuse "ln $a is not an option the guard knows"
+        if [[ $a == *s* ]]; then sym=1; fi
+        if [[ $a == *n* ]]; then nd=1; fi ;;
       *) p_refuse "$p_tool $a is not an option the guard knows" ;;
     esac
   done
   case $p_tool in
-    mkdir|touch|tee) for a in "${ops[@]}"; do p_write "$a" 1; done ;;
-    rm) for a in "${ops[@]}"; do p_write "$a" 0; done ;;
+    mkdir|touch|tee) p_writes 1 "${ops[@]}" ;;
+    rm) p_writes 0 "${ops[@]}" ;;
     chmod)
       [ ${#ops[@]} -ge 2 ] || p_refuse "chmod needs a mode and a path"
-      for a in "${ops[@]:1}"; do p_write "$a" 1; done ;;
-    mv|cp)
-      [ ${#ops[@]} -ge 2 ] || p_refuse "$p_tool needs a source and a destination"
-      if [ "$p_tool" = mv ]; then for a in "${ops[@]:0:${#ops[@]}-1}"; do p_write "$a" 0; done; fi
-      p_write "${ops[-1]}" 1 ;;
+      p_writes 1 "${ops[@]:1}" ;;
+    mv)
+      [ ${#ops[@]} -ge 2 ] || p_refuse "mv needs a source and a destination"
+      p_writes 0 "${ops[@]:0:${#ops[@]}-1}"
+      p_writes 1 "${ops[-1]}" ;;
+    cp)
+      [ ${#ops[@]} -ge 2 ] || p_refuse "cp needs a source and a destination"
+      p_cp "$rec" "${ops[@]}" ;;
     ln)
+      [ "$sym" = 1 ] || p_refuse "ln without -s makes a hard link, which carries every later write through it out of \
+the case folder (neither oracle makes one)"
       [ ${#ops[@]} -ge 1 ] || p_refuse "ln needs a target"
-      if [ ${#ops[@]} -eq 1 ]; then p_write "$PWD/${ops[0]##*/}" 1; else p_write "${ops[-1]}" 1; fi ;;
+      if [ ${#ops[@]} -eq 1 ]; then p_writes 1 "$PWD/${ops[0]##*/}"
+      elif [ "$nd" = 1 ]; then p_writes 0 "${ops[-1]}"   # -n: a link at the name is replaced, never followed
+      else p_writes 1 "${ops[-1]}"; fi ;;
     mktemp)
       [ ${#ops[@]} -eq 0 ] || p_refuse "mktemp ${ops[0]}: a template is refused (the run's TMPDIR only)"
-      p_write "${TMPDIR:-/tmp}/" 1 ;;
+      p_writes 1 "${TMPDIR:-/tmp}/" ;;
     *) p_refuse "$p_tool is not a tool the guard knows" ;;
   esac
   exec "$P_TOOL" "$@"

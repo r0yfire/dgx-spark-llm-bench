@@ -10,23 +10,35 @@ an effect or start a dummy the same way:
                                                      printed it in the oracle's shell (never this process's own:
                                                      CPython adds LC_CTYPE under the C locale, PEP 538)
   helpers.py dummy -- ARGV                         the dummy itself (PARITY_DUMMY_* in its environment)
+  helpers.py runnable <side> <program>             status 0 when the program is one the harness made (`runnable`),
+                                                     for the env and timeout stubs
 
 A failure of effects or launch is the harness's: it is written to <side>/errors as a `harness:` line (which fails
 the case even while its owner has not landed) and the status is 3.
 
 The record format: one file per call in <side>/trace, named <seconds.microseconds>-<pid>-<n> so the names sort in call
 order, holding fields as `name NUL count NUL value NUL ...`; a pipe's standard input goes beside it in <name>.stdin.
+
+What the harness made goes into <side>/made, one JSON object a line: {"file": physical path, "dev", "ino", "sha256"}
+for a program it wrote (a stub, a guard, a stub node of the tree) and {"link": physical path, "target"} for one of its
+tool links; `runnable` runs nothing else. It is one of the harness's own files, which `writable` keeps from both tools.
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tests.parity import materialize
 
 HELPERS = Path(__file__).resolve()
 REPO_ROOT = HELPERS.parents[3]
@@ -167,13 +179,20 @@ def resolve(text: str, facts: Mapping[str, str]) -> str:
 # ---------------------------------------------------------------- effects
 
 
-def apply_effects(side: Path, effects: Mapping[str, object]) -> None:
-    """Materialize a response's effects: {"create": [entries], "remove": [paths]}, placeholders this side's."""
+def _where(side: Path) -> materialize.Side:
+    """The materialize.Side of a case folder harness.py prepared (from its side.json)."""
     sys.path.insert(0, str(REPO_ROOT))
     from tests.parity import materialize
 
     facts = side_facts(side)
-    where = materialize.Side(Path(facts["{SIDE}"]), Path(facts["{BASE}"]).name, Path(facts["{REPO}"]))
+    return materialize.Side(Path(facts["{SIDE}"]), Path(facts["{BASE}"]).name, Path(facts["{REPO}"]))
+
+
+def apply_effects(side: Path, effects: Mapping[str, object]) -> None:
+    """Materialize a response's effects: {"create": [entries], "remove": [paths]}, placeholders this side's."""
+    where = _where(side)  # (puts the repository on sys.path first)
+    from tests.parity import materialize
+
     remove = effects.get("remove") or []
     create = effects.get("create") or []
     assert isinstance(remove, list) and isinstance(create, list)
@@ -256,14 +275,26 @@ def kill_dummies(side: Path) -> list[tuple[int, str]]:
 
 
 def record_launch(
-    side: Path, argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], pid_file: Path, log: Path
+    side: Path,
+    argv: Sequence[str],
+    *,
+    cwd: Path,
+    env: Mapping[str, str],
+    pid_file: Path,
+    log: Path,
+    tops: Sequence[Path],
 ) -> tuple[int, str]:
-    """A native launch: record it, truncate its log (the shell's `>"$log"`), start a dummy in its place. The PID file,
-    the log and the working folder must be inside the case folder: otherwise nothing is recorded, written or started,
-    and PermissionError (after a `harness:` line in the side's errors)."""
-    for name, path in (("PID file", pid_file), ("log", log), ("working folder", cwd)):
-        if not inside(path, side):
-            harness_error(side, f"a launch's {name} {path} is outside the case folder {side}")
+    """A native launch: record it, truncate its log (the shell's `>"$log"`), start a dummy in its place. The PID file
+    and the log must be where a tool may write (`writable`, in one of `tops`), the working folder inside the case
+    folder: otherwise nothing is recorded, written or started, and PermissionError (after a `harness:` line in the
+    side's errors)."""
+    for name, path, ok in (
+        ("PID file", pid_file, writable(pid_file, side, tops)),
+        ("log", log, writable(log, side, tops)),
+        ("working folder", cwd, inside(cwd, side)),
+    ):
+        if not ok:
+            harness_error(side, f"a launch's {name} {path} is outside the case folder {side} (or one of its own files)")
             raise PermissionError(f"parity: a launch's {name} {path} is outside the case folder")
     write_record(
         side / "trace",
@@ -305,16 +336,88 @@ def inside(path: Path, side: Path, *, follow: bool = True) -> bool:
     return Path(os.path.realpath(side)) in real.parents
 
 
+def writable(path: Path, side: Path, tops: Sequence[Path], *, follow: bool = True) -> bool:
+    """Whether a tool may change `path`: inside the case folder (`inside`, with the same `follow`), and in one of
+    `tops`, the folders a tool writes in (materialize.Side.writable: the state folder, HOME, the working folder and
+    TMPDIR), both as written and physically. The rest of the case folder is the harness's own (stub.conf, side.json,
+    world/, bin/, errors, trace/, state/, pids, made, runner.conf...), read-only to both tools: a write there could
+    turn a guard off."""
+    full = Path.cwd() / path
+    if not inside(full, side, follow=follow):
+        return False
+    real = Path(os.path.realpath(full)) if follow else Path(os.path.realpath(full.parent)) / full.name
+    written = [Path(top) for top in tops]
+    physical = [Path(os.path.realpath(top)) for top in tops]
+    return any(full == top or top in full.parents for top in written) and any(
+        real == top or top in real.parents for top in physical
+    )
+
+
+def _record(side: Path, entry: Mapping[str, object]) -> None:
+    with open(Path(side) / "made", "a") as made:
+        made.write(json.dumps(entry) + "\n")
+
+
+def register_file(side: Path, path: Path) -> None:
+    """Record a program the harness wrote (a stub, a guard, a stub node of the tree): its physical path and its
+    identity (device, inode, the SHA-256 of its bytes), so `runnable` tells it from anything written there later."""
+    real = os.path.realpath(path)
+    info = os.stat(real)
+    digest = hashlib.sha256(Path(real).read_bytes()).hexdigest()
+    _record(side, {"file": real, "dev": info.st_dev, "ino": info.st_ino, "sha256": digest})
+
+
+def register_link(side: Path, link: Path, target: str) -> None:
+    """Record one of the harness's tool links (bin/tools/NAME -> the system's NAME)."""
+    _record(side, {"link": os.path.join(os.path.realpath(link.parent), link.name), "target": target})
+
+
+def made(side: Path) -> tuple[dict[str, dict[str, object]], dict[str, str]]:
+    """What the harness made in the case folder `side`: the programs it wrote (physical path -> identity) and its tool
+    links (physical path -> target). A path recorded again (a stub node an effect wrote anew) keeps its last entry."""
+    files: dict[str, dict[str, object]] = {}
+    links: dict[str, str] = {}
+    with contextlib.suppress(FileNotFoundError):
+        for line in (Path(side) / "made").read_text().splitlines():
+            entry = json.loads(line)
+            if "file" in entry:
+                files[entry["file"]] = entry
+            else:
+                links[entry["link"]] = entry["target"]
+    return files, links
+
+
 def runnable(path: Path, side: Path) -> bool:
-    """Whether a program at `path` may run: inside the case folder in its folder (followed), and the program itself
-    too unless it is one of the harness's own allowed tools (bin/tools/, links to the system's tools by design)."""
+    """Whether the program at `path` may run: only what the harness made. Its folder is inside the case folder
+    (written and physically), and the program is either one of the harness's own tool links, still linking the
+    system tool it was made for (harness.write_tools: a NAME of harness.TOOLS -> world.system_tool(NAME)), or a file
+    the harness wrote, at its physical path and with the identity it had then (`register_file`): a file anything else
+    wrote, copied, renamed there or rewrote in place does not run, nor does any other link (one put into bin/tools, a
+    tool's name linked elsewhere, a link to a stub)."""
     full = Path.cwd() / path
     if not inside(full, side, follow=False):
         return False
-    tools = Path(os.path.realpath(Path(side) / "bin" / "tools"))
-    if full.is_symlink() and Path(os.path.realpath(full.parent)) != tools:
-        return inside(full, side, follow=True)
-    return True
+    try:
+        files, links = made(side)
+    except ValueError, KeyError, TypeError:  # the record is broken: nothing is the harness's
+        return False
+    if full.is_symlink():  # the one kind of link that runs: one of the harness's own tool links, as it made it
+        target = links.get(os.path.join(os.path.realpath(full.parent), full.name))
+        return target is not None and os.readlink(full) == target
+    real = os.path.realpath(full)
+    entry = files.get(real)
+    if entry is None:
+        return False
+    try:
+        info = os.lstat(real)
+        digest = hashlib.sha256(Path(real).read_bytes()).hexdigest()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and [info.st_dev, info.st_ino, digest] == [
+        entry["dev"],
+        entry["ino"],
+        entry["sha256"],
+    ]
 
 
 def harness_error(side: Path, text: str) -> None:
@@ -348,8 +451,11 @@ def main(args: list[str]) -> int:
             pid_file, log, separator, *argv = args[2:]
             assert separator == "--"
             env = parse_env(sys.stdin.buffer.read())
-            record_launch(side, argv, cwd=Path.cwd(), env=env, pid_file=Path(pid_file), log=Path(log))
+            tops = _where(side).writable
+            record_launch(side, argv, cwd=Path.cwd(), env=env, pid_file=Path(pid_file), log=Path(log), tops=tops)
             return 0
+        if command == "runnable":
+            return 0 if runnable(Path(args[2]), side) else 1
         raise ValueError(f"unknown command {command}")
     except Exception as error:  # the harness's own fault: recorded, so the case fails
         if not isinstance(error, PermissionError):  # a refusal has written its own line

@@ -42,9 +42,14 @@ def outside(tmp_path: Path) -> Path:
     return folder
 
 
+def oracle_script(script: str, outside: Path) -> str:
+    """`script` with {OUT} the outside folder and {RM} the system's rm ({SIDE}, {BASE}, {WORK} are the runner's)."""
+    return script.replace("{OUT}", str(outside)).replace("{RM}", world.system_tool("rm"))
+
+
 def oracle_refuses(script: str, tmp_path: Path, outside: Path, scenario: str = "empty-home") -> None:
     before = state(outside)
-    case = cases.Case(scenario=scenario, action="eval", args=(script.replace("{OUT}", str(outside)),))
+    case = cases.Case(scenario=scenario, action="eval", args=(oracle_script(script, outside),))
     with pytest.raises(harness.HarnessError, match="harness: "):
         harness.run_bash(case, tmp_path / "work").check()
     assert state(outside) == before
@@ -81,6 +86,37 @@ WRITER_ESCAPES = {
     "rm through a link": "ln -s {OUT} l && rm -f l/victim",
     "chmod through a link": "ln -s {OUT}/victim lnk && chmod 600 lnk",
     "ln into a linked folder": "ln -s {OUT} l && ln -s /x l/new",
+    "ln -sf onto a link to an outside folder": "ln -s {OUT} l && ln -sf /x l",  # without -n: {OUT}/x
+    # a hard link: neither oracle makes one, and it would carry every later write out past the physical checks
+    "ln (hard) then tee": "ln {OUT}/victim h && tee h < x1.txt",
+    "ln (hard) then chmod": "ln {OUT}/victim h && chmod 600 h",
+    "ln -f (hard) then cp": "ln -f {OUT}/victim h && cp x1.txt h",
+    "ln (hard) then chmod -R": "mkdir -p a && ln {OUT}/victim a/h && chmod -R 600 a",
+    "ln -n (hard)": "ln -n {OUT}/victim h && tee h < x1.txt",
+    "ln -fn (hard)": "ln -fn {OUT}/victim h && tee h < x1.txt",
+    "ln --force (hard)": "ln --force {OUT}/victim h && tee h < x1.txt",
+    # cp writes <folder>/<name> of each source (and, with -r or -a, the tree under it) through a link at each
+    "cp F D/ onto a link in D": "mkdir -p d && ln -s {OUT}/victim d/x1.txt && cp x1.txt d/",
+    "cp F D onto a link in D": "mkdir -p d && ln -s {OUT}/victim d/x1.txt && cp x1.txt d",
+    "cp -f F D/ onto a link in D": "mkdir -p d && ln -s {OUT}/victim d/x1.txt && cp -f x1.txt d/",
+    "cp -p F D/ onto a link in D": "mkdir -p d && ln -s {OUT}/victim d/x1.txt && cp -p x1.txt d/",
+    "cp two sources onto a link in D": "mkdir -p d && ln -s {OUT}/victim d/x1.txt && cp x2.txt x1.txt d/",
+    "cp -r X/. Y/ onto a link in Y": (
+        "mkdir -p a c && cp x1.txt a/victim && ln -s {OUT}/victim c/victim && cp -r a/. c/"
+    ),
+    "cp -a X/. Y/ onto a link in Y": (
+        "mkdir -p a c && cp x1.txt a/victim && ln -s {OUT}/victim c/victim && cp -a a/. c/"
+    ),
+    "cp -r X Y onto a link deeper in Y": (
+        "mkdir -p c/a && ln -s {OUT}/victim c/a/x1.txt && mkdir -p a && cp x1.txt a/ && cp -r a c"
+    ),
+    "cp -r X/. Y/ onto a dangling link in Y": (
+        "mkdir -p a c && cp x1.txt a/ran && ln -s {OUT}/ran c/ran && cp -r a/. c/"
+    ),
+    # a link put into the harness's own tools folder, run through PATH
+    "ln -s into bin/tools": "ln -s {RM} {SIDE}/bin/tools/myrm && myrm {OUT}/victim",
+    "mv a link into bin/tools": "ln -s {RM} l && mv l {SIDE}/bin/tools/myrm && myrm {OUT}/victim",
+    "mv a link over a guard": "ln -s {RM} l && mv l {SIDE}/bin/tools/rm && rm {OUT}/victim",
 }
 
 
@@ -111,6 +147,44 @@ def test_writers_keep_the_oracles_own_forms(tmp_path: Path) -> None:
     assert result.tree["{WORK}/a/log"]["content"] == "y" and result.tree["{WORK}/a/settings.yml"]["change"] == "added"
 
 
+def test_cp_keeps_its_own_forms_over_what_is_already_there(tmp_path: Path) -> None:
+    # spark-llm.sh 1101 and 1790 again, onto a folder that already holds the entries cp writes, beside a link that
+    # points out (a snapshot's /src/... link) which cp does not write; a link in the source is copied as a link
+    script = "\n".join(
+        [
+            "mkdir -p a/sub d c && printf 1 > a/f && printf 2 > a/sub/g && ln -s /src/model.safetensors a/lk",
+            "ln -s /src/model.safetensors d/keep && cp a/f d/ && printf 3 > a/f && cp a/f d/",
+            "ln -s /src/model.safetensors c/keep && cp -r a/. c/ && printf 4 > a/sub/g && cp -r a/. c/",
+        ]
+    )
+    result = harness.run_bash(cases.Case(scenario="empty-home", action="eval", args=(script,)), tmp_path).check()
+    assert result.status == 0, result.describe()
+    tree = result.tree
+    assert tree["{WORK}/d/f"]["content"] == "3" and tree["{WORK}/d/keep"]["target"] == "/src/model.safetensors"
+    assert tree["{WORK}/c/sub/g"]["content"] == "4" and tree["{WORK}/c/lk"]["target"] == "/src/model.safetensors"
+
+
+@pytest.mark.parametrize(
+    ("script", "link", "target"),
+    [
+        ("ln -s {OUT}/victim L && ln -sfn {WORK}/x1.txt L", "{WORK}/L", "{WORK}/x1.txt"),
+        ("ln -s {OUT} L && ln -sfn {BASE} L", "{WORK}/L", "{BASE}"),
+        ("mkdir -p {BASE} && ln -s {OUT} {BASE}/m && ln -sfn {WORK} {BASE}/m", "{BASE}/m", "{WORK}"),
+    ],
+    ids=["over a link to an outside file", "over a link to an outside folder", "the oracle's vm_link form"],
+)
+def test_ln_sfn_replaces_a_link_that_points_out(
+    script: str, link: str, target: str, tmp_path: Path, outside: Path
+) -> None:
+    # -n: the link itself is replaced and nothing is written through it (spark-llm.sh 1190, `ln -sfn "$d" "$(vm_link)"`)
+    before = state(outside)
+    case = cases.Case(scenario="empty-home", action="eval", args=(oracle_script(script, outside),))
+    result = harness.run_bash(case, tmp_path).check()
+    assert result.status == 0, result.describe()
+    assert result.tree[link]["target"] == target
+    assert state(outside) == before
+
+
 # ---------------------------------------------------------------- physical containment on the oracle side
 
 
@@ -136,10 +210,10 @@ def test_the_oracle_side_refuses_what_a_link_inside_would_carry_out(script: str,
 
 def package_side(tmp_path: Path, outside: Path) -> materialize.Side:
     side = materialize.Side(tmp_path / "package")
-    for folder in (side.base / "logs", side.work, side.trace, side.tools):
+    for folder in (side.base / "logs", side.work, side.trace):
         folder.mkdir(parents=True)
+    harness.write_tools(side)  # the allowed tools: the harness's own links out, and its guards
     (side.work / "out").symlink_to(outside)  # a link made inside the case folder that points out
-    (side.tools / "mark").symlink_to(world.system_tool("touch"))  # an allowed tool (a link out, by design)
     return side
 
 
@@ -174,14 +248,15 @@ def test_package_commands_refuse_a_log_folder_or_program_through_a_link_inside(t
     before = state(outside)
 
     with pytest.raises(CommandFailed):
-        commands.run(["mark", str(side.work / "inside-ok")], log=side.work / "out" / "victim")
-    assert commands.query(["mark", "ran"], cwd=side.work / "out").returncode == 126
+        commands.run(["touch", str(side.work / "inside-ok")], log=side.work / "out" / "victim")
+    assert commands.query(["true"], cwd=side.work / "out").returncode == 126
     assert commands.query([str(side.work / "bin" / "touch"), str(outside / "ran")]).returncode == 126
 
     assert state(outside) == before
     assert not (side.work / "inside-ok").exists()
     assert side.errors.read_text().count("harness: ") == 3
-    assert commands.query(["mark", str(side.work / "inside-ok")]).returncode == 0  # the tools' own links still run
+    assert commands.query(["true"]).returncode == 0  # the tools' own links still run
+    assert commands.query(["touch", str(side.work / "inside-ok")]).returncode == 0  # and their guards
 
 
 @pytest.mark.parametrize("through", ["pid_file", "log", "cwd"])

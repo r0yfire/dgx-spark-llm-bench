@@ -16,7 +16,8 @@ from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
 from spark_llm.ports import Quiet
 from spark_llm.settings import Settings
-from tests.parity import cases, harness, materialize, package_runner, trace, world
+from tests.parity import cases, harness, materialize, package_runner, trace
+from tests.parity.stubs import helpers
 
 IMAGE = "ghcr.io/ggml-org/llama.cpp:server-cuda13"
 TF_DIR = "{BASE}/tensorfold"
@@ -214,12 +215,14 @@ def test_package_commands_refuse_a_program_outside_the_case(program: str, tmp_pa
 
 
 def guarded_commands(tmp_path: Path) -> tuple[package_runner.GuardedCommands, materialize.Side]:
-    """GuardedCommands on a case folder whose tools hold `true` and an UNguarded `touch` (to see whether it ran)."""
+    """GuardedCommands on a case folder holding the harness's own tools, and `mark`, a program recorded as the
+    harness's that writes its operand UNguarded (to see whether it ran)."""
     side = materialize.Side(tmp_path / "package")
-    side.tools.mkdir(parents=True)
-    side.work.mkdir()
-    (side.tools / "true").symlink_to(world.system_tool("true"))
-    (side.tools / "mark").symlink_to(world.system_tool("touch"))
+    side.work.mkdir(parents=True)
+    harness.write_tools(side)
+    (side.tools / "mark").write_text('#!/bin/sh\n: > "$1"\n')
+    (side.tools / "mark").chmod(0o755)
+    helpers.register_file(side.root, side.tools / "mark")
     env = Environment({"PATH": str(side.tools)})
     return package_runner.GuardedCommands(SubprocessCommands(env), env, side), side
 
@@ -253,8 +256,7 @@ def test_package_commands_refuse_a_folder_outside_the_case(tmp_path: Path) -> No
 
 def test_package_commands_run_what_resolves_inside_the_case(tmp_path: Path) -> None:
     side = materialize.Side(tmp_path / "package")
-    side.tools.mkdir(parents=True)
-    (side.tools / "true").symlink_to(world.system_tool("true"))
+    harness.write_tools(side)  # the harness's own tool links, recorded as made by it
     env = Environment({"PATH": str(side.tools)})
     commands = package_runner.GuardedCommands(SubprocessCommands(env), env, side)
     assert commands.query(["true"]).returncode == 0
