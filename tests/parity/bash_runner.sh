@@ -1,0 +1,62 @@
+#!/bin/bash
+# bash_runner.sh <case folder> <function> [args...]: run one function of the Bash oracle (tests/oracle/spark-llm.sh)
+# with dry run OFF (unless the case asks for it), on a scenario harness.py has materialized in <case folder>; or, for
+# tests/oracle/aider-polyglot.sh (runner.conf's PARITY_MODE=script), the whole script with its own arguments.
+#
+# It sources the oracle up to its argument parser (the constants and every function, none run), overrides what must
+# not reach the machine, and calls the function. The environment, PATH (the stubs, then the allowed tools), the working
+# folder and the standard streams are set by harness.py; nothing here is exported, so the oracle's programs see exactly
+# the case's environment. (Bash pattern tests on the 120 KB script took 1.5 s a run: the cutting is done in Python.)
+#
+# Overrides (each the smallest that keeps the machine out of the run):
+#   native_launch              recorded (helpers.py launch: the environment the server would get, after the
+#                              oracle's own scrub_env), and a dummy process stands in for the server: its command
+#                              line holds the launched argv, so native_pid's /proc check finds the oracle's marker
+#   command_not_found_handle   an unlisted command is a harness error, never a fall-through to the machine
+#   one line of ps_install     `nvcc=/usr/local/cuda/bin/nvcc` reads the machine outside the state folder: harness.py
+#                              writes the definitions with <case folder>/machine/usr/local/cuda/bin/nvcc there instead
+#                              (a scenario fact, kit machine-cuda), which the harness normalizes back to /usr/local
+#   SCRIPT_DIR, SELF, $0       the oracle's own folder and path (the sourced copy would name the case folder), so
+#                              auth-proxy.py and speedtest.py are found beside the oracle
+#   SECONDS and sleep          the oracle's clock: SECONDS is unset (so it no longer counts real time) and starts at
+#                              0, and `sleep` becomes a function that calls the sleep stub (recorded, returns at once)
+#                              and adds its seconds to SECONDS. Waits and elapsed times are then as deterministic as
+#                              the package's clock (package_runner.WorldClock), which a sleep also advances
+set -u
+umask 022
+PARITY_SIDE=$1
+shift
+. "$PARITY_SIDE/runner.conf"   # PARITY_MODE, PARITY_ORACLE, PARITY_ORACLE_DIR, PARITY_DEFS, PARITY_DRY, PARITY_YES,
+                               # PARITY_PY, PARITY_HELPERS
+PARITY_MACHINE=$PARITY_SIDE/machine
+
+unset SECONDS
+SECONDS=0
+sleep(){ command sleep "$@"; SECONDS=$((SECONDS + ${1%%.*})); }
+command_not_found_handle(){
+  printf 'command not found: %s\n' "$1" >> "$PARITY_SIDE/errors"
+  printf 'bash: %s: command not found\n' "$1" >&2
+  return 127
+}
+BASH_ARGV0=$PARITY_ORACLE
+
+if [ "$PARITY_MODE" = script ]; then   # aider-polyglot.sh: the whole script, with its own argument parser
+  . "$PARITY_ORACLE" "$@"
+  exit
+fi
+
+# spark-llm.sh: its definitions up to its argument parser, with the one rewritten line (harness.oracle_definitions),
+# sourced so they run exactly as the script runs them; then the function.
+. "$PARITY_DEFS"
+SCRIPT_DIR=$PARITY_ORACLE_DIR
+SELF=$PARITY_ORACLE
+DRY=$PARITY_DRY
+YES=$PARITY_YES
+
+native_launch(){   # parity: $1 pid file, $2 log, $3.. command (see the header)
+  local pidf=$1 log=$2; shift 2
+  rm -f "$pidf"
+  ( scrub_env; exec "$PARITY_PY" -I "$PARITY_HELPERS" launch "$PARITY_SIDE" "$pidf" "$log" -- "$@" )
+}
+
+if [ "$1" = eval ]; then shift; eval "$1"; else "$@"; fi

@@ -1,0 +1,7 @@
+name = "low-disk"
+description = """Everything installed, but only 20 GB free: every install that needs more refuses before it changes anything \
+(the DeepSeek sets need only Strata's 5 GB once their files are in place)."""
+kits = ["*"]
+without = ["vf-converted", "img-cybench", "cybench-*", "aider-*", "img-aider"]
+api_key = true
+free_gb = 20

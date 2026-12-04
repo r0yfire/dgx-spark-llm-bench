@@ -1,0 +1,420 @@
+"""Tests of the parity harness itself: the tree materializer, both runners, the comparator and the case list.
+
+The runner tests run the real bash_runner.sh and the real package runner, so they need what the parity tier needs
+(bash 5, GNU tools, /proc): tools/gate.sh runs them on the Spark.
+"""
+
+import os
+import re
+import secrets
+import socket
+import time
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from tests.parity import cases, compare, harness, materialize, package_runner, trace, world
+from tests.parity import scenario as scenarios
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def small_scenario(**fields: object) -> scenarios.Scenario:
+    return scenarios.Scenario.model_validate({"name": "test", "description": "a test scenario", **fields})
+
+
+# ---------------------------------------------------------------- materialize
+
+
+def test_materialize_sparse_file_size_and_mtime(tmp_path: Path) -> None:
+    size = 39_075_714_624  # a DeepSeek shard: 39 GB, written as a sparse file
+    scenario = small_scenario(
+        tree=[
+            {"path": "{BASE}/models/deepseek41/ista-iq2xxs/shard.gguf", "size": size, "mtime": 1_700_000_000},
+            {"path": "{BASE}/models/link.gguf", "type": "symlink", "target": "deepseek41/ista-iq2xxs/shard.gguf"},
+            {"path": "{BASE}/.api_key", "content": "k\n", "mode": "600"},
+            {"path": "{BASE}/venv/bin/hf", "type": "stub"},
+        ]
+    )
+
+    base = materialize.materialize(scenario, tmp_path / "bash")
+
+    shard = base / "models/deepseek41/ista-iq2xxs/shard.gguf"
+    info = shard.stat()
+    assert info.st_size == size
+    assert info.st_blocks * 512 < 1024 * 1024  # sparse: nothing of it is on the disk
+    assert info.st_mtime == 1_700_000_000
+    assert os.readlink(base / "models/link.gguf") == "deepseek41/ista-iq2xxs/shard.gguf"
+    assert (base / "models/link.gguf").stat().st_size == size
+    assert (base / ".api_key").stat().st_mode & 0o777 == 0o600
+    assert os.access(base / "venv/bin/hf", os.X_OK)
+    assert (tmp_path / "bash/work/x1.txt").is_file()
+
+
+def test_materialize_refuses_a_path_outside_the_case(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="outside the case folder"):
+        materialize.materialize(small_scenario(tree=[{"path": "{BASE}/../../escape", "content": "x"}]), tmp_path / "s")
+
+
+def test_snapshot_diff_sees_added_changed_and_removed(tmp_path: Path) -> None:
+    scenario = small_scenario(tree=[{"path": "{BASE}/a", "content": "1"}, {"path": "{BASE}/b", "content": "2"}])
+    side = materialize.Side(tmp_path / "s")
+    materialize.materialize(scenario, side.root)
+    before = materialize.snapshot(side)
+    (side.base / "a").write_text("changed")
+    (side.base / "b").unlink()
+    (side.base / "c").write_text("new")
+
+    found = materialize.diff(before, materialize.snapshot(side))
+
+    assert (sorted(found.added), sorted(found.removed), sorted(found.changed)) == (
+        ["{BASE}/c"],
+        ["{BASE}/b"],
+        ["{BASE}/a"],
+    )
+
+
+# ---------------------------------------------------------------- the runners
+
+
+def installed_case(action: str, *args: str, **variant: str) -> cases.Case:
+    return cases.Case(scenario="installed", action=action, args=tuple(args), env=dict(variant))
+
+
+def test_bash_runner_keeps_argument_boundaries(tmp_path: Path) -> None:
+    # vf_start hands serve.sh its Docker flags as ONE argument of `env`: DOCKER_EXTRA="--label spark-llm=1 -v ..."
+    result = harness.run_bash(installed_case("start", "flashnext-abl", "vllm-flash"), tmp_path)
+
+    envs = [r for r in result.records if r["kind"] == "exec" and r["argv"][0] == "env"]
+    assert len(envs) == 1, result.describe()
+    docker_extra = [arg for arg in envs[0]["argv"] if arg.startswith("DOCKER_EXTRA=")]
+    assert docker_extra == [
+        "DOCKER_EXTRA=--label spark-llm=1 -v {BASE}/models/flashnext-abl-modelopt-nvfp4:/src:ro"
+        " -v {BASE}/vllm-auth:/opt/spark-llm-auth:ro -e VLLM_API_KEY -e PYTHONPATH=/opt/spark-llm-auth"
+    ]
+    serve = [r for r in result.records if r["kind"] == "exec" and r["argv"][0] == "scripts/serve.sh"]
+    assert len(serve) == 1
+    assert serve[0]["env_values"]["DOCKER_EXTRA"] == docker_extra[0].removeprefix("DOCKER_EXTRA=")
+    assert serve[0]["env_values"]["VLLM_API_KEY"] == "{KEY}"
+
+
+def test_bash_runner_keeps_an_extra_argument_with_spaces_and_globs(tmp_path: Path) -> None:
+    # LLAMA_EXTRA is split on whitespace and globbed by the oracle (unquoted): each word is one element of the argv
+    case = installed_case("start", "cybertiel", "llamacpp", LLAMA_EXTRA="--a 'b c'  x*  \"*\"")
+    result = harness.run_bash(case, tmp_path)
+
+    runs = [r for r in result.records if r["kind"] == "exec" and r["argv"][:2] == ["docker", "run"]]
+    assert len(runs) == 1, result.describe()
+    assert runs[0]["argv"][-6:] == ["--a", "'b", "c'", "x1.txt", "x2.txt", '"*"']
+
+
+def test_bash_runner_records_native_launch_env_names(tmp_path: Path) -> None:
+    case = installed_case("start", "flashnext-abl", "velogb10", HF_TOKEN="canary-not-a-token", LC_PARITY="x")
+    result = harness.run_bash(case, tmp_path)
+
+    launches = [r for r in result.records if r["kind"] == "launch"]
+    assert [r["pid_file"] for r in launches] == ["{BASE}/.velogb10.pid", "{BASE}/.velogb10-proxy.pid"]
+    engine, proxy = launches
+    assert engine["argv"][:4] == ["env", "-C", "{BASE}/velogb10/velogb10", "{BASE}/velogb10/velogb10/gb10_inference"]
+    assert proxy["argv"][:4] == ["python3", "-I", "-u", "{REPO}/auth-proxy.py"]
+    for launch in launches:
+        # scrub_env's allow-list of the run's environment: never HF_TOKEN, SPARK_LLM_HOME or PORT
+        assert "HF_TOKEN" not in launch["env"]
+        assert "SPARK_LLM_HOME" not in launch["env"]
+        assert {"PATH", "HOME", "LANG", "LC_PARITY"} <= set(launch["env"])
+        assert launch["env_values"]["LC_PARITY"] == "x"
+    assert engine["log"] == "{BASE}/logs/velogb10-flashnext-abl.log"
+    assert result.status == 0, result.describe()
+
+
+def test_oracle_passes_an_invalid_env_name_to_its_native_servers(tmp_path: Path) -> None:
+    # The fact behind the intentional difference scrub-env-invalid-name: scrub_env cannot unset `a.b`, so it reaches
+    # the server; the comparator tolerates it on the oracle's side only.
+    case = installed_case("start", "flashnext-abl", "velogb10", **{"a.b": "1"})
+    launches = [r for r in harness.run_bash(case, tmp_path).records if r["kind"] == "launch"]
+    assert launches and all("a.b" in launch["env"] for launch in launches)
+
+
+def test_bash_runner_fails_loudly_on_an_unlisted_command(tmp_path: Path) -> None:
+    case = cases.Case(scenario="empty-home", action="eval", args=("nvidia-smi --query-gpu=name",))
+    with pytest.raises(harness.HarnessError, match="nvidia-smi"):
+        harness.run_bash(case, tmp_path).check()
+
+
+def test_bash_runner_fails_loudly_on_a_query_the_world_cannot_answer(tmp_path: Path) -> None:
+    case = cases.Case(scenario="empty-home", action="eval", args=("docker system df",))
+    with pytest.raises(harness.HarnessError, match="no world answer for docker system df"):
+        harness.run_bash(case, tmp_path).check()
+
+
+def test_writing_tools_refuse_a_path_outside_the_case(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me")
+    case = cases.Case(scenario="empty-home", action="eval", args=(f"rm -f {outside}",))
+    with pytest.raises(harness.HarnessError, match="outside the case folder"):
+        harness.run_bash(case, tmp_path / "work").check()
+    assert outside.read_text() == "keep me"
+
+
+def test_bash_runner_time_is_the_sleeps_it_was_asked_for(tmp_path: Path) -> None:
+    # SECONDS no longer counts real time: a sleep (recorded, instant) adds its seconds, as the package's clock does
+    result = harness.run_bash(
+        cases.Case(scenario="empty-home", action="eval", args=("sleep 10; echo $SECONDS",)), tmp_path
+    )
+    assert result.stdout == "10\n"
+    assert result.records == [{"kind": "sleep", "seconds": "10"}]
+
+
+def test_bash_runner_cleans_up_its_dummy_processes(tmp_path: Path) -> None:
+    result = harness.run_bash(cases.Case(scenario="bash-server-running", action="status"), tmp_path)
+
+    assert result.dummies  # the scenario's servers ran as dummies
+    for pid, _ in result.dummies:
+        assert not Path(f"/proc/{pid}").exists() or "dummy" not in Path(f"/proc/{pid}/cmdline").read_text()
+
+
+def test_curl_stub_records_the_request_not_the_key(tmp_path: Path) -> None:
+    case = cases.Case(
+        scenario="installed",
+        action="eval",
+        args=("kcurl -fs --max-time 5 -o /dev/null http://127.0.0.1:8000/v1/models && echo listed",),
+    )
+    result = harness.run_bash(case, tmp_path)
+
+    assert [r for r in result.records if r["kind"] == "http"] == [
+        {
+            "kind": "http",
+            "method": "GET",
+            "url": "http://127.0.0.1:8000/v1/models",
+            "auth": "{KEY}",
+            "content_type": "",
+            "body": "",
+            "timeout": "5",
+            "proxy": "",
+        }
+    ]
+    assert result.stdout == "listed\n"
+    assert result.key
+    written = b"".join(path.read_bytes() for path in (tmp_path / "bash" / "trace").iterdir())
+    assert result.key.encode() not in written  # the key went in on curl's stdin; the record holds {KEY}
+
+
+def test_package_runner_runs_list_with_its_own_environment(tmp_path: Path) -> None:
+    result = package_runner.run(cases.Case(scenario="empty-home", action="list"), tmp_path)
+
+    assert result.status == 0
+    assert result.stdout.startswith("  MODEL          ENGINE      TITLE")
+    assert result.records == []
+
+
+def test_package_side_opens_no_socket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def call_list(argv: list[str], **_: object) -> int:
+        socket.create_connection(("127.0.0.1", 9))
+        return 0
+
+    monkeypatch.setattr(package_runner, "_main", call_list)
+    with pytest.raises(harness.HarnessError, match="opened a socket"):
+        package_runner.run(cases.Case(scenario="empty-home", action="list"), tmp_path).check()
+
+
+def test_package_runner_stops_a_run_that_hangs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def hang(argv: list[str], **_: object) -> int:
+        time.sleep(30)
+        return 0
+
+    monkeypatch.setattr(package_runner, "_main", hang)
+    monkeypatch.setattr(package_runner, "TIMEOUT", 1)
+    with pytest.raises(harness.HarnessError, match="longer than 1 s"):
+        package_runner.run(cases.Case(scenario="empty-home", action="list"), tmp_path)
+
+
+def test_package_files_refuse_a_change_outside_the_case(tmp_path: Path) -> None:
+    side = materialize.Side(tmp_path / "package")
+    side.root.mkdir()
+    files = package_runner.GuardedFiles(side)
+    with pytest.raises(PermissionError):
+        files.write_text(tmp_path / "outside.txt", "x")
+    assert not (tmp_path / "outside.txt").exists()
+    assert "outside the case folder" in side.errors.read_text()
+    assert files.is_executable(Path("/usr/local/cuda/bin/nvcc")) is False  # the case's machine folder, empty here
+
+
+# ---------------------------------------------------------------- the comparator
+
+
+def result(side: str, records: list[dict[str, object]], stdout: str = "") -> trace.Result:
+    return trace.Result(side=side, records=records, stdout=stdout, stderr="", status=0)
+
+
+def query(*argv: str) -> dict[str, object]:
+    return {
+        "kind": "exec",
+        "argv": list(argv),
+        "cwd": "{WORK}",
+        "env": [],
+        "env_values": {},
+        "stdin": "none",
+        "stdout": "pipe",
+        "stderr": "pipe",
+    }
+
+
+def test_compare_flags_extra_and_missing_queries() -> None:
+    bash = result("bash", [query("docker", "info"), query("docker", "image", "inspect", "img")])
+    pkg = result("package", [query("docker", "info"), query("docker", "image", "ls")])
+
+    found = compare.compare(bash, pkg)
+
+    assert not found.ok
+    assert found.only_bash == [query("docker", "image", "inspect", "img")]
+    assert found.only_package == [query("docker", "image", "ls")]
+    assert "docker image inspect img" in found.report() and "docker image ls" in found.report()
+
+
+def test_compare_accepts_equal_runs() -> None:
+    same = [query("docker", "info")]
+    assert compare.compare(result("bash", same, "x\n"), result("package", same, "x\n")).ok
+
+
+def test_compare_flags_order_output_and_status() -> None:
+    bash = result("bash", [query("a"), query("b")], "one\n")
+    pkg = result("package", [query("b"), query("a")], "two\n")
+    pkg.status = 1
+
+    found = compare.compare(bash, pkg)
+
+    assert not found.ok
+    assert found.only_bash == [] and found.only_package == []  # the same calls, in another order
+    assert "order" in found.report() and "stdout" in found.report() and "exit status" in found.report()
+
+
+def test_normalize_masks_key_and_hostip(tmp_path: Path) -> None:
+    key = "sk-local-" + secrets.token_hex(16)
+    side = materialize.Side(tmp_path / "bash")
+    tokens = trace.Tokens.of(side, key=key, pids={"4242": "vg"}, starts={"987654": "vg"})
+    text = f"key {key} at http://{scenarios.HOSTIP}:8000 in {side.base}/x and {side.user}/y, pid 4242 started 987654"
+
+    assert (
+        tokens.normalize(text)
+        == "key {KEY} at http://{HOSTIP}:8000 in {BASE}/x and {HOME}/y, pid {PID:vg} started {START:vg}"
+    )
+    assert key not in tokens.normalize(f"Bearer {key}")
+
+
+def test_intentional_differences_are_machine_readable_and_listed() -> None:
+    source = tomllib.loads(compare.DIFFERENCES.read_text())
+    ids = [item["id"] for item in source["difference"]]
+    assert len(ids) == len(set(ids))
+    assert {"clock-not-date", "http-client-no-proxy", "scrub-env-invalid-name", "two-invalid-settings-order"} <= set(
+        ids
+    )
+    for item in source["difference"]:
+        assert item["reason"] and "tolerates" in item
+    # INTENTIONAL_DIFFERENCES.md is generated from differences.toml and kept in step with it
+    assert (compare.HERE / "INTENTIONAL_DIFFERENCES.md").read_text() == compare.differences_markdown()
+
+
+def test_comparator_fed_by_the_real_runners_agrees_on_list(tmp_path: Path) -> None:
+    case = cases.Case(scenario="installed", action="list")
+    found = compare.compare(harness.run_bash(case, tmp_path / "b"), package_runner.run(case, tmp_path / "p"))
+    assert found.ok, found.report()
+
+
+def test_comparator_fed_by_the_real_runners_reports_the_oracles_queries(tmp_path: Path) -> None:
+    # The package has no status command yet: the comparator must name the oracle's queries it did not make.
+    case = cases.Case(scenario="installed", action="status")
+    found = compare.compare(harness.run_bash(case, tmp_path / "b"), package_runner.run(case, tmp_path / "p"))
+
+    assert not found.ok
+    oracle_only = [" ".join(r["argv"]) for r in found.only_bash if r["kind"] == "exec"]
+    assert "free -g" in oracle_only
+    assert any(argv.startswith("docker ps -a") for argv in oracle_only)
+    assert found.only_package == []
+
+
+# ---------------------------------------------------------------- scenarios
+
+
+def missing_for_all(scenario_name: str, tmp_path: Path) -> dict[str, str]:
+    """The oracle's own missing_for for every build of its MODELS table, run on the materialized scenario."""
+    builds = [f"{model}:{engine}" for model, engine in cases.oracle_builds()]
+    script = "; ".join(f'printf "%s\\036" "$(missing_for {b.split(":")[0]} {b.split(":")[1]})"' for b in builds)
+    found = harness.run_bash(cases.Case(scenario=scenario_name, action="eval", args=(script,)), tmp_path)
+    found.check()
+    answers = found.stdout.split("\x1e")[:-1]
+    assert len(answers) == len(builds), found.describe()
+    return dict(zip(builds, answers, strict=True))
+
+
+def test_installed_scenario_is_installed_for_the_oracle(tmp_path: Path) -> None:
+    missing = missing_for_all("installed", tmp_path)
+    assert {build: text for build, text in missing.items() if text} == {}
+
+
+@pytest.mark.parametrize(
+    ("scenario_name", "broken"),
+    [
+        ("engine-missing", {"tensorfold", "velogb10", "polystrata", "strata", "vllm-flash", "vllm-myllmbox"}),
+        ("image-missing", {"vllm", "llamacpp", "vllm-flash", "vllm-myllmbox", "sglang"}),
+    ],
+)
+def test_broken_scenarios_are_missing_something_for_the_oracle(
+    scenario_name: str, broken: set[str], tmp_path: Path
+) -> None:
+    missing = missing_for_all(scenario_name, tmp_path)
+    for build, text in missing.items():
+        assert bool(text) == (build.split(":")[1] in broken), (build, text)
+
+
+def test_stale_pack_scenario_breaks_only_the_packs(tmp_path: Path) -> None:
+    missing = missing_for_all("stale-pack", tmp_path)
+    stale = {build: text for build, text in missing.items() if text}
+    assert set(stale) == {
+        "flashnext:polystrata",
+        "flashnext-abl:polystrata",
+        "deepseek41:strata",
+        "deepseek41-abl:strata",
+    }
+    assert all("pack of" in text for text in stale.values())
+
+
+def test_every_scenario_loads_and_compiles(tmp_path: Path) -> None:
+    for name in scenarios.names():
+        found = scenarios.load(name)
+        assert found.name == name
+        world.compile_world(cases.Case(scenario=name, action="status"), materialize.Side(tmp_path / name))
+
+
+# ---------------------------------------------------------------- the case list
+
+
+def test_xfail_reason_names_a_task() -> None:
+    every = cases.all_cases()
+    assert len(every) == len({case.id for case in every})
+    for case in every:
+        assert case.owner in cases.TASKS, case.id
+        mark = case.mark()
+        if case.owner in cases.LANDED:
+            assert mark is None, case.id
+        else:
+            assert mark is not None and mark.kwargs["strict"] is True, case.id
+            assert mark.kwargs["raises"] is compare.ParityMismatch
+            assert re.fullmatch(rf"Task {case.owner} \(.+\) has not landed: .+", mark.kwargs["reason"]), case.id
+
+
+def test_cases_run_both_locales() -> None:
+    locales = {case.locale for case in cases.all_cases()}
+    assert locales == {"en_US.UTF-8", "C"}
+
+
+def test_no_variant_sets_two_invalid_engine_values() -> None:
+    for case in cases.all_cases():
+        invalid = [name for name, value in case.env.items() if cases.is_invalid(name, value)]
+        assert len(invalid) <= 1, case.id
+
+
+def test_norecursedirs_keeps_build_and_dist_folders() -> None:
+    options = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
+    assert {"build", "dist", "venv"}.isdisjoint(options["norecursedirs"])
+    assert ".*" in options["norecursedirs"]

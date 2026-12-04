@@ -47,6 +47,9 @@ warn_required_dynamic_aliases = true
 testpaths = ["tests"]
 addopts = "-m 'not spark'"
 strict_markers = true
+# Set explicitly: pytest's default also skips folders named build, dist and venv, so a test folder of that name under
+# tests/ would not be collected, silently.
+norecursedirs = [".*", "*.egg", "_darcs", "CVS", "node_modules", "{arch}"]
 # Set from the folder by tests/conftest.py; tools/gate.sh runs tests/integration and tests/parity on the Spark.
 markers = [
     "integration: tests under tests/integration: real adapters against local stand-ins",

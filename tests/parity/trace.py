@@ -1,0 +1,235 @@
+"""What a run left behind, normalized so the two sides compare: the trace records, the tree's changes, the output.
+
+Record kinds (canonical form, every value normalized):
+
+  exec    {"kind", "argv", "cwd", "env" (names), "env_values" (allow-listed: stubs/helpers.py), "stdin", "stdout",
+           "stderr"} and "stdin_data" when something came in on a pipe. stdout/stderr are where the program's output
+           went:
+           "terminal" (the run's own stdout or stderr), "terminal-stdout" (stderr into the run's stdout, 2>&1),
+           "hidden" (a pipe the tool reads, or /dev/null), or "file:<path>" / "file+:<path>" (a log, appended).
+           stdin is "terminal" (the run's own), "none" (/dev/null), "data" (a pipe or here-document: see
+           stdin_data) or "file:<path>".
+  launch  {"kind", "argv", "cwd", "env", "env_values", "pid_file", "log"}: a native server started.
+  http    {"kind", "method", "url", "auth", "content_type", "body", "timeout", "proxy"}: a request to the model server.
+  sleep   {"kind", "seconds"}.
+
+Placeholders: {BASE} {HOME} {WORK} {REPO} {SIDE} (the side's folders), {KEY} (its API key), {HOSTIP} (the host's
+address in the world), {TS} (the world's clock in any of the oracle's formats), {PID:token} and {START:token} (the
+harness's dummy processes).
+"""
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from tests.parity import materialize
+from tests.parity import scenario as scenarios
+from tests.parity.stubs import helpers
+
+# A timestamp a heredoc of the oracle takes from the real clock (Python's time.strftime("%Y-%m-%dT%H:%M:%S%z")),
+# where the package takes the world's: masked like the world's own instant.
+_ISO_TIME = re.compile(r"\b20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-6][0-9][+-][0-9]{4}\b")
+
+
+class HarnessError(Exception):
+    """The harness or a scenario is wrong (an unlisted command, a query the world cannot answer, a dummy that did
+    not start): a failure even for a case that is expected to fail."""
+
+
+@dataclass(frozen=True)
+class Tokens:
+    """One side's values and the placeholders that replace them."""
+
+    plain: tuple[tuple[str, str], ...]  # (value, placeholder), longest value first
+    pids: Mapping[str, str] = field(default_factory=dict)  # PID -> token
+    starts: Mapping[str, str] = field(default_factory=dict)  # start time -> token
+
+    @classmethod
+    def of(
+        cls,
+        side: materialize.Side,
+        *,
+        key: str | None = None,
+        pids: Mapping[str, str] | None = None,
+        starts: Mapping[str, str] | None = None,
+    ) -> Tokens:
+        values = {value: name for name, value in side.placeholders().items()}
+        values[str(side.root / "machine")] = ""  # the machine overlay (bash_runner.sh): its paths are the machine's
+        if key:
+            values[key] = "{KEY}"
+        values[scenarios.HOSTIP] = "{HOSTIP}"
+        values[scenarios.NOW] = "{TS}"
+        values[scenarios.NOW_STAMP] = "{TS}"
+        plain = tuple(sorted(values.items(), key=lambda item: -len(item[0])))
+        return cls(plain, dict(pids or {}), dict(starts or {}))
+
+    def normalize(self, text: str) -> str:
+        for value, name in self.plain:
+            text = text.replace(value, name)
+        text = _ISO_TIME.sub("{TS}", text)
+        for pid, token in self.pids.items():
+            text = re.sub(rf"(?<![0-9]){re.escape(pid)}(?![0-9])", f"{{PID:{token}}}", text)
+        for start, token in self.starts.items():
+            text = re.sub(rf"(?<![0-9]){re.escape(start)}(?![0-9])", f"{{START:{token}}}", text)
+        return text
+
+    def element(self, text: str) -> str:
+        """One argv element: a dummy's PID alone is its token (as the stubs' lookups see it)."""
+        if text in self.pids:
+            return f"{{PID:{self.pids[text]}}}"
+        return self.normalize(text)
+
+
+def _disposition(raw: str, fd: int, tokens: Tokens) -> str:
+    if raw in ("pipe", "null", "closed"):
+        return "hidden"
+    if raw == ("stdout" if fd == 1 else "stderr"):
+        return "terminal"
+    if raw == "stdout" and fd == 2:
+        return "terminal-stdout"
+    if raw.startswith(("file:", "file+:")):
+        kind, _, path = raw.partition(":")
+        return f"{kind}:{tokens.normalize(path)}"
+    return raw
+
+
+def _stdin(raw: str, tokens: Tokens) -> str:
+    if raw in ("pipe", "heredoc"):
+        return "data"
+    if raw.startswith("file:"):
+        return "file:" + tokens.normalize(raw[5:])
+    return raw
+
+
+def _seconds(text: str) -> str:
+    try:
+        return f"{float(text):g}"
+    except ValueError:
+        return text
+
+
+def canonical(fields: Mapping[str, list[str]], tokens: Tokens) -> dict[str, object]:
+    """A raw record (helpers.read_record) in its canonical, normalized form."""
+    kind = fields["kind"][0]
+    if kind == "http":
+        return {
+            "kind": "http",
+            **{name: tokens.normalize(fields[name][0]) for name in ("method", "url", "auth", "content_type", "body")},
+            "timeout": fields["timeout"][0],
+            "proxy": fields["proxy"][0],
+        }
+    if kind == "sleep" or (kind == "exec" and fields["argv"][0] == "sleep"):
+        seconds = fields["seconds"][0] if kind == "sleep" else " ".join(fields["argv"][1:])
+        return {"kind": "sleep", "seconds": _seconds(seconds)}
+    pairs = fields.get("envv", [])
+    values = {pairs[i]: tokens.normalize(pairs[i + 1]) for i in range(0, len(pairs), 2)}
+    record: dict[str, object] = {
+        "kind": kind,
+        "argv": [tokens.element(arg) for arg in fields["argv"]],
+        "cwd": tokens.normalize(fields["cwd"][0]),
+        "env": sorted(fields.get("env", [])),
+        "env_values": dict(sorted(values.items())),
+    }
+    if kind == "launch":
+        record["pid_file"] = tokens.normalize(fields["pid_file"][0])
+        record["log"] = tokens.normalize(fields["log"][0])
+        return record
+    record["stdin"] = _stdin(fields["stdin"][0], tokens)
+    if "stdin_data" in fields:
+        record["stdin_data"] = tokens.normalize(fields["stdin_data"][0])
+    record["stdout"] = _disposition(fields["stdout"][0], 1, tokens)
+    record["stderr"] = _disposition(fields["stderr"][0], 2, tokens)
+    return record
+
+
+def describe(record: Mapping[str, object]) -> str:
+    """One line for a report."""
+    kind = record["kind"]
+    if kind == "http":
+        return f"http {record['method']} {record['url']} (auth {record['auth']})"
+    if kind == "sleep":
+        return f"sleep {record['seconds']}"
+    argv = record["argv"]
+    assert isinstance(argv, list)
+    return f"{kind} {' '.join(str(arg) for arg in argv)}"
+
+
+@dataclass
+class Result:
+    """One side's run, normalized: its trace, its tree's changes, its output and exit status."""
+
+    side: str
+    records: list[dict[str, object]]
+    stdout: str
+    stderr: str
+    status: int
+    tree: dict[str, dict[str, object]] = field(default_factory=dict)  # path -> {"change", ...item}
+    errors: list[str] = field(default_factory=list)  # harness errors (bash side) / unanswered calls (package side)
+    key: str | None = None
+    dummies: list[tuple[int, str]] = field(default_factory=list)
+
+    def check(self) -> Result:
+        """Raise HarnessError when the run hit a harness problem: on the oracle's side every one is (the scenario or
+        the harness is wrong); on the package's side only a broken harness is (an unanswered call is a difference)."""
+        problems = self.errors if self.side == "bash" else [e for e in self.errors if e.startswith("harness:")]
+        if problems:
+            raise HarnessError(f"{self.side} side: " + "; ".join(problems) + "\n" + self.describe())
+        return self
+
+    def describe(self) -> str:
+        lines = [f"[{self.side}] exit status {self.status}"]
+        lines += [f"  {describe(record)}" for record in self.records]
+        lines += [f"  stdout| {line}" for line in self.stdout.splitlines()]
+        lines += [f"  stderr| {line}" for line in self.stderr.splitlines()]
+        lines += [f"  tree  | {path}: {item}" for path, item in self.tree.items()]
+        lines += [f"  error | {error}" for error in self.errors]
+        return "\n".join(lines)
+
+
+def read_key(side: materialize.Side) -> str | None:
+    path = side.base / ".api_key"
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    return text.split()[0] if text.split() else None
+
+
+def tokens_for(side: materialize.Side) -> Tokens:
+    pids = {str(pid): token for pid, _, token in helpers.dummies(side.root)}
+    starts = {start: token for _, start, token in helpers.dummies(side.root)}
+    return Tokens.of(side, key=read_key(side), pids=pids, starts=starts)
+
+
+def collect(side_name: str, side: materialize.Side, before: Mapping[str, materialize.Item], status: int) -> Result:
+    """Read what a run left in `side`'s case folder (after it ended, before the dummies are killed)."""
+    tokens = tokens_for(side)
+    records = [canonical(helpers.read_record(path), tokens) for path in helpers.record_names(side.trace)]
+    changes = materialize.diff(before, materialize.snapshot(side))
+    tree: dict[str, dict[str, object]] = {}
+    for path, item in changes.added.items():
+        tree[tokens.normalize(path)] = {"change": "added", **_shown(item, tokens)}
+    for path, item in changes.removed.items():
+        tree[tokens.normalize(path)] = {"change": "removed", **_shown(item, tokens)}
+    for path, (_, item) in changes.changed.items():
+        tree[tokens.normalize(path)] = {"change": "changed", **_shown(item, tokens)}
+    errors = side.errors.read_text().splitlines() if side.errors.exists() else []
+    return Result(
+        side=side_name,
+        records=records,
+        stdout=tokens.normalize(side.out.read_text(errors="replace")),
+        stderr=tokens.normalize(side.err.read_text(errors="replace")),
+        status=status,
+        tree=dict(sorted(tree.items())),
+        errors=[tokens.normalize(error) for error in errors],
+        key=read_key(side),
+    )
+
+
+def _shown(item: materialize.Item, tokens: Tokens) -> dict[str, object]:
+    shown = item.shown()
+    for name in ("content", "target"):
+        value = shown.get(name)
+        if isinstance(value, str):
+            shown[name] = tokens.normalize(value)
+    return shown

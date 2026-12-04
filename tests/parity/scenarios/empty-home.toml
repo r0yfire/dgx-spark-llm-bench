@@ -1,0 +1,4 @@
+name = "empty-home"
+description = """A fresh machine: no state folder at all (a fresh install), Docker installed with no image, the CUDA \
+toolkit in /usr/local/cuda."""
+kits = ["machine-cuda"]

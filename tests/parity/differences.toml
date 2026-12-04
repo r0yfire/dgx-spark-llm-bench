@@ -1,0 +1,52 @@
+# The intentional differences between the Bash oracle and the package: the one place the comparator (compare.py)
+# reads them from. INTENTIONAL_DIFFERENCES.md is generated from this file (compare.differences_markdown();
+# test_harness.py checks the two agree). Each entry says exactly what it tolerates, on which side:
+#   records        records of that side that are dropped before comparing (fields given must all match; `argv0` is
+#                  the program's name)
+#   record_fields  fields blanked in that side's matching records
+#   env_names      environment names (a regular expression) dropped from that side's matching records
+#   tree           paths (fnmatch) of that side's tree changes that are not compared
+# An entry with none of them tolerates nothing: it documents a difference the cases avoid, and says how.
+
+[[difference]]
+id = "clock-not-date"
+reason = """`started` in .active.json (and the timestamped names of speed and Cybench results) come from the package's \
+clock, where the oracle runs `date +%Y-%m-%dT%H:%M:%S%z` (and `date +%Y%m%d-%H%M%S`). The world's `date` answers \
+and the package's clock give the same instant, which both sides' normalization masks as {TS}; only the oracle makes \
+the `date` query."""
+[difference.tolerates]
+side = "bash"
+records = [{ kind = "exec", argv0 = "date" }]
+
+[[difference]]
+id = "http-client-no-proxy"
+reason = """The package's HTTP client (urllib, no proxy handler) never uses a proxy for its requests to the model \
+server, where the oracle's curl honors http_proxy, all_proxy and ALL_PROXY for its local probes, and would send the \
+API key through that proxy. The curl stub records the proxy curl would use; the package's requests have none."""
+[difference.tolerates]
+side = "bash"
+record_fields = [{ kind = "http", field = "proxy" }]
+
+[[difference]]
+id = "scrub-env-invalid-name"
+reason = """An inherited variable whose name is not a valid shell identifier (for example `a.b=1`) survives the \
+oracle's scrub_env (compgen -e does not list it, and unset would refuse it), so a native server the oracle starts \
+gets it; the package's Environment.scrubbed keeps only the allow-list, so its servers do not."""
+[difference.tolerates]
+side = "bash"
+env_names = [{ kind = "launch", pattern = '^(?![A-Za-z_][A-Za-z0-9_]*$)' }]
+
+[[difference]]
+id = "two-invalid-settings-order"
+reason = """With two invalid engine settings at once, the package reports the first in registry order (the engines' \
+order, then each engine's declared settings), the oracle the first in check_options' own order. Nothing is \
+tolerated: every parity variant sets at most one invalid value (test_no_variant_sets_two_invalid_engine_values)."""
+[difference.tolerates]
+
+[[difference]]
+id = "bench-lock"
+reason = """The package takes a lock, {BASE}/.bench.lock (flock), for install, start and every benchmark, so two runs \
+never overlap; the oracle has none. The lock file the package creates is not compared."""
+[difference.tolerates]
+side = "package"
+tree = ["{BASE}/.bench.lock"]

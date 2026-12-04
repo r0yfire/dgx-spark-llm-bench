@@ -1,0 +1,12 @@
+name = "stale-pack"
+description = """Everything installed, but the pack stamps of the two Flash-Next PolyStrata builds and of both DeepSeek \
+sets name another pack (an older pinned commit or other pack options): their packs must be made again."""
+kits = ["*"]
+without = ["vf-converted", "img-cybench", "cybench-*", "aider-*", "img-aider"]
+api_key = true
+tree = [
+    { path = "{BASE}/polystrata-data/packs/flashnext/.spark-llm-pack", content = "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00003.gguf --compat-bf16\n" },
+    { path = "{BASE}/polystrata-data/packs/flashnext-abl/.spark-llm-pack", content = "Qwen3.8-Flash-Next-Uncensored-IQ3_XXS-00001-of-00002.gguf \n" },
+    { path = "{BASE}/models/deepseek41/ista-iq2xxs/pack/.spark-llm-pack", content = "strata 0000000000000000000000000000000000000000\n" },
+    { path = "{BASE}/models/deepseek41/atomic-iq2xxs/pack/.spark-llm-pack", content = "strata 0000000000000000000000000000000000000000\n" },
+]

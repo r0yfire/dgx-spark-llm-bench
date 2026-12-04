@@ -1,0 +1,238 @@
+# shellcheck shell=bash
+# The core of every stub, sourced by a thin script that sets P_SIDE (the case folder of one side) and P_KIND: `path`
+# for a command found on PATH (docker, git, curl...), `tree` for an executable the tools call by its path inside the
+# state tree (an engine's interpreter, a recipe's script).
+#
+# It records the call into $P_SIDE/trace (format: helpers.py) and answers it from the compiled world (world.py):
+#   - real tools the world lists as `real` run as themselves, unrecorded (python3 heredocs, sha256sum of a small file);
+#   - `env` and `timeout` are recorded, then run as themselves;
+#   - curl to the model server becomes an `http` record answered from the world's HTTP table;
+#   - git rev-parse HEAD and git status --porcelain read the checkout's .git folder in the tree;
+#   - sleep only records;
+#   - anything else is looked up by its argv (normalized: this side's folders, key and dummy PIDs as placeholders), its
+#     working folder and its stdin; a call the world cannot answer is a harness error ($P_SIDE/errors), exit 127.
+# Variables are P_* and p_* and never exported, so nothing of the stub reaches the programs it runs.
+
+. "$P_SIDE/stub.conf"
+. "$P_SIDE/world/world.sh"
+
+p_argv=("$0" "$@")
+if [ "$P_KIND" = path ]; then p_argv[0]=${0##*/}; fi
+p_name=${p_argv[0]##*/}
+
+# ---------------------------------------------------------------- normalization (the same as trace.Tokens)
+p_tok_names=("${P_TOK_NAMES[@]}")
+p_tok_values=("${P_TOK_VALUES[@]}")
+if [ -s "$P_BASE/.api_key" ]; then
+  p_k=$(<"$P_BASE/.api_key"); p_k=${p_k%%[[:space:]]*}
+  if [ -n "$p_k" ]; then p_tok_names+=('{KEY}'); p_tok_values+=("$p_k"); fi
+fi
+declare -A p_pid=()
+if [ -f "$P_SIDE/pids" ]; then
+  while read -r p_a p_b p_c; do p_pid[$p_a]=$p_c; done < "$P_SIDE/pids"
+fi
+p_norm(){ local s=$1 i; for i in "${!p_tok_values[@]}"; do s=${s//"${p_tok_values[i]}"/"${p_tok_names[i]}"}; done; P_N=$s; }
+p_nargv=()
+for p_e in "${p_argv[@]}"; do
+  if [[ $p_e =~ ^[0-9]+$ ]] && [ -n "${p_pid[$p_e]+x}" ]; then p_nargv+=("{PID:${p_pid[$p_e]}}")
+  else p_norm "$p_e"; p_nargv+=("$P_N"); fi
+done
+p_norm "$PWD"; p_cwd=$P_N
+
+# ---------------------------------------------------------------- where its standard streams go
+p_cat(){ local x=""; IFS= read -r -d '' x < "$1" || true; printf '%s' "$x"; }
+p_disp(){   # $1 fd -> P_D: closed, null, pipe, stdout, stderr, terminal (the run's stdin), tty, file:PATH, file+:PATH
+  local f=/proc/$$/fd/$1 fl=0 k v target
+  if [ ! -e "$f" ]; then P_D=closed
+  elif [ "$f" -ef /dev/null ]; then P_D=null
+  elif [ -p "$f" ]; then P_D=pipe
+  elif [ "$f" -ef "$P_OUT" ]; then P_D=stdout
+  elif [ "$f" -ef "$P_ERRF" ]; then P_D=stderr
+  elif [ "$f" -ef "$P_IN" ]; then P_D=terminal
+  elif [ -t "$1" ]; then P_D=tty
+  elif [ -f "$f" ]; then
+    while read -r k v; do if [ "$k" = flags: ]; then fl=$v; fi; done < "/proc/$$/fdinfo/$1"
+    target=$("${P_REAL_BIN[readlink]}" "$f")
+    case $target in
+      *" (deleted)") P_D=heredoc ;;   # bash's here-document in a temporary file: read like a pipe
+      *) p_norm "$target"; if (( 8#$fl & 8#2000 )); then P_D="file+:$P_N"; else P_D="file:$P_N"; fi ;;
+    esac
+  else P_D=other; fi
+}
+p_disp 0; p_in=$P_D; if [ "$p_in" = null ]; then p_in=none; fi
+p_disp 1; p_out=$P_D
+p_disp 2; p_err=$P_D
+
+# ---------------------------------------------------------------- the world's tables
+p_lookup(){   # $1 table name, $2 stdin qualifier ("" when it cannot be used) -> P_ID; status 1 when nothing matches
+  local -n p_tbl=$1
+  local p_sq=$2 p_n p_k p_q
+  local -a p_quals=()
+  if [ -n "$p_sq" ]; then p_quals+=("$p_cwd"$'\x1d'"$p_sq"); fi
+  p_quals+=("$p_cwd"$'\x1d*')
+  if [ -n "$p_sq" ]; then p_quals+=($'*\x1d'"$p_sq"); fi
+  p_quals+=($'*\x1d*')
+  local IFS=$'\x1f'
+  p_k="${p_nargv[*]}"$'\x1e='
+  for p_q in "${p_quals[@]}"; do
+    if [ -n "${p_tbl["$p_k"$'\x1d'"$p_q"]+x}" ]; then P_ID=${p_tbl["$p_k"$'\x1d'"$p_q"]}; return 0; fi
+  done
+  for ((p_n = ${#p_nargv[@]}; p_n >= 1; p_n--)); do
+    p_k="${p_nargv[*]:0:p_n}"$'\x1e*'
+    for p_q in "${p_quals[@]}"; do
+      if [ -n "${p_tbl["$p_k"$'\x1d'"$p_q"]+x}" ]; then P_ID=${p_tbl["$p_k"$'\x1d'"$p_q"]}; return 0; fi
+    done
+  done
+  P_ID=""
+  return 1
+}
+p_error(){ printf '%s\n' "$*" >> "$P_ERRORS"; }
+
+case $p_in in pipe|heredoc) p_sq=pipe ;; *) p_sq=$p_in ;; esac   # a real program's answer: any pipe
+if p_lookup P_R "$p_sq"; then exec "${P_REAL_BIN[$p_name]}" "${p_argv[@]:1}"; fi
+
+# what came in on a pipe (or a here-document): read it all, it is part of the call
+p_data=""
+p_has_data=0
+if [ "$p_in" = pipe ] || [ "$p_in" = heredoc ]; then
+  IFS= read -r -d '' p_data || true
+  p_has_data=1
+  p_norm "$p_data"; p_sq="data:$P_N"
+fi
+
+# ---------------------------------------------------------------- the record
+p_names=(); p_vals=()
+mapfile -d '' p_envs < "/proc/$$/environ"
+for p_e in "${p_envs[@]}"; do
+  p_v=${p_e%%=*}
+  case " $P_SHELL_ADDED " in *" $p_v "*) continue ;; esac
+  p_names+=("$p_v")
+  if [[ " $P_KEEP_NAMES " == *" $p_v "* ]]; then p_vals+=("$p_v" "${p_e#*=}"); continue; fi
+  for p_x in "${P_KEEP_PREFIXES[@]}"; do
+    if [[ $p_v == "$p_x"* ]]; then p_vals+=("$p_v" "${p_e#*=}"); break; fi
+  done
+done
+p_t=${EPOCHREALTIME/,/.}
+p_rec="$P_TRACE/$p_t-$$-0"
+p_write(){   # $1.. extra fields (name count values...)
+  {
+    printf '%s\0' argv "${#p_argv[@]}" "${p_argv[@]}" cwd 1 "$PWD"
+    printf '%s\0' env "${#p_names[@]}"; if [ ${#p_names[@]} -gt 0 ]; then printf '%s\0' "${p_names[@]}"; fi
+    printf '%s\0' envv "${#p_vals[@]}"; if [ ${#p_vals[@]} -gt 0 ]; then printf '%s\0' "${p_vals[@]}"; fi
+    printf '%s\0' stdin 1 "$p_in" stdout 1 "$p_out" stderr 1 "$p_err"
+    printf '%s\0' "$@"
+  } > "$p_rec"
+  if [ "$p_has_data" = 1 ]; then printf '%s' "$p_data" > "$p_rec.stdin"; fi
+}
+
+# ---------------------------------------------------------------- curl to the model server: an http record
+p_curl(){
+  local i=1 a url="" method="" out="" wfmt="" fail=0 body="" have_body=0 maxt="" ctype="" auth=none cfg=""
+  local proxy="" host h id d n=0 count code
+  local -a hdrs=()
+  while [ "$i" -lt "${#p_argv[@]}" ]; do
+    a=${p_argv[i]}
+    case $a in
+      -K|--config) cfg=${p_argv[i+1]}; i=$((i + 2)) ;;
+      -o|--output) out=${p_argv[i+1]}; i=$((i + 2)) ;;
+      -w|--write-out) wfmt=${p_argv[i+1]}; i=$((i + 2)) ;;
+      -X|--request) method=${p_argv[i+1]}; i=$((i + 2)) ;;
+      -H|--header) hdrs+=("${p_argv[i+1]}"); i=$((i + 2)) ;;
+      -d|--data|--data-raw) body=${p_argv[i+1]}; have_body=1; i=$((i + 2)) ;;
+      -m|--max-time) maxt=${p_argv[i+1]}; i=$((i + 2)) ;;
+      -C|--connect-timeout|--speed-limit|--speed-time|-Y|-y) i=$((i + 2)) ;;
+      --*) i=$((i + 1)) ;;
+      -*) if [[ $a == *f* ]]; then fail=1; fi; i=$((i + 1)) ;;
+      *) url=$a; i=$((i + 1)) ;;
+    esac
+  done
+  h=${url#*://}; h=${h%%/*}; host=${h%:*}
+  case " $P_LOCAL_HOSTS " in *" $host "*) ;; *) return 0 ;; esac   # a download: an ordinary exec
+  if [ "$cfg" = - ]; then
+    local line
+    while IFS= read -r line; do
+      if [[ $line =~ ^header\ =\ \"(.*)\"$ ]]; then hdrs+=("${BASH_REMATCH[1]}"); fi
+    done <<< "$p_data"
+  fi
+  for a in "${hdrs[@]}"; do
+    case ${a,,} in
+      "authorization: bearer "*) p_norm "${a:22}"; auth=$P_N ;;
+      "content-type: "*) ctype=${a:14} ;;
+    esac
+  done
+  if [ -z "$method" ]; then if [ "$have_body" = 1 ]; then method=POST; else method=GET; fi; fi
+  if [[ $url == http://* ]]; then proxy=${http_proxy:-${all_proxy:-${ALL_PROXY:-}}}; else proxy=${https_proxy:-${HTTPS_PROXY:-${all_proxy:-${ALL_PROXY:-}}}}; fi
+  local np=${no_proxy:-${NO_PROXY:-}}
+  if [ -n "$proxy" ] && { [ "$np" = "*" ] || [[ ",$np," == *",$host,"* ]]; }; then proxy=""; fi
+  p_norm "$url"; local nurl=$P_N
+  p_norm "$body"; local nbody=$P_N
+  p_has_data=0   # curl's config (the key) is not kept: the record holds {KEY} as its auth
+  {
+    printf '%s\0' kind 1 http method 1 "$method" url 1 "$nurl" auth 1 "$auth" content_type 1 "$ctype"
+    printf '%s\0' body 1 "$nbody" timeout 1 "$maxt" proxy 1 "$proxy"
+  } > "$p_rec"
+  id=${P_H["$method $nurl $auth"]-}
+  if [ -z "$id" ]; then
+    p_error "no world answer for http $method $nurl (auth $auth)"
+    code=0
+  else
+    d="$P_WORLD/h/$id"; count=$(<"$d/n")
+    if [ -f "$P_STATE/h$id" ]; then n=$(<"$P_STATE/h$id"); fi
+    printf '%s' $((n + 1)) > "$P_STATE/h$id"
+    if (( n >= count )); then n=$((count - 1)); fi
+    code=$(<"$d/$n.status")
+  fi
+  if [ "$code" = 0 ]; then
+    if [ -n "$wfmt" ]; then printf '%s' "${wfmt//'%{http_code}'/000}"; fi
+    exit 7
+  fi
+  if [ "$fail" = 1 ] && [ "$code" -ge 400 ]; then
+    if [ -n "$wfmt" ]; then printf '%s' "${wfmt//'%{http_code}'/$code}"; fi
+    exit 22
+  fi
+  if [ -n "$out" ] && [ "$out" != /dev/null ]; then p_cat "$d/$n.body" > "$out"
+  elif [ -z "$out" ]; then p_cat "$d/$n.body"; fi
+  if [ -n "$wfmt" ]; then printf '%s' "${wfmt//'%{http_code}'/$code}"; fi
+  exit 0
+}
+if [ "$p_name" = curl ]; then p_curl; fi
+
+p_write kind 1 exec
+
+# ---------------------------------------------------------------- answers from the tree or the world
+if [ "$p_name" = sleep ]; then exit 0; fi
+if p_lookup P_RR "$p_sq"; then exec "${P_REAL_BIN[$p_name]}" "${p_argv[@]:1}"; fi
+if [ "$p_name" = git ]; then
+  p_i=1; p_dir=$PWD
+  while [ "$p_i" -lt "${#p_argv[@]}" ]; do
+    case ${p_argv[p_i]} in
+      -C) p_dir=${p_argv[p_i+1]}; if [[ $p_dir != /* ]]; then p_dir=$PWD/$p_dir; fi; p_i=$((p_i + 2)) ;;
+      -c) p_i=$((p_i + 2)) ;;
+      *) break ;;
+    esac
+  done
+  p_sub="${p_argv[*]:p_i}"
+  if [ "$p_sub" = "rev-parse HEAD" ] || [ "$p_sub" = "status --porcelain" ]; then
+    if [ ! -f "$p_dir/.git/HEAD" ]; then
+      printf 'fatal: not a git repository (or any of the parent directories): .git\n' >&2; exit 128
+    fi
+    if [ "$p_sub" = "rev-parse HEAD" ]; then p_cat "$p_dir/.git/HEAD"
+    elif [ -f "$p_dir/.git/PORCELAIN" ]; then p_cat "$p_dir/.git/PORCELAIN"; fi
+    exit 0
+  fi
+fi
+if ! p_lookup P_W "$p_sq"; then
+  p_error "no world answer for ${p_nargv[*]} (cwd $p_cwd, stdin ${p_sq:-none})"
+  printf 'parity stub: no world answer for %s\n' "${p_argv[*]}" >&2
+  exit 127
+fi
+p_d="$P_WORLD/a/$P_ID"
+p_count=$(<"$p_d/n")
+p_i=0
+if [ -f "$P_STATE/a$P_ID" ]; then p_i=$(<"$P_STATE/a$P_ID"); fi
+printf '%s' $((p_i + 1)) > "$P_STATE/a$P_ID"
+if (( p_i >= p_count )); then p_i=$((p_count - 1)); fi
+if [ -f "$p_d/$p_i.fx" ]; then "$P_PY" -I "$P_HELPERS" effects "$P_SIDE" "$p_d/$p_i.fx"; fi
+if [ -s "$p_d/$p_i.out" ]; then p_cat "$p_d/$p_i.out"; fi
+if [ -s "$p_d/$p_i.err" ]; then p_cat "$p_d/$p_i.err" >&2; fi
+exit "$(<"$p_d/$p_i.status")"

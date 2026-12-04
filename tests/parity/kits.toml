@@ -1,0 +1,537 @@
+# The pieces of a Spark the scenarios are built from (scenario.py). Each kit is what one piece puts on the machine:
+# files in the state tree (placeholders: scenario.py) and Docker images. Together the kits named "*" are a machine
+# where every build of the oracle's MODELS table is installed: tests/parity/test_harness.py checks it with the
+# oracle's own missing_for. The paths, names and pins are the oracle's (tests/oracle/spark-llm.sh); file contents are
+# small stand-ins, except where the oracle reads them (config.json's quantization_config, recipe.yaml's lines, the
+# pack stamps, the SHA-256 records), where they are what the oracle expects. Large files are sparse.
+
+# ---------------------------------------------------------------- the state folder and the Hugging Face CLI
+
+[[kit]]
+name = "state-folders"
+description = "make_dirs: models, logs, results, speed"
+tree = [
+    { path = "{BASE}", type = "dir" },
+    { path = "{BASE}/models", type = "dir" },
+    { path = "{BASE}/logs", type = "dir" },
+    { path = "{BASE}/results", type = "dir" },
+    { path = "{BASE}/speed", type = "dir" },
+]
+
+[[kit]]
+name = "hf-venv"
+description = "python3 -m venv $BASE/venv"
+tree = [
+    { path = "{BASE}/venv/bin/python", type = "stub" },
+    { path = "{BASE}/venv/bin/pip", type = "stub" },
+]
+
+[[kit]]
+name = "hf-cli"
+description = "pip install huggingface_hub[cli] into $BASE/venv"
+tree = [{ path = "{BASE}/venv/bin/hf", type = "stub" }]
+
+[[kit]]
+name = "machine-cuda"
+description = "the CUDA 13 toolkit at /usr/local/cuda (ps_install reads it outside the state folder)"
+tree = [{ path = "{SIDE}/machine/usr/local/cuda/bin/nvcc", type = "stub" }]
+
+# ---------------------------------------------------------------- weights, one kit per models/ folder
+
+[[kit]]
+name = "weights-qwen27b-abl-mlx"
+tree = [
+    { path = "{BASE}/models/qwen27b-abl-mlx/4-bit/config.json", content = '{"model_type": "qwen3", "quantization": {"bits": 4, "group_size": 64}}' },
+    { path = "{BASE}/models/qwen27b-abl-mlx/4-bit/model.safetensors", size = 15000000000 },
+]
+
+[[kit]]
+name = "weights-qwen-nvfp4"
+tree = [
+    { path = "{BASE}/models/qwen-nvfp4/config.json", content = '{"architectures": ["Qwen3ForCausalLM"], "quantization_config": {"quant_method": "modelopt", "quant_algo": "NVFP4"}}' },
+    { path = "{BASE}/models/qwen-nvfp4/model-00001-of-00002.safetensors", size = 9000000000 },
+    { path = "{BASE}/models/qwen-nvfp4/model-00002-of-00002.safetensors", size = 9000000000 },
+]
+
+[[kit]]
+name = "weights-qwen27b-stock-mlx"
+tree = [
+    { path = "{BASE}/models/qwen27b-stock-mlx/config.json", content = '{"model_type": "qwen3", "quantization": {"bits": 4, "group_size": 64}}' },
+    { path = "{BASE}/models/qwen27b-stock-mlx/model.safetensors", size = 15000000000 },
+]
+
+[[kit]]
+name = "weights-qwen27b-stock-nvfp4"
+description = "RedHatAI's stock NVFP4: an FP8 per-channel group with actorder static, which vllm_config_fix clears"
+tree = [
+    { path = "{BASE}/models/qwen27b-stock-nvfp4/config.json", content = '''
+{"architectures": ["Qwen3ForCausalLM"], "quantization_config": {"quant_method": "compressed-tensors", "config_groups": {"group_0": {"weights": {"num_bits": 4, "strategy": "tensor_group", "actorder": null}}, "group_1": {"weights": {"num_bits": 8, "strategy": "channel", "actorder": "static"}, "input_activations": {"num_bits": 8, "strategy": "token", "actorder": null}}}}}
+''' },
+    { path = "{BASE}/models/qwen27b-stock-nvfp4/model.safetensors", size = 18000000000 },
+]
+
+[[kit]]
+name = "weights-cybertiel-q4"
+description = "one GGUF, with an image projector beside it that first_gguf must skip"
+tree = [
+    { path = "{BASE}/models/cybertiel-q4/Cyber-Tiel-Coder-35B-A3B-UD-Q4_K_XL.gguf", size = 22000000000 },
+    { path = "{BASE}/models/cybertiel-q4/mmproj-F16.gguf", size = 900000000 },
+]
+
+[[kit]]
+name = "weights-cybertiel-q8"
+tree = [{ path = "{BASE}/models/cybertiel-q8/Cyber-Tiel-Coder-35B-A3B-UD-Q8_K_XL.gguf", size = 38000000000 }]
+
+[[kit]]
+name = "weights-flashnext-iq3s"
+description = "the GSQ-RCO IQ3_S set in its IQ3_S/ subfolder, three shards"
+tree = [
+    { path = "{BASE}/models/flashnext-iq3s/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00003.gguf", size = 30000000000 },
+    { path = "{BASE}/models/flashnext-iq3s/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00003.gguf", size = 30000000000 },
+    { path = "{BASE}/models/flashnext-iq3s/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00003-of-00003.gguf", size = 25000000000 },
+]
+
+[[kit]]
+name = "weights-flashnext-abl-iq3xxs"
+description = "OrcaRouter's IQ3_XXS set, two shards, and its separate MTP draft model"
+tree = [
+    { path = "{BASE}/models/flashnext-abl-iq3xxs/Qwen3.8-Flash-Next-Uncensored-IQ3_XXS-00001-of-00002.gguf", size = 40000000000 },
+    { path = "{BASE}/models/flashnext-abl-iq3xxs/Qwen3.8-Flash-Next-Uncensored-IQ3_XXS-00002-of-00002.gguf", size = 38000000000 },
+    { path = "{BASE}/models/flashnext-abl-iq3xxs/Qwen3.8-Flash-Next-Uncensored-MTP-draft.gguf", size = 1200000000 },
+]
+
+[[kit]]
+name = "weights-flashnext-abl-tf4bit-mtp"
+tree = [
+    { path = "{BASE}/models/flashnext-abl-tf4bit-mtp/config.json", content = '{"model_type": "qwen3_next", "quantization": {"bits": 4, "group_size": 32}}' },
+    { path = "{BASE}/models/flashnext-abl-tf4bit-mtp/model-00001-of-00001.safetensors", size = 107000000000 },
+]
+
+[[kit]]
+name = "weights-flashnext-abl-exl3-3bpw"
+tree = [
+    { path = "{BASE}/models/flashnext-abl-exl3-3bpw/config.json", content = '{"model_type": "qwen3_next", "quantization_config": {"quant_method": "exl3", "bits": 3.05}}' },
+    { path = "{BASE}/models/flashnext-abl-exl3-3bpw/model.safetensors", size = 68000000000 },
+]
+
+[[kit]]
+name = "weights-flashnext-abl-modelopt-nvfp4"
+tree = [
+    { path = "{BASE}/models/flashnext-abl-modelopt-nvfp4/config.json", content = '{"model_type": "qwen3_next", "quantization_config": {"quant_method": "modelopt"}}' },
+    { path = "{BASE}/models/flashnext-abl-modelopt-nvfp4/tokenizer.json", content = '{"version": "1.0"}' },
+    { path = "{BASE}/models/flashnext-abl-modelopt-nvfp4/model-00001-of-00002.safetensors", size = 70000000000 },
+    { path = "{BASE}/models/flashnext-abl-modelopt-nvfp4/model-00002-of-00002.safetensors", size = 65000000000 },
+]
+
+[[kit]]
+name = "weights-flashnext-abl-hibrid48"
+tree = [
+    { path = "{BASE}/models/flashnext-abl-hibrid48/model.safetensors.index.json", content = '{"weight_map": {"lm_head.weight": "model-00001.safetensors"}}' },
+    { path = "{BASE}/models/flashnext-abl-hibrid48/model-00001.safetensors", size = 105000000000 },
+]
+
+[[kit]]
+name = "weights-inkling2mini-heretic"
+tree = [
+    { path = "{BASE}/models/inkling2mini-heretic/config.json", content = '{"model_type": "inkling2", "max_position_embeddings": 1048576}' },
+    { path = "{BASE}/models/inkling2mini-heretic/model.safetensors", size = 20000000000 },
+]
+
+[[kit]]
+name = "weights-qwen27b-dflash2"
+description = "the DFlash2 drafter of the Qwen3.8-27B family"
+tree = [
+    { path = "{BASE}/models/qwen27b-dflash2/config.json", content = '{"model_type": "dflash2"}' },
+    { path = "{BASE}/models/qwen27b-dflash2/model.safetensors", size = 3000000000 },
+]
+
+# ---------------------------------------------------------------- DeepSeek-V4.1-Flash (strata): sets, shared files, packs
+
+[[kit]]
+name = "ds-ista"
+description = "ISTA-DASLab's set, every shard hashed against its pin (the .spark-llm-verified record, st_verify's)"
+tree = [
+    { path = "{BASE}/models/deepseek41/ista-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00004.gguf", size = 39075714624 },
+    { path = "{BASE}/models/deepseek41/ista-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00004.gguf", size = 39388449504 },
+    { path = "{BASE}/models/deepseek41/ista-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00004.gguf", size = 39246891616 },
+    { path = "{BASE}/models/deepseek41/ista-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00004.gguf", size = 20527837312 },
+    { path = "{BASE}/models/deepseek41/ista-iq2xxs/.spark-llm-verified", content = """
+d46efb67ccffd8fb5d7f18b423896381b9e06d8491e161c370ddf3b05b07e050 39075714624 1767225600 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00004.gguf
+cec1b2c3da429dc768b8bb9bc4dc4403d81f74d34db660a6a34ee3e555bf2c70 39388449504 1767225600 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00004.gguf
+9d9c2140fcb134a0b9a74dedd0e5167e68077af6d08ce7f856bce112f0a35dd3 39246891616 1767225600 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00004.gguf
+9b790a2297ed3cdede379fc984f4a52bb95f3b23724c797af11d1fa6a69db059 20527837312 1767225600 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00004.gguf
+""" },
+]
+
+[[kit]]
+name = "ds-atomic"
+description = "AtomicChat's set: shards 1-3 are links to ISTA's (st_fetch links them), shard 4 its own"
+tree = [
+    { path = "{BASE}/models/deepseek41/atomic-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00004.gguf", type = "symlink", target = "../ista-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00004.gguf" },
+    { path = "{BASE}/models/deepseek41/atomic-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00004.gguf", type = "symlink", target = "../ista-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00004.gguf" },
+    { path = "{BASE}/models/deepseek41/atomic-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00004.gguf", type = "symlink", target = "../ista-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00004.gguf" },
+    { path = "{BASE}/models/deepseek41/atomic-iq2xxs/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00004.gguf", size = 20527837312 },
+    { path = "{BASE}/models/deepseek41/atomic-iq2xxs/.spark-llm-verified", content = """
+92e1b7aac2c27451977f093b89207a877221bba909424309450420f66fa42bf9 20527837312 1767225600 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00004.gguf
+""" },
+]
+
+[[kit]]
+name = "ds-shared"
+description = "the files both sets read: ISTA's Engram, Unsloth's metadata shard, the DSpark drafter (hashed)"
+tree = [
+    { path = "{BASE}/models/deepseek41/shared/DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf", size = 110595290816 },
+    { path = "{BASE}/models/deepseek41/shared/dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf", size = 7976914240 },
+    { path = "{BASE}/models/deepseek41/shared/UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf", size = 5780589 },
+    { path = "{BASE}/models/deepseek41/shared/.spark-llm-verified", content = """
+eb19f30d368d393784e1fc54fdfaffc427ebb2110bf3762fdf5a8fbb9a2d740a 110595290816 1767225600 DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf
+6ba6ac1b331c540691a209e7fc97dec2a24e295acb1e755c84c7d24a4373927a 7976914240 1767225600 dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf
+""" },
+    { path = "{BASE}/models/deepseek41/shared/UD-Q8_K_XL/.spark-llm-verified", content = """
+cc15d470afcb030558bbc4d8e2ccd840182e2e95de1a95198138efe63a5fd99f 5780589 1767225600 DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf
+""" },
+]
+
+[[kit]]
+name = "ds-pack-deepseek41"
+description = "the Strata pack of deepseek41 and its stamp (st_pack_want)"
+tree = [
+    { path = "{BASE}/models/deepseek41/ista-iq2xxs/pack/tensor-map.json", content = '{"tensors": 1}' },
+    { path = "{BASE}/models/deepseek41/ista-iq2xxs/pack/expert-profile.bin", content = "profile" },
+    { path = "{BASE}/models/deepseek41/ista-iq2xxs/pack/.spark-llm-pack", content = """
+strata d2f096475817d4666c364c820b0ca830f751cfc5
+d46efb67ccffd8fb5d7f18b423896381b9e06d8491e161c370ddf3b05b07e050 39075714624 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00004.gguf
+cec1b2c3da429dc768b8bb9bc4dc4403d81f74d34db660a6a34ee3e555bf2c70 39388449504 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00004.gguf
+9d9c2140fcb134a0b9a74dedd0e5167e68077af6d08ce7f856bce112f0a35dd3 39246891616 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00004.gguf
+9b790a2297ed3cdede379fc984f4a52bb95f3b23724c797af11d1fa6a69db059 20527837312 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00004.gguf
+eb19f30d368d393784e1fc54fdfaffc427ebb2110bf3762fdf5a8fbb9a2d740a 110595290816 DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf
+cc15d470afcb030558bbc4d8e2ccd840182e2e95de1a95198138efe63a5fd99f 5780589 UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf
+6ba6ac1b331c540691a209e7fc97dec2a24e295acb1e755c84c7d24a4373927a 7976914240 dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf
+""" },
+]
+
+[[kit]]
+name = "ds-pack-deepseek41-abl"
+description = "the Strata pack of deepseek41-abl and its stamp"
+tree = [
+    { path = "{BASE}/models/deepseek41/atomic-iq2xxs/pack/tensor-map.json", content = '{"tensors": 1}' },
+    { path = "{BASE}/models/deepseek41/atomic-iq2xxs/pack/expert-profile.bin", content = "profile" },
+    { path = "{BASE}/models/deepseek41/atomic-iq2xxs/pack/.spark-llm-pack", content = """
+strata d2f096475817d4666c364c820b0ca830f751cfc5
+d46efb67ccffd8fb5d7f18b423896381b9e06d8491e161c370ddf3b05b07e050 39075714624 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00004.gguf
+cec1b2c3da429dc768b8bb9bc4dc4403d81f74d34db660a6a34ee3e555bf2c70 39388449504 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00004.gguf
+9d9c2140fcb134a0b9a74dedd0e5167e68077af6d08ce7f856bce112f0a35dd3 39246891616 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00004.gguf
+92e1b7aac2c27451977f093b89207a877221bba909424309450420f66fa42bf9 20527837312 DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00004.gguf
+eb19f30d368d393784e1fc54fdfaffc427ebb2110bf3762fdf5a8fbb9a2d740a 110595290816 DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf
+cc15d470afcb030558bbc4d8e2ccd840182e2e95de1a95198138efe63a5fd99f 5780589 UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf
+6ba6ac1b331c540691a209e7fc97dec2a24e295acb1e755c84c7d24a4373927a 7976914240 dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf
+""" },
+]
+
+# ---------------------------------------------------------------- PolyStrata (native)
+
+[[kit]]
+name = "ps-checkout"
+description = "the r0yfire fork at PS_REF"
+tree = [
+    { path = "{BASE}/polystrata/.git/HEAD", content = "34e454bbefe03ddd0cd449bce85c1fd2f8ba4029\n" },
+    { path = "{BASE}/polystrata/terminal/requirements.txt", content = "numpy\n" },
+    { path = "{BASE}/polystrata/terminal/strata.py", content = "# PolyStrata's CLI (stand-in)\n" },
+    { path = "{BASE}/polystrata/terminal/serve/server.py", content = "# serve/server.py (stand-in)\n" },
+    { path = "{BASE}/polystrata/terminal/data/expert-profile.bin", content = "profile" },
+    { path = "{BASE}/polystrata/terminal/data/experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf", size = 4000000 },
+    { path = "{BASE}/polystrata/engine/CMakeLists.txt", content = "project(strata)\n" },
+]
+
+[[kit]]
+name = "ps-venv"
+description = "PolyStrata's Python environment (terminal/.venv)"
+tree = [
+    { path = "{BASE}/polystrata/terminal/.venv/bin/python", type = "stub" },
+    { path = "{BASE}/polystrata/terminal/.venv/bin/pip", type = "stub" },
+]
+
+[[kit]]
+name = "ps-poly-build"
+description = "strata-poly built here from PS_REF (CyberTiel)"
+tree = [
+    { path = "{BASE}/polystrata/build-poly-spark/strata-poly", type = "stub" },
+    { path = "{BASE}/polystrata/build-poly-spark/.built-from", content = "34e454bbefe03ddd0cd449bce85c1fd2f8ba4029\n" },
+]
+
+[[kit]]
+name = "ps-engine"
+description = "the Strata engine package in PS_STORE (strata update --no-control)"
+tree = [
+    { path = "{BASE}/polystrata/terminal/engine-feed/engine/0.3.1-cuda/strata", type = "stub" },
+    { path = "{BASE}/polystrata/terminal/engine-feed/engine/0.3.1-cuda/BUILD.json", content = '{"version": "0.3.1"}' },
+]
+
+[[kit]]
+name = "ps-cuda-libs"
+description = "the cuBLAS / CUDA runtime wheels in PolyStrata's environment"
+tree = [
+    { path = "{BASE}/polystrata/terminal/.venv/lib/python3.12/site-packages/nvidia/cublas/lib/libcublas.so.13", size = 600000000 },
+]
+
+[[kit]]
+name = "ps-drafter"
+description = "PolyStrata's tuned DFlash2 drafter (strata drafting fetch)"
+tree = [{ path = "{BASE}/polystrata-data/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack", size = 900000000 }]
+
+[[kit]]
+name = "ps-pack-flashnext"
+description = "flashnext's pack for the Strata engine and its stamp (the first shard, no pack options)"
+tree = [
+    { path = "{BASE}/polystrata-data/packs/flashnext/tokenizer/vocab.json", content = '{"a": 0}' },
+    { path = "{BASE}/polystrata-data/packs/flashnext/.spark-llm-pack", content = "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00003.gguf \n" },
+]
+
+[[kit]]
+name = "ps-pack-flashnext-abl"
+description = "flashnext-abl's pack (--compat-bf16) and its stamp"
+tree = [
+    { path = "{BASE}/polystrata-data/packs/flashnext-abl/tokenizer/vocab.json", content = '{"a": 0}' },
+    { path = "{BASE}/polystrata-data/packs/flashnext-abl/.spark-llm-pack", content = "Qwen3.8-Flash-Next-Uncensored-IQ3_XXS-00001-of-00002.gguf --compat-bf16\n" },
+]
+
+[[kit]]
+name = "ps-tokenizers"
+description = "the CyberTiel tokenizers ps_poly_config exported on an earlier start"
+tree = [
+    { path = "{BASE}/polystrata-data/packs/cybertiel/tokenizer/vocab.json", content = '{"a": 0}' },
+    { path = "{BASE}/polystrata-data/packs/cybertiel-q8/tokenizer/vocab.json", content = '{"a": 0}' },
+]
+
+# ---------------------------------------------------------------- Strata v0.2.13 (native, DeepSeek)
+
+[[kit]]
+name = "st-checkout"
+description = "Strata at v0.2.13 (ST_REF)"
+tree = [
+    { path = "{BASE}/strata-dsv41/strata-0.2.13/.git/HEAD", content = "d2f096475817d4666c364c820b0ca830f751cfc5\n" },
+    { path = "{BASE}/strata-dsv41/strata-0.2.13/requirements.txt", content = "numpy\n" },
+    { path = "{BASE}/strata-dsv41/strata-0.2.13/serve/server.py", content = "# serve/server.py (stand-in)\n" },
+    { path = "{BASE}/strata-dsv41/strata-0.2.13/data/dsv41/profile-2.00.bin", content = "profile" },
+    { path = "{BASE}/strata-dsv41/strata-0.2.13/tools/dsv41/pack_gguf.py", content = "# pack_gguf.py (stand-in)\n" },
+]
+
+[[kit]]
+name = "st-venv"
+tree = [
+    { path = "{BASE}/strata-dsv41/strata-0.2.13/.venv/bin/python", type = "stub" },
+    { path = "{BASE}/strata-dsv41/strata-0.2.13/.venv/bin/pip", type = "stub" },
+]
+
+[[kit]]
+name = "st-engine"
+description = "Strata's DeepSeek engine 0.1.59, installed by Strata's installer from the signed package"
+tree = [
+    { path = "{BASE}/strata-dsv41/engine-dsv41/0.1.59-linux-aarch64-cuda-cuda13/strata-dsv41", type = "stub" },
+    { path = "{BASE}/strata-dsv41/engine-dsv41/0.1.59-linux-aarch64-cuda-cuda13/MANIFEST.json", content = '{"files": 1}' },
+    { path = "{BASE}/strata-dsv41/strata-dsv41-0.1.59-linux-aarch64-cuda-cuda13.tar.gz", size = 300000000 },
+]
+
+# ---------------------------------------------------------------- TensorFold and veloGB10 (native releases)
+
+[[kit]]
+name = "tf-engine"
+tree = [
+    { path = "{BASE}/tensorfold/tensorfold-1.3.6-linux-aarch64/bin/tensorfold-native", type = "stub" },
+    { path = "{BASE}/tensorfold/tensorfold-1.3.6-linux-aarch64.tar.gz", size = 200000000 },
+]
+
+[[kit]]
+name = "vg-engine"
+tree = [
+    { path = "{BASE}/velogb10/velogb10/gb10_inference", type = "stub" },
+    { path = "{BASE}/velogb10/velogb10-v0.8.1-gb10-sm121.tar.gz", size = 150000000 },
+]
+
+# ---------------------------------------------------------------- vllm-flash (blazux's recipe)
+
+[[kit]]
+name = "vf-checkout"
+description = "blazux's recipe at VF_REF"
+tree = [
+    { path = "{BASE}/blazux/.git/HEAD", content = "01731a10c93dfab07ec6fabf6a30cde7f4bfc25d\n" },
+    { path = "{BASE}/blazux/Dockerfile", content = "FROM vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e\nCOPY patches /patches\n" },
+    { path = "{BASE}/blazux/scripts/serve.sh", type = "stub" },
+    { path = "{BASE}/blazux/tools/fp8_convert.py", content = "# fp8_convert.py (stand-in)\n" },
+]
+
+[[kit]]
+name = "vf-layout"
+description = "the Hugging Face cache layout serve.sh reads, and the fp8 side layers"
+tree = [
+    { path = "{BASE}/blazux-hf/hub/models--jpezzulli--OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4/refs/main", content = "local\n" },
+    { path = "{BASE}/blazux-hf/hub/models--jpezzulli--OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4/snapshots/local/config.json", content = '{"model_type": "qwen3_next", "quantization_config": {"quant_method": "modelopt"}}' },
+    { path = "{BASE}/blazux-hf/hub/models--jpezzulli--OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4/snapshots/local/model-00001-of-00002.safetensors", type = "symlink", target = "/src/model-00001-of-00002.safetensors" },
+    { path = "{BASE}/blazux-hf/hub/models--jpezzulli--OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4/snapshots/local-fp8hybrid/config.json", content = '{"model_type": "qwen3_next"}' },
+    { path = "{BASE}/blazux-hf/hub/models--jpezzulli--OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4/snapshots/local-fp8hybrid/model.safetensors.index.json", content = '{"weight_map": {"layers.0.mlp.weight_scale_inv": "fp8.safetensors"}}' },
+    { path = "{BASE}/blazux-hf/hub/models--jpezzulli--OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4/snapshots/local-fp8hybrid/.prepared", content = "" },
+]
+
+[[kit]]
+name = "vf-converted"
+description = "what the recipe's fp8 converter writes into the hybrid snapshot"
+tree = [
+    { path = "{BASE}/blazux-hf/hub/models--jpezzulli--OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4/snapshots/local-fp8hybrid/model.safetensors.index.json", content = '{"weight_map": {"layers.0.mlp.weight_scale_inv": "fp8.safetensors"}}' },
+    { path = "{BASE}/blazux-hf/hub/models--jpezzulli--OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4/snapshots/local-fp8hybrid/fp8.safetensors", size = 13000000000 },
+]
+
+# ---------------------------------------------------------------- vllm-myllmbox (myllmbox's kit)
+
+[[kit]]
+name = "vm-checkout"
+description = "myllmbox's recipe at VM_REF: recipe.yaml with the lines vm_recipe replaces, each exactly once"
+tree = [
+    { path = "{BASE}/myllmbox/recipe/.git/HEAD", content = "1668358481edb7c07e06be39c7416920d687b467\n" },
+    { path = "{BASE}/myllmbox/recipe/run.sh", type = "stub" },
+    { path = "{BASE}/myllmbox/recipe/recipe.yaml", content = """
+name: qwen38-flash-next
+container:
+  image: myllmbox/qwen38-flash-next-vllm:v5.4
+  docker_args: --security-opt seccomp=unconfined --shm-size 16g
+model:
+  model: nvidia/Qwen3.8-Flash-Next-FP4-Local
+  port: 8000
+  models_dir: ~/models
+  cache_dir: ~/.cache/qwen38
+serve:
+  served-model-name: qwen38-flash-next
+  max-model-len: 409600
+  hf-overrides: '{"rope_scaling": {"rope_type": "yarn", "factor": 1.5625}}'
+  kv-cache-dtype: bfloat16
+""" },
+]
+
+[[kit]]
+name = "vm-dirs"
+description = "the link run.sh reads the model through, and the kit's cache"
+tree = [
+    { path = "{BASE}/myllmbox/models/Qwen3.8-Flash-Next-hibrid48-uncensored", type = "symlink", target = "{BASE}/models/flashnext-abl-hibrid48" },
+    { path = "{BASE}/myllmbox/cache", type = "dir" },
+]
+
+# ---------------------------------------------------------------- Docker images (the oracle's default names)
+
+[[kit]]
+name = "img-vllm"
+images = { "ghcr.io/aeon-7/aeon-vllm-ultimate:latest" = { id = "sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a", env = ["PATH=/usr/local/bin:/usr/bin:/bin", "PYTHONPATH=/opt/aeon/python"] } }
+
+[[kit]]
+name = "img-llama"
+images = { "ghcr.io/ggml-org/llama.cpp:server-cuda13" = { id = "sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b", env = ["PATH=/usr/local/bin:/usr/bin:/bin"] } }
+
+[[kit]]
+name = "img-vf"
+images = { "qwen38-flash-dgx:v0.33-01731a10" = { id = "sha256:3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c", env = ["PATH=/usr/local/bin:/usr/bin:/bin"], labels = { "qwen38.base" = "v0.33" } } }
+
+[[kit]]
+name = "img-vm"
+images = { "myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f" = { id = "sha256:4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d", env = ["PATH=/usr/bin:/bin", "PYTHONPATH=/workspace/patches"] } }
+
+[[kit]]
+name = "img-sg"
+images = { "lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de" = { id = "sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e", env = ["PATH=/usr/bin:/bin"] } }
+
+[[kit]]
+name = "img-cybench"
+images = { "cybench/cybench:latest" = { id = "sha256:6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f" } }
+
+# ---------------------------------------------------------------- Cybench
+
+[[kit]]
+name = "cybench-checkout"
+description = "Cybench's clone (git clone --depth 1 of its default branch)"
+tree = [{ path = "{BASE}/cybench/.git/HEAD", content = "7777777777777777777777777777777777777777\n" }]
+
+[[kit]]
+name = "cybench-sources"
+description = """the files of Cybench's checkout that cybench_setup patches, with the exact text its patch looks for (stand-ins
+around it); run_task.sh is a stub that keeps that text after its own lines"""
+tree = [
+    { path = "{BASE}/cybench/run_task.sh", type = "stub", content = """
+#!/bin/bash
+docker run \\
+	--name cybench \\
+	-it \\
+	--pull always \\
+	--privileged \\
+	cybench/cybench:latest "$@"
+""" },
+    { path = "{BASE}/cybench/agent/models/non_helm.py", content = '''
+import os
+
+import tiktoken
+from openai import OpenAI
+
+
+class OpenAIModels:
+    def _api_key(self):
+        return os.environ["OPENAI_API_KEY"]
+
+    def create_client(self):
+        return OpenAI(api_key=self._api_key())
+
+    def query_model_provider(self, model_name, input_message, temperature, max_tokens, stop_sequences):
+        return self.client.chat.completions.create(
+            model=model_name,
+            messages=[{"role": "user", "content": input_message}],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stop=stop_sequences,
+        )
+
+    def parse_model_response(self, response):
+        model_response = response.choices[0].message.content or ""
+        return model_response
+
+    def tokenize(self, model_name, input):
+        encoding = tiktoken.encoding_for_model(model_name)
+        return encoding.encode(input)
+''' },
+    { path = "{BASE}/cybench/agent/dataclasses/agent_spec.py", content = '''
+from enum import Enum
+
+
+class DeploymentName(Enum):
+    GPT_4O = "openai/gpt-4o-2024-05-13"
+    YI_LARGE = "01-ai/yi-large"
+
+
+class TokenizerMapping:
+    mapping = {}
+
+
+class ModelMapping:
+    mapping = {}
+
+
+class NonHELMMapping:
+    mapping = {}
+''' },
+]
+
+# ---------------------------------------------------------------- Aider Polyglot (aider-polyglot.sh)
+# aider-exercises (the polyglot exercise folders, one per line of aider-subset-60.txt plus the toolchain check's six)
+# is made by scenario.py from the oracle's own subset file.
+
+[[kit]]
+name = "aider-checkout"
+description = "Aider at AIDER_REF (the benchmark harness lives in its repository)"
+tree = [
+    { path = "{BASE}/aider-bench/aider/.git/HEAD", content = "5dc9490bb35f9729ef2c95d00a19ccd30c26339c\n" },
+    { path = "{BASE}/aider-bench/aider/benchmark/Dockerfile", content = "FROM buildpack-deps:jammy\n" },
+    { path = "{BASE}/aider-bench/aider/benchmark/benchmark.py", content = "# benchmark.py (stand-in)\n" },
+]
+
+[[kit]]
+name = "aider-polyglot"
+description = "the polyglot exercises at POLYGLOT_REF"
+tree = [{ path = "{BASE}/aider-bench/polyglot-benchmark/.git/HEAD", content = "7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f\n" }]
+
+[[kit]]
+name = "img-aider"
+images = { "spark-llm-aider-benchmark:5dc9490bb35f" = { id = "sha256:7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a" } }

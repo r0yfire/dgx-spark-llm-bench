@@ -1,0 +1,231 @@
+"""Preparing a side's case folder and running the Bash oracle in it (bash_runner.sh). package_runner.py runs the
+package in the same kind of folder; compare.py compares the two Results.
+
+Safety: each side gets its own temporary case folder; the oracle's PATH holds only the stubs and the allowed tools
+(the writing ones behind a guard that refuses any path outside the case folder); HOME, SPARK_LLM_HOME and TMPDIR are
+inside the case folder; the dummy processes are the harness's own and are killed by PID, start time and command line.
+"""
+
+import contextlib
+import functools
+import json
+import secrets
+import shlex
+import subprocess
+import sys
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from tests.parity import materialize, trace, world
+from tests.parity import scenario as scenarios
+from tests.parity.stubs import helpers
+from tests.parity.trace import HarnessError, Result
+
+if TYPE_CHECKING:
+    from tests.parity.cases import Case
+
+__all__ = ["HarnessError", "Prepared", "case_env", "prepare", "run_bash"]
+
+HERE = Path(__file__).resolve().parent
+RUNNER = HERE / "bash_runner.sh"
+GUARD = HERE / "stubs" / "guard.sh"
+BASH = "/bin/bash"
+TIMEOUT = 120
+
+# The allowed real tools: deterministic text and file-system programs the oracle runs on the case's own tree.
+# The writing ones run behind stubs/guard.sh. Everything else the oracle calls is a stub (world.stub_names).
+TOOLS = (
+    "awk",
+    "basename",
+    "cat",
+    "comm",
+    "cut",
+    "dirname",
+    "du",
+    "find",
+    "grep",
+    "head",
+    "id",
+    "ls",
+    "paste",
+    "readlink",
+    "realpath",
+    "sed",
+    "sort",
+    "stat",
+    "tail",
+    "tr",
+    "uniq",
+    "wc",
+    "true",
+    "false",
+)
+GUARDED = ("chmod", "cp", "ln", "mkdir", "mktemp", "mv", "rm", "tee", "touch")
+REAL_BIN = ("python3", "sha256sum", "env", "timeout", "readlink")
+
+
+@dataclass(frozen=True)
+class Prepared:
+    side: materialize.Side
+    before: Mapping[str, materialize.Item]
+    env: dict[str, str]
+
+
+def case_env(case: Case, side: materialize.Side) -> dict[str, str]:
+    """The environment both tools run with: nothing of the test process's own."""
+    env = {
+        "PATH": f"{side.stubs}:{side.tools}",
+        "HOME": str(side.user),
+        "SPARK_LLM_HOME": str(side.base),
+        "LANG": case.locale,
+        "TMPDIR": str(side.root / "tmp"),
+        "USER": "parity",
+        "LOGNAME": "parity",
+        "SHELL": "/bin/bash",
+    }
+    return env | {name: side.resolve(value) for name, value in case.env.items()}
+
+
+def _stub_conf(side: materialize.Side, side_name: str, case: Case) -> str:
+    tokens = trace.Tokens.of(side)
+    names = " ".join(shlex.quote(name) for _, name in tokens.plain)
+    values = " ".join(shlex.quote(value) for value, _ in tokens.plain)
+    bind = side.resolve(case.env.get("BIND", "0.0.0.0")) or "0.0.0.0"
+    real = " ".join(f"[{name}]={shlex.quote(world.system_tool(name))}" for name in REAL_BIN)
+    lines = [
+        f"P_SIDE_NAME={side_name}",
+        f"P_BASE={shlex.quote(str(side.base))}",
+        f"P_OUT={shlex.quote(str(side.out))}",
+        f"P_ERRF={shlex.quote(str(side.err))}",
+        f"P_IN={shlex.quote(str(side.input))}",
+        f"P_TRACE={shlex.quote(str(side.trace))}",
+        f"P_WORLD={shlex.quote(str(side.world))}",
+        f"P_STATE={shlex.quote(str(side.state))}",
+        f"P_ERRORS={shlex.quote(str(side.errors))}",
+        f"P_PY={shlex.quote(sys.executable)}",
+        f"P_HELPERS={shlex.quote(str(helpers.HELPERS))}",
+        f"declare -A P_REAL_BIN=({real})",
+        f"P_TOK_NAMES=({names})",
+        f"P_TOK_VALUES=({values})",
+        f"P_KEEP_NAMES={shlex.quote(' '.join(sorted(helpers.ENV_VALUE_NAMES)))}",
+        f"P_KEEP_PREFIXES=({' '.join(helpers.ENV_VALUE_PREFIXES)})",
+        f"P_SHELL_ADDED={shlex.quote(' '.join(sorted(helpers.SHELL_ADDED)))}",
+        f"P_LOCAL_HOSTS={shlex.quote(' '.join(['127.0.0.1', 'localhost', bind, scenarios.HOSTIP]))}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _bin(side: materialize.Side, scenario: scenarios.Scenario) -> None:
+    for name in world.stub_names(scenario):
+        path = side.stubs / name
+        path.write_text(materialize.stub_script(side, "path"))
+        path.chmod(0o755)
+    for name in TOOLS:
+        (side.tools / name).symlink_to(world.system_tool(name))
+    for name in GUARDED:
+        path = side.tools / name
+        path.write_text(
+            f"#!/bin/bash\nP_SIDE={shlex.quote(str(side.root))}\nP_TOOL={shlex.quote(world.system_tool(name))}\n"
+            f". {shlex.quote(str(GUARD))}\n"
+        )
+        path.chmod(0o755)
+
+
+def prepare(case: Case, root: Path, side_name: str, repo: Path) -> Prepared:
+    """Materialize the case's scenario under `root` for one side, compile its world, start its servers' dummies."""
+    scenario = case.scenario_spec()
+    side = materialize.Side(root, case.home_name, repo)
+    materialize.materialize(scenario, root, home_name=case.home_name, repo=repo)
+    (root / "tmp").mkdir()
+    for path in (side.out, side.err):
+        path.write_bytes(b"")
+    side.input.write_text(case.input)
+    if scenario.api_key:
+        key_file = side.base / ".api_key"
+        key_file.write_text("sk-local-" + secrets.token_hex(16) + "\n")  # fresh per side, never in the repository
+        key_file.chmod(0o600)
+    (root / "side.json").write_text(json.dumps({name: value for name, value in side.placeholders().items()}))
+    (root / "stub.conf").write_text(_stub_conf(side, side_name, case))
+    _bin(side, scenario)
+    world.compile_world(case, side)
+    for server in scenario.servers:
+        argv = [side.resolve(arg) for arg in server.argv]
+        helpers.spawn_dummy(root, Path(side.resolve(server.pid_file)), server.token, argv)
+    return Prepared(side, materialize.snapshot(side), case_env(case, side))
+
+
+@contextlib.contextmanager
+def dummies_killed(root: Path) -> Iterator[list[tuple[int, str]]]:
+    """Kill the side's dummy processes when the block ends, whatever happened in it."""
+    killed: list[tuple[int, str]] = []
+    try:
+        yield killed
+    finally:
+        killed += helpers.kill_dummies(root)
+
+
+ORACLE = materialize.ORACLE_DIR / "spark-llm.sh"
+ARGS_MARKER = "\n# ---------------------------------------------------------------- args\n"
+NVCC_LINE = "nvcc=/usr/local/cuda/bin/nvcc;"
+
+
+@functools.cache
+def oracle_definitions() -> str:
+    """The oracle up to its argument parser, with ps_install's one read of the machine (`nvcc=/usr/local/cuda/...`)
+    pointed at the case's machine folder. Exactly one marker and one such line, or the oracle changed under us."""
+    text = ORACLE.read_text()
+    if text.count(ARGS_MARKER) != 1 or text.count(NVCC_LINE) != 1:
+        raise HarnessError(f"{ORACLE}: expected one argument parser marker and one {NVCC_LINE!r}")
+    return text[: text.index(ARGS_MARKER)].replace(NVCC_LINE, "nvcc=$PARITY_MACHINE/usr/local/cuda/bin/nvcc;") + "\n"
+
+
+def _runner_conf(case: Case, root: Path) -> str:
+    """spark-llm.sh runs as its functions (its definitions, then one function); aider-polyglot.sh as the whole script,
+    with its own argument parser (it has no menu and nothing to override but what every run gets)."""
+    definitions = root / "oracle-definitions.sh"
+    if case.oracle == "aider":
+        oracle, mode = world.AIDER, "script"
+    else:
+        oracle, mode = ORACLE, "functions"
+        definitions.write_text(oracle_definitions())
+    return (
+        f"PARITY_MODE={mode}\n"
+        f"PARITY_ORACLE={shlex.quote(str(oracle))}\n"
+        f"PARITY_ORACLE_DIR={shlex.quote(str(oracle.parent))}\n"
+        f"PARITY_DEFS={shlex.quote(str(definitions))}\n"
+        f"PARITY_DRY={1 if case.dry_run else 0}\n"
+        f"PARITY_YES={1 if case.yes else 0}\n"
+        f"PARITY_PY={shlex.quote(sys.executable)}\n"
+        f"PARITY_HELPERS={shlex.quote(str(helpers.HELPERS))}\n"
+    )
+
+
+def run_bash(case: Case, work: Path) -> Result:
+    """Run the case's action in the oracle (bash_runner.sh), on its own case folder `work`/bash."""
+    root = work / "bash"
+    root.mkdir(parents=True)
+    with dummies_killed(root) as killed:
+        prepared = prepare(case, root, "bash", materialize.ORACLE_DIR)
+        (root / "runner.conf").write_text(_runner_conf(case, root))
+        with (
+            open(prepared.side.input, "rb") as stdin,
+            open(prepared.side.out, "ab") as out,
+            open(prepared.side.err, "ab") as err,
+        ):
+            try:
+                done = subprocess.run(
+                    [BASH, str(RUNNER), str(root), *(prepared.side.resolve(arg) for arg in case.bash_call())],
+                    env=prepared.env,
+                    cwd=prepared.side.work,
+                    stdin=stdin,
+                    stdout=out,
+                    stderr=err,
+                    timeout=TIMEOUT,
+                )
+            except subprocess.TimeoutExpired:
+                raise HarnessError(f"the oracle ran longer than {TIMEOUT} s: {case.id}") from None
+        result = trace.collect("bash", prepared.side, prepared.before, done.returncode)
+    result.dummies = killed
+    return result
