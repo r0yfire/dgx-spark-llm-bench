@@ -76,7 +76,7 @@ class UrllibHttp:
                 if not chunk:
                     break
                 chunks.append(chunk)
-        except (OSError, http.client.HTTPException, ValueError):
+        except OSError, http.client.HTTPException, ValueError:
             pass  # what came stands; no status line at all is status 0
         finally:
             if response is not None:

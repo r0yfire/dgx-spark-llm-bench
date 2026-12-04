@@ -4,7 +4,7 @@ dynamic = ["version"]
 description = "Install, serve, benchmark and clean up open-weight models on an NVIDIA DGX Spark."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.12"
+requires-python = ">=3.15"
 dependencies = ["pydantic>=2"]
 
 [project.scripts]
@@ -25,7 +25,7 @@ dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6", "mypy>=2.4.1"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py315"
 # The existing standalone scripts keep their form; they are not part of the package yet.
 extend-exclude = ["speedtest.py", "auth-proxy.py"]
 
@@ -34,7 +34,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.mypy]
 files = ["src", "tests/fakes"]
-python_version = "3.12"
+python_version = "3.15"
 strict = true
 plugins = ["pydantic.mypy"]
 

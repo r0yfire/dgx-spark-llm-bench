@@ -79,7 +79,7 @@ class Registry:
     declared_in: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
-    def load(cls, root: Traversable | None = None) -> "Registry":
+    def load(cls, root: Traversable | None = None) -> Registry:
         """Load and check the declarations under `root` (the installed package's, by default)."""
         root = files("spark_llm") if root is None else root
         engines = _load_engines(root)

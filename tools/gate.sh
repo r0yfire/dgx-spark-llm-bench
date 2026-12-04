@@ -6,10 +6,13 @@
 # The Mac half: uv sync --locked (fails on a stale uv.lock), ruff check, ruff format --check, mypy, the unit
 # tests with coverage, the secret scan, the oracle drift check (tests/oracle/ against origin/main, never fetched).
 # The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, holding the benchmark lock
-# ~/spark-llm/.bench.lock, installs the locked environment with the system Python and runs the integration and
-# parity tests with a temporary SPARK_LLM_HOME and free high ports. The lock is a flock that only serializes the runs
-# that take it: this gate, the owner's benchmark scripts and, later, the package's benchmarks. spark-llm.sh does not
-# take it, so the gate does not wait for a --speed or --cybench-run started with the Bash tool. The tests themselves
+# ~/spark-llm/.bench.lock, installs the locked environment on a uv-managed CPython (the version in .python-version;
+# on the first run uv downloads it, checksum-verified, into its own Python folder, ~/.local/share/uv/python, and
+# keeps it for later runs; the Spark's system Python is never used for the venv, and the gate prints the interpreter
+# it got) and runs the integration and parity tests with a temporary SPARK_LLM_HOME and free high ports. The lock is
+# a flock that only serializes the runs that take it: this gate, the owner's benchmark scripts and, later, the
+# package's benchmarks. spark-llm.sh does not take it, so the gate does not wait for a --speed or --cybench-run
+# started with the Bash tool. The tests themselves
 # keep off the Spark's real state, ports 8000-8002 and the model it may be serving; opening the lock creates
 # ~/spark-llm/.bench.lock when it is missing (and fails when ~/spark-llm is), the one file the gate puts in the real
 # state folder. When tests/integration or
@@ -109,10 +112,29 @@ gate_remote() {
   fi
   echo "gate: holding the benchmark lock $lock"
 
-  export UV_PYTHON_DOWNLOADS=never
-  echo "== gate: uv sync (Spark, uv $have_uv, system Python)"
-  "$uv" sync --frozen --no-python-downloads --python /usr/bin/python3
-  .venv/bin/python --version
+  # The test venv runs on a uv-managed CPython, never on or over the system Python: only-managed makes uv skip every
+  # interpreter it did not install itself, and automatic lets it download the managed one it lacks (a SHA-256
+  # verified archive unpacked under `uv python dir`, kept between runs). `uv sync` does that download without
+  # adding python3.15 shims to ~/.local/bin, as `uv python install` would. The version is the one the Mac uses.
+  local want_py
+  want_py=$(tr -d '[:space:]' <.python-version)
+  [ -n "$want_py" ] || { echo "gate: .python-version is empty" >&2; return 1; }
+  export UV_PYTHON_PREFERENCE=only-managed UV_PYTHON_DOWNLOADS=automatic
+  echo "== gate: uv sync (Spark, uv $have_uv, uv-managed CPython $want_py)"
+  "$uv" sync --frozen --python "$want_py"
+  local py_dir py_version py_base
+  py_dir=$("$uv" python dir)
+  py_version=$(.venv/bin/python -I -c 'import platform; print(platform.python_version())')
+  py_base=$(.venv/bin/python -I -c 'import sys; print(sys.base_prefix)')
+  case $py_base in
+    "$py_dir"/*) ;;
+    *) echo "gate: the test venv runs on $py_base, not on a uv-managed Python under $py_dir" >&2; return 1 ;;
+  esac
+  case $py_version in
+    "$want_py" | "$want_py".*) ;;
+    *) echo "gate: the test venv runs Python $py_version, not the $want_py of .python-version" >&2; return 1 ;;
+  esac
+  echo "gate: Spark test interpreter: CPython $py_version, uv-managed, $py_base"
 
   local tiers=() tier
   for tier in tests/integration tests/parity; do
