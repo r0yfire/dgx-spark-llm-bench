@@ -1,11 +1,12 @@
 """BenchLock: the benchmark lock (design, DRY building blocks), on the fakes. MemoryFiles keeps flock(2)'s rules and
-stands in for another process holding the lock (hold_lock); the real flock across processes is
-tests/integration/test_lock.py.
+stands in for another process holding the lock, or a parent whose locked descriptor this process inherited
+(hold_lock); the real flock across processes is tests/integration/test_lock.py.
 
-The holder line is `<pid> <argv>`, written only once the lock is held and emptied before it is let go; a holder that
-wrote nothing (plain `flock`, as tools/gate.sh takes it) is an unknown process, and its file is left as it is (R12-3).
-A run skips the lock only when SPARK_LLM_LOCK_HELD in its own environment (Settings.env, never os.environ: R7-4)
-names the pid the lock file records, or when that pid is its own (a nested call in one process)."""
+The holder line is `<pid> <argv>`, written through the lock only once it is held and emptied before it is let go; a
+holder that wrote nothing (plain `flock`, as tools/gate.sh takes it) is an unknown process, and its file is left as it
+is (R12-3). A run skips the lock when this process already holds it through a descriptor it has (its parent's, or its
+own earlier lock: Files.holds_lock), or when SPARK_LLM_LOCK_HELD in its own environment (Settings.env, never
+os.environ: R7-4) names the pid the lock file records."""
 
 import os
 from pathlib import Path
@@ -195,10 +196,14 @@ def ctx_on(files: MemoryFiles, *, dry_run: bool) -> Ctx:
 
 
 class Recorded:
-    """A held lock whose release is recorded."""
+    """A held lock whose writes and release are recorded."""
 
     def __init__(self, inner: FileLock, events: list[str]) -> None:
         self._inner, self._events = inner, events
+
+    def write(self, text: str) -> None:
+        self._events.append(f"write {text!r}")
+        self._inner.write(text)
 
     def release(self) -> None:
         self._events.append("release")
@@ -206,7 +211,8 @@ class Recorded:
 
 
 class RecordingFiles(MemoryFiles):
-    """MemoryFiles that records, in order, the locks taken on LOCK, the texts written to it, and the releases."""
+    """MemoryFiles that records, in order, the locks taken on LOCK, the texts written to it (through a lock or by
+    path), and the releases."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -219,7 +225,7 @@ class RecordingFiles(MemoryFiles):
 
     def write_text(self, path: Path, text: str, *, mode: int | None = None) -> None:
         if path == LOCK:
-            self.events.append(f"write {text!r}")
+            self.events.append(f"write by path {text!r}")
         super().write_text(path, text, mode=mode)
 
 
@@ -236,7 +242,7 @@ def test_line_written_once_held_and_emptied_before_letting_go() -> None:
     assert files.events == [
         "lock wait=False: busy",
         "lock wait=True: held",
-        f"write '{PID} spark-llm start qwen\\n'",
+        f"write '{PID} spark-llm start qwen\\n'",  # through the lock, never by path (F6)
         "write ''",
         "release",
     ]
@@ -291,3 +297,65 @@ def test_lock_file_is_the_state_folders() -> None:
 
     with BenchLock(m.ctx, SPEED):
         assert m.files.locked_by(Path("/srv/llm/.bench.lock")) == "us"
+
+
+# ---------------------------------------------------------------- fix round 1 (review of ae8af83)
+
+
+@pytest.mark.parametrize("line", ["", "4242 spark-llm speed 4k\n"])
+def test_a_run_under_a_parent_holding_the_lock_does_not_wait(line: str) -> None:
+    # F1: `exec 9>>lock; flock 9; spark-llm ...` or `flock lock spark-llm ...` (tools/gate.sh, the owner's scripts):
+    # this process inherited the parent's open file, which holds the lock. No marker is needed, nothing waits, and
+    # the parent's file is left as it is.
+    m = machine()
+    m.files.add_file(LOCK, line)
+    m.files.hold_lock(LOCK, inherited=True)
+
+    with BenchLock(m.ctx, START, wait=True) as lock:
+        assert lock.held_env() == ({"SPARK_LLM_LOCK_HELD": "4242"} if line else {})
+
+    assert (m.files.read_text(LOCK), m.files.locked_by(LOCK)) == (line, "inherited")
+    assert m.files.lock_waits == []
+    assert m.console.lines == []
+
+
+def test_release_never_touches_a_file_it_did_not_lock() -> None:
+    # F6: the lock file is removed while held (`--cleanup all` runs rm -rf "$BASE", or a hand rm); another run makes
+    # a new one and locks it. The first run's release empties only the file it locked.
+    m = machine()
+    lock = BenchLock(m.ctx, SPEED)
+    lock.acquire()
+    m.files.remove(LOCK)
+    m.files.add_file(LOCK, HOLDER)
+    m.files.hold_lock(LOCK, released_on_wait=False)
+
+    lock.release()
+
+    assert (m.files.read_text(LOCK), m.files.locked_by(LOCK)) == (HOLDER, "other")
+
+
+def test_release_after_the_state_folder_is_gone() -> None:
+    m = machine()
+
+    with BenchLock(m.ctx, SPEED):
+        m.files.remove_tree(HOME)  # nothing raised by the release
+
+    assert not m.files.exists(HOME)
+
+
+def test_argv_bytes_that_are_not_utf8() -> None:
+    # F3: sys.argv carries bytes that are not UTF-8 as lone surrogates; the line holds those bytes, as the shell
+    # passed them, and acquire never raises.
+    m = machine()
+
+    with BenchLock(m.ctx, ["spark-llm", "speed", "\udcff", "\ud800"]):
+        assert m.files.read_bytes(LOCK) == f"{PID} spark-llm speed ".encode() + b"\xff \\ud800\n"
+
+
+def test_a_waiting_run_reads_such_a_line() -> None:
+    m = machine()
+    m.files.add_file(LOCK, b"4242 spark-llm speed \xff\n")
+    m.files.hold_lock(LOCK, released_on_wait=False)
+
+    with pytest.raises(SparkLlmError, match=r"^the benchmark lock is held by pid 4242: spark-llm speed \ufffd$"):
+        BenchLock(m.ctx, START, wait=False).acquire()

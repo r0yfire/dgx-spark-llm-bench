@@ -10,7 +10,7 @@ from typing import Literal
 
 import pytest
 
-from spark_llm.ports import Clock, FileLock, glob_match, glob_parts, glob_sort_key, has_magic
+from spark_llm.ports import Clock, FileLock, glob_match, glob_parts, glob_sort_key, has_magic, text_bytes
 
 
 @dataclass
@@ -33,27 +33,34 @@ class _Link:
 
 
 type _Node = _File | _Dir | _Link
-type LockHolder = Literal["us", "other"]
+type LockHolder = Literal["us", "other", "inherited"]
 
 
 @dataclass(frozen=True)
 class _Other:
-    """Another process holding a lock; `released_on_wait`: it lets go when this process waits for it."""
+    """Another process holding a lock; `released_on_wait`: it lets go when this process waits for it. `inherited`:
+    a parent of this process, whose open file (and so its lock) this process inherited."""
 
     released_on_wait: bool
+    inherited: bool
 
 
 class _FakeLock:
-    """A lock this process holds in a MemoryFiles."""
+    """A lock this process holds in a MemoryFiles, on one file (a node, as flock is on an inode, not a path)."""
 
-    def __init__(self, files: MemoryFiles, physical: Path) -> None:
+    def __init__(self, files: MemoryFiles, file: _File) -> None:
         self._files: MemoryFiles | None = files
-        self._physical = physical
+        self._file = file
+
+    def write(self, text: str) -> None:
+        if self._files is not None:
+            data = text_bytes(text)
+            self._file.data, self._file.size, self._file.mtime_ns = data, len(data), self._files._now()
 
     def release(self) -> None:
         files, self._files = self._files, None
         if files is not None:
-            del files._locks[self._physical]
+            del files._locks[id(self._file)]
 
 
 _ROOT = Path("/")
@@ -91,7 +98,8 @@ class MemoryFiles:
     def __init__(self, *, clock: Clock | None = None) -> None:
         self._clock = clock
         self._nodes: dict[Path, _Node] = {_ROOT: _Dir(0o755, 0)}  # keyed by paths whose folders are not links
-        self._locks: dict[Path, _FakeLock | _Other] = {}  # flock(2) locks, by the file's physical path
+        # flock(2) locks, by the id() of the file (node) they are on; each keeps its node alive
+        self._locks: dict[int, tuple[_File, _FakeLock | _Other]] = {}
         self.lock_waits: list[Path] = []  # every `lock(..., wait=True)` that had to wait for another holder
 
     # -- setting up
@@ -142,20 +150,29 @@ class MemoryFiles:
         assert not isinstance(node, _Link)
         return node.mode
 
-    def hold_lock(self, path: Path, *, released_on_wait: bool = True) -> None:
+    def hold_lock(self, path: Path, *, released_on_wait: bool = True, inherited: bool = False) -> None:
         """Another process takes the lock on `path` (`exec 9>>path; flock 9`: the file is made when missing, and
         nothing is written). With `released_on_wait` it lets go as soon as this process waits for it (`lock` with
-        `wait`); without, such a wait fails the test, since it would never end."""
-        physical = self._open_for_lock(path)
-        if physical in self._locks:
+        `wait`); without, such a wait fails the test, since it would never end. With `inherited` it is this
+        process's parent, whose locked descriptor this process has too (`holds_lock` is then True): waiting for it
+        fails the test, since the parent waits for this process."""
+        file = self._open_for_lock(path)
+        if id(file) in self._locks:
             raise ValueError(f"the lock on {path} is already held")
-        self._locks[physical] = _Other(released_on_wait)
+        self._locks[id(file)] = (file, _Other(released_on_wait and not inherited, inherited))
 
     def locked_by(self, path: Path) -> LockHolder | None:
-        """Who holds the lock on `path`: "us" (a lock `lock` gave and not yet released), "other" (`hold_lock`), or
-        None."""
-        held = self._locks.get(self._walk(path, follow=True)[0])
-        return None if held is None else "other" if isinstance(held, _Other) else "us"
+        """Who holds the lock on the file `path` names: "us" (a lock `lock` gave and not yet released), "other"
+        (`hold_lock`), "inherited" (`hold_lock(..., inherited=True)`), or None."""
+        held = self._held(path)
+        if held is None:
+            return None
+        return "us" if isinstance(held, _FakeLock) else "inherited" if held.inherited else "other"
+
+    def _held(self, path: Path) -> _FakeLock | _Other | None:
+        node = self._stat(path)
+        entry = self._locks.get(id(node)) if isinstance(node, _File) else None
+        return None if entry is None else entry[1]
 
     # -- reads
 
@@ -309,29 +326,39 @@ class MemoryFiles:
         node.mode = mode
 
     def lock(self, path: Path, *, wait: bool) -> FileLock | None:
-        physical = self._open_for_lock(path)
-        held = self._locks.get(physical)
+        file = self._open_for_lock(path)
+        entry = self._locks.get(id(file))
+        held = None if entry is None else entry[1]
         if held is not None and not wait:
             return None
         if isinstance(held, _FakeLock):
             pytest.fail(f"this process would wait for itself forever: it already holds the lock on {path}")
         if isinstance(held, _Other):
+            if held.inherited:
+                pytest.fail(
+                    f"waiting for the lock on {path}, which this process's parent holds and waits for this process"
+                )
             if not held.released_on_wait:
                 pytest.fail(f"waiting for the lock on {path}, which another holder keeps: it would wait forever")
             self.lock_waits.append(path)
-        lock = _FakeLock(self, physical)
-        self._locks[physical] = lock
+        lock = _FakeLock(self, file)
+        self._locks[id(file)] = (file, lock)
         return lock
 
-    def _open_for_lock(self, path: Path) -> Path:
-        """Open `path` as `>>` does (made when missing, never truncated): its physical path."""
+    def holds_lock(self, path: Path) -> bool:
+        held = self._held(path)
+        return isinstance(held, _FakeLock) or (isinstance(held, _Other) and held.inherited)
+
+    def _open_for_lock(self, path: Path) -> _File:
+        """Open `path` as `>>` does (made when missing, never truncated): the file."""
         physical, node = self._walk(path, follow=True)
         if isinstance(node, _Dir):
             raise _oserror(IsADirectoryError, errno.EISDIR, path)
         if node is None:
             self._parent_dir(physical, path)
-            self._nodes[physical] = _File(b"", 0, 0o644, self._now())
-        return physical
+            node = self._nodes[physical] = _File(b"", 0, 0o644, self._now())
+        assert isinstance(node, _File)
+        return node
 
     # -- the tree
 

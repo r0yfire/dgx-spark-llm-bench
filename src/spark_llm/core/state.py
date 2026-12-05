@@ -17,8 +17,6 @@ from spark_llm.schema import Build
 # (tests/parity/differences.toml, clock-not-date)
 STARTED_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 DEFAULT_BIND = "0.0.0.0"  # read_active's ${ACTIVE_B:-0.0.0.0}
-# What stands for the API key wherever a run config holds it: the key never reaches .active.json.
-KEY_MARK = "{KEY}"
 # Bash's default IFS splits `read`'s fields on spaces and tabs (a newline ends the line first).
 _FIELDS = re.compile(r"[ \t]+")
 
@@ -49,16 +47,15 @@ def _unwrap_version(meta: dict[str, object]) -> None:
         meta["vllm_version"] = json.loads(raw)["version"]
 
 
-def _masked(value: object, key: str) -> object:
-    """`value` with every occurrence of `key` in its texts (strings, and the names and values of what it holds)
-    replaced by KEY_MARK."""
+def _holds(value: object, key: str) -> bool:
+    """Whether `key` is in any text of `value`: a string, or the names and values of what it holds."""
     if isinstance(value, str):
-        return value.replace(key, KEY_MARK)
+        return key in value
     if isinstance(value, dict):
-        return {_masked(name, key): _masked(item, key) for name, item in value.items()}
+        return any(_holds(name, key) or _holds(item, key) for name, item in value.items())
     if isinstance(value, list):
-        return [_masked(item, key) for item in value]
-    return value
+        return any(_holds(item, key) for item in value)
+    return False
 
 
 class ActiveState:
@@ -73,9 +70,12 @@ class ActiveState:
         `started`), then `.active.json`: the keys model, engine, served, ctx (`context`, the CTX text the engine
         passes on: strata's 1048576 when CTX is unset), bind and started, then the run config's (a run config key
         of the same name wins, as in the oracle's dict), `vllm_version` unwrapped from the server's /version JSON,
-        written with `json.dump(meta, f, indent=1, sort_keys=True)` (no newline at the end). The API key, when the
-        state folder has one, is replaced by KEY_MARK wherever the run config holds it. A start returns before this
-        under --dry-run, so getting here then is a bug: SparkLlmError (`internal: ...`)."""
+        written with `json.dump(meta, f, indent=1, sort_keys=True)` (no newline at the end).
+        A run config never holds the API key: one that does, in a field's name or anywhere in its value (after the
+        unwrapping), is a bug, refused with SparkLlmError (`internal: ...`, naming the field, never the value) before
+        `.active.json` is written, so no `.active.json` ever holds the key; the common keys are written as they are,
+        whatever key file the user made. A start returns before this under --dry-run, so getting here then is a bug
+        too."""
         ctx = self._ctx
         if ctx.settings.dry_run:
             raise SparkLlmError("internal: write_active under --dry-run")
@@ -89,11 +89,17 @@ class ActiveState:
             "bind": bind,
             "started": ctx.clock.now().strftime(STARTED_FORMAT),
         }
-        meta.update(run_config())
+        config = dict(run_config())
+        meta.update(config)
         _unwrap_version(meta)
         key = self._key()
-        if key:
-            meta = {str(_masked(name, key)): _masked(value, key) for name, value in meta.items()}
+        for name in config if key else ():
+            field = "a field's name" if key in name else name if _holds(meta[name], key) else None
+            if field is not None:
+                raise SparkLlmError(
+                    f"internal: the run config of {build.model} ({build.engine}) holds the API key in {field}:"
+                    " .active.json is not written"
+                )
         ctx.files.write_text(ctx.paths.active_meta, json.dumps(meta, indent=1, sort_keys=True))
 
     def read(self) -> Active:

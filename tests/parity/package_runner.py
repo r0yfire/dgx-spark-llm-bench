@@ -49,7 +49,7 @@ from spark_llm import cli
 from spark_llm.adapters import LinuxProcesses, LocalFiles, SubprocessCommands, TerminalConsole
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed, SparkLlmError
-from spark_llm.ports import CommandResult, HttpResponse, Quiet
+from spark_llm.ports import CommandResult, FileLock, HttpResponse, Quiet
 from spark_llm.settings import Settings
 from tests.parity import harness, materialize, trace, world
 from tests.parity import scenario as scenarios
@@ -243,6 +243,9 @@ class GuardedFiles(LocalFiles):
 
     def chmod(self, path: Path, mode: int) -> None:
         super().chmod(self._writable(path), mode)
+
+    def lock(self, path: Path, *, wait: bool) -> FileLock | None:
+        return super().lock(self._writable(path), wait=wait)  # it makes the file when missing
 
 
 class WorldHttp:

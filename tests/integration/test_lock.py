@@ -10,6 +10,7 @@ nor its lock's descriptor (subprocess closes it) reaches them."""
 import contextlib
 import os
 import queue
+import shutil
 import signal
 import subprocess
 import sys
@@ -38,7 +39,7 @@ START = ["spark-llm", "start", "qwen"]
 TIMEOUT = 30.0
 
 # argv: MODE, then for `bench` and `try` the argv the lock records. Modes:
-#   bench      hold the lock through BenchLock until a line comes on stdin
+#   bench      hold the lock through BenchLock until a line comes on stdin (`bench-nohup`: with SIGHUP ignored)
 #   flock      hold it with plain flock (`exec 9>>lock; flock 9`), writing nothing, until a line comes on stdin
 #   spawn      hold it through LocalFiles.lock, start a program that sleeps a minute (close_fds=False), print its pid
 #   try        BenchLock with wait (`try-no-wait`: without), then print what happened and let it go
@@ -51,7 +52,6 @@ from spark_llm.core.context import Ctx
 from spark_llm.core.lock import BenchLock
 from spark_llm.errors import SparkLlmError
 from spark_llm.paths import StatePaths
-from spark_llm.ports import FileLock
 from spark_llm.registry import Registry
 from spark_llm.settings import Settings
 
@@ -63,7 +63,10 @@ if mode == "flock":
     fcntl.flock(fd, fcntl.LOCK_EX)
     print("held", flush=True)
     sys.stdin.readline()
-elif mode == "bench":
+elif mode in ("bench", "bench-nohup"):
+    if mode == "bench-nohup":
+        import signal
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     with BenchLock(ctx, argv):
         print("held", flush=True)
         sys.stdin.readline()
@@ -397,3 +400,177 @@ def test_release_unlocks_even_when_a_fork_shares_the_descriptor(home: Path) -> N
         with contextlib.suppress(ProcessLookupError):
             os.kill(child, signal.SIGKILL)
         os.waitpid(child, 0)
+
+
+# ---------------------------------------------------------------- fix round 1 (review of ae8af83)
+
+FLOCK = shutil.which("flock")
+NEEDS_FLOCK = pytest.mark.skipif(FLOCK is None, reason="needs util-linux flock(1), as on the Spark")
+TRY = [sys.executable, "-I", "-c", HOLDER]
+
+
+def run_under(home: Path, parent: list[str], mode: str = "try") -> subprocess.CompletedProcess[str]:
+    """A program trying BenchLock (HOLDER's `try` or `try-no-wait`), started by `parent` (the argv before it)."""
+    return subprocess.run(
+        [*parent, *TRY, mode, *START], capture_output=True, text=True, env=program_env(home), timeout=TIMEOUT
+    )
+
+
+@NEEDS_FLOCK
+@pytest.mark.parametrize("mode", ["try", "try-no-wait"])
+def test_a_run_under_a_shell_holding_the_lock_does_not_wait(home: Path, mode: str) -> None:
+    # F1: `exec 9>>lock; flock 9; spark-llm ...`, as tools/gate.sh and the owner's scripts take the lock: the run
+    # inherits fd 9, whose open file holds the lock. It neither waits (`try` would hang) nor fails, and passes no
+    # marker on (the file names no pid).
+    lock_file = home / ".bench.lock"
+    shell = ["bash", "-c", 'exec 9>>"$1"; flock 9; shift; "$@"', "parent", str(lock_file)]
+
+    ran = run_under(home, shell, mode)
+
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, "got -\n", "")
+    assert lock_file.read_text() == ""  # the parent's file: nothing written
+
+
+@NEEDS_FLOCK
+def test_a_run_under_flock_1_does_not_wait(home: Path) -> None:
+    # `flock lock spark-llm ...`: flock(1) keeps the descriptor open in the command it runs.
+    lock_file = home / ".bench.lock"
+
+    ran = run_under(home, [str(FLOCK), str(lock_file)])
+
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, "got -\n", "")
+    assert lock_file.read_text() == ""
+
+
+@NEEDS_FLOCK
+def test_flock_1_with_close_gives_the_command_no_lock(home: Path) -> None:
+    # `flock -o` closes the descriptor before running the command (flock(1): "useful if command spawns a child
+    # process which should not be holding the lock"): the run holds nothing, so it waits for flock(1), which waits for
+    # it. Documented in core/lock.py; with --no-wait it fails at once instead.
+    ran = run_under(home, [str(FLOCK), "-o", str(home / ".bench.lock")], "try-no-wait")
+
+    assert (ran.returncode, ran.stdout) == (1, "error: the benchmark lock is held by an unknown process\n")
+
+
+def test_a_run_under_a_python_parent_holding_the_lock_does_not_wait(home: Path) -> None:
+    # The same as the shell's, without flock(1) (so it also runs on the Mac): the parent passes its locked descriptor.
+    parent = (
+        "import fcntl, os, subprocess, sys; "
+        "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND | os.O_CREAT); fcntl.flock(fd, fcntl.LOCK_EX); "
+        "sys.exit(subprocess.run(sys.argv[2:], pass_fds=(fd,)).returncode)"
+    )
+
+    ran = run_under(home, [sys.executable, "-I", "-c", parent, str(home / ".bench.lock")])
+
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, "got -\n", "")
+
+
+def test_release_after_the_lock_file_was_replaced(home: Path, holders: Callable[..., Holder]) -> None:
+    # F6: the lock file is removed while a run holds it, and another run makes and locks a new one; the first run's
+    # release empties only the file it locked, never the other run's line.
+    lock_file = home / ".bench.lock"
+    lock = BenchLock(real_ctx(home, FakeConsole()), SPEED)
+    lock.acquire()
+    lock_file.unlink()
+    holder = holders(home, "bench", START)
+    holder.expect("held")
+
+    lock.release()
+
+    assert lock_file.read_text() == f"{holder.pid} spark-llm start qwen\n"
+    holder.let_go()
+
+
+def test_release_after_the_state_folder_is_gone(home: Path) -> None:
+    with BenchLock(real_ctx(home, FakeConsole()), SPEED):
+        shutil.rmtree(home)  # `--cleanup all` takes no lock and runs rm -rf "$BASE"
+
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("ending", [signal.SIGTERM, signal.SIGHUP])
+def test_sigterm_and_sighup_empty_the_line(home: Path, holders: Callable[..., Holder], ending: int) -> None:
+    # F2: a run ended by SIGTERM (a stop) or SIGHUP (its SSH session dropped) leaves no holder line behind, and still
+    # ends by that signal.
+    holder = holders(home, "bench", SPEED)
+    holder.expect("held")
+
+    holder.process.send_signal(ending)
+
+    assert holder.process.wait(timeout=TIMEOUT) == -ending
+    assert (home / ".bench.lock").read_text() == ""
+    assert free_now(home / ".bench.lock")
+
+
+def test_an_ignored_sighup_keeps_the_line(home: Path, holders: Callable[..., Holder]) -> None:
+    # `nohup spark-llm ...`: SIGHUP does not end the run, so the run keeps its lock and its line.
+    holder = holders(home, "bench-nohup", SPEED)
+    holder.expect("held")
+
+    holder.process.send_signal(signal.SIGHUP)
+    time.sleep(0.5)
+
+    assert holder.process.poll() is None
+    assert (home / ".bench.lock").read_text() == f"{holder.pid} spark-llm speed 4k\n"
+    holder.let_go()
+    assert (home / ".bench.lock").read_text() == ""
+
+
+def test_sigkill_leaves_the_line(home: Path, holders: Callable[..., Holder]) -> None:
+    # The documented limit: nothing runs on SIGKILL. The lock itself goes with the process.
+    holder = holders(home, "bench", SPEED)
+    holder.expect("held")
+
+    holder.stop()
+
+    assert (home / ".bench.lock").read_text() == f"{holder.pid} spark-llm speed 4k\n"
+    assert free_now(home / ".bench.lock")
+
+
+def test_signal_handlers_come_back_after_release(home: Path) -> None:
+    # In this process (pytest runs tests in its main thread): the default SIGTERM is replaced while the line is
+    # written and put back after; an ignored SIGHUP (nohup) is left alone throughout.
+    saved = signal.signal(signal.SIGTERM, signal.SIG_DFL), signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with BenchLock(real_ctx(home, FakeConsole()), SPEED):
+            during = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)
+        after = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)
+    finally:
+        signal.signal(signal.SIGTERM, saved[0])
+        signal.signal(signal.SIGHUP, saved[1])
+
+    assert during[0] not in (signal.SIG_DFL, signal.SIG_IGN) and during[1] is signal.SIG_IGN
+    assert after == (signal.SIG_DFL, signal.SIG_IGN)
+
+
+def test_argv_bytes_that_are_not_utf8(home: Path, holders: Callable[..., Holder]) -> None:
+    # F3: `spark-llm speed $'\xff'`: the line holds the byte as the shell passed it.
+    holder = holders(home, "bench", ["spark-llm", "speed", os.fsdecode(b"\xff")])
+    holder.expect("held")
+
+    assert (home / ".bench.lock").read_bytes() == f"{holder.pid} spark-llm speed ".encode() + b"\xff\n"
+    holder.let_go()
+
+
+def test_local_files_holds_lock(home: Path, holders: Callable[..., Holder]) -> None:
+    lock_file = home / ".bench.lock"
+    files = LocalFiles()
+
+    assert not files.holds_lock(lock_file)  # no file: nothing made
+    assert not lock_file.exists()
+    lock_file.write_text("")
+    assert not files.holds_lock(lock_file)  # free
+    assert free_now(lock_file)  # and still free: the probe took nothing
+    held = files.lock(lock_file, wait=False)
+    assert held is not None
+    assert files.holds_lock(lock_file)  # this process's own lock
+    held.release()
+    holder = holders(home, "flock")
+    holder.expect("held")
+    assert not files.holds_lock(lock_file)  # another process's
+    mine = os.open(lock_file, os.O_RDONLY)  # a descriptor of this process on the file, which holds no lock
+    try:
+        assert not files.holds_lock(lock_file)
+    finally:
+        os.close(mine)
+    holder.let_go()

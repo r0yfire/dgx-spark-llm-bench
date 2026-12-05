@@ -6,9 +6,11 @@ import errno
 import fcntl
 import os
 import shutil
+import signal
 from pathlib import Path
+from types import FrameType
 
-from spark_llm.ports import FileLock, Files, glob_match, glob_parts, glob_sort_key, has_magic
+from spark_llm.ports import FileLock, Files, glob_match, glob_parts, glob_sort_key, has_magic, text_bytes
 
 
 def _is_real_dir(path: Path) -> bool:
@@ -16,16 +18,67 @@ def _is_real_dir(path: Path) -> bool:
     return os.path.isdir(path) and not os.path.islink(path)
 
 
+# The signals whose default action ends the process and that a handler can catch: while a lock's file holds text,
+# each one first empties it (FileLock.write). SIGKILL cannot be caught.
+_ENDING = (signal.SIGTERM, signal.SIGHUP)
+_written: set[_Flock] = set()  # the locks whose file holds text, in this process
+_handled: set[int] = set()  # the signals whose handler is _empty_then_end, installed in place of the default
+
+
+def _empty_then_end(signum: int, frame: FrameType | None) -> None:
+    """SIGTERM or SIGHUP while a lock's file holds text: empty it, then end the process by the signal as the default
+    action would have (the same exit status)."""
+    for held in list(_written):
+        held.empty_now()
+    signal.signal(signum, signal.SIG_DFL)
+    signal.raise_signal(signum)
+
+
+def _watch(held: _Flock, written: bool) -> None:
+    """Count `held` among the locks whose file holds text (or no longer), installing the handlers with the first and
+    putting the default back with the last. Only the main thread may change a handler (ValueError elsewhere), and a
+    handler that is not the default (SIG_IGN under nohup, or the program's own) is left as it is."""
+    if written:
+        _written.add(held)
+    else:
+        _written.discard(held)
+    for signum in _ENDING:
+        with contextlib.suppress(ValueError):
+            if _written and signum not in _handled and signal.getsignal(signum) is signal.SIG_DFL:
+                signal.signal(signum, _empty_then_end)
+                _handled.add(signum)
+            elif not _written and signum in _handled:
+                if signal.getsignal(signum) is _empty_then_end:
+                    signal.signal(signum, signal.SIG_DFL)
+                _handled.discard(signum)
+
+
 class _Flock:
-    """A flock(2) held through one open file descriptor."""
+    """A flock(2) held through one open file descriptor (O_APPEND, so a write after truncating lands at 0)."""
 
     def __init__(self, fd: int) -> None:
         self._fd: int | None = fd
+
+    def write(self, text: str) -> None:
+        if self._fd is None:
+            return
+        os.ftruncate(self._fd, 0)
+        data = text_bytes(text)
+        while data:
+            data = data[os.write(self._fd, data) :]
+        _watch(self, bool(text))
+
+    def empty_now(self) -> None:
+        """What the signal handler does: empty the file, ignoring any failure (the process is about to end)."""
+        if self._fd is not None:
+            with contextlib.suppress(OSError):
+                os.ftruncate(self._fd, 0)
 
     def release(self) -> None:
         fd, self._fd = self._fd, None
         if fd is None:
             return
+        _watch(self, False)
         try:
             fcntl.flock(fd, fcntl.LOCK_UN)  # unlocks the open file, whichever descriptors still share it
         finally:
@@ -33,10 +86,21 @@ class _Flock:
 
 
 class _NoLock:
-    """What a dry run holds: nothing."""
+    """What a dry run holds: nothing, and it writes nothing."""
+
+    def write(self, text: str) -> None:
+        pass
 
     def release(self) -> None:
         pass
+
+
+def _open_descriptors() -> list[int]:
+    """This process's open file descriptors (/proc/self/fd on Linux, /dev/fd on macOS)."""
+    for folder in ("/proc/self/fd", "/dev/fd"):
+        with contextlib.suppress(OSError):
+            return sorted(int(name) for name in os.listdir(folder) if name.isdigit())
+    return []
 
 
 class LocalFiles:
@@ -149,6 +213,35 @@ class LocalFiles:
             raise
         return _Flock(fd)
 
+    def holds_lock(self, path: Path) -> bool:
+        try:
+            probe = os.open(path, os.O_RDONLY | os.O_CLOEXEC)  # flock takes any open mode; nothing is created
+        except OSError:
+            return False
+        try:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                return False  # nobody holds it (closing the probe lets the lock it just took go)
+            target = os.fstat(probe)
+            for fd in _open_descriptors():
+                if fd == probe:
+                    continue
+                try:
+                    found = os.fstat(fd)
+                    if (found.st_dev, found.st_ino) != (target.st_dev, target.st_ino):
+                        continue
+                    # On a held lock this succeeds only for the open file that holds it (a no-op there).
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue
+                return True
+            return False
+        finally:
+            os.close(probe)
+
 
 class DryRunFiles:
     """Reads go to `inner`; every change is dropped without a word."""
@@ -221,3 +314,6 @@ class DryRunFiles:
 
     def lock(self, path: Path, *, wait: bool) -> FileLock | None:
         return _NoLock()
+
+    def holds_lock(self, path: Path) -> bool:
+        return self._inner.holds_lock(path)

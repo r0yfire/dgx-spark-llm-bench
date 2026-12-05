@@ -19,7 +19,7 @@ from spark_llm.errors import SparkLlmError
 from spark_llm.paths import StatePaths
 from spark_llm.settings import Settings
 from tests.fakes import FakeClock, FakeCommands, FakeConsole, FakeHttp, FakeProcesses, MemoryFiles
-from tests.unit.machine import HOME, USER, machine, registry
+from tests.unit.machine import HOME, USER, Machine, machine, registry
 from tests.unit.oracle_shell import oracle_calls
 
 ACTIVE, META = HOME / ".active", HOME / ".active.json"
@@ -160,57 +160,91 @@ def test_write_rewrites_files_left_by_another_server() -> None:
     assert json.loads(m.files.read_text(META))["model"] == "qwen27b"
 
 
-def test_run_config_never_contains_key() -> None:
-    # Whatever an engine's run config carries (a user's *_EXTRA, a server's /version answer), the key never reaches
-    # .active.json, which speed results copy: each occurrence becomes {KEY}.
-    m = machine()
-    key = "sk-local-" + secrets.token_hex(16)
+def with_key(key: str, env: dict[str, str] | None = None) -> Machine:
+    m = machine(env)
     m.files.add_file(HOME / ".api_key", f"{key}\n", mode=0o600)
+    return m
 
-    def run_config() -> dict[str, str]:
-        return {
-            "extra": f"--api-key {key} --max-num-seqs 4",
-            "vllm_version": json.dumps({"version": f"0.11.0 {key}"}),
-            f"x-{key}": "named by the key",
-        }
 
-    ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", run_config)
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("extra", "--api-key {key} --max-num-seqs 4"),  # a user's *_EXTRA
+        ("vllm_version", '{{"version": "0.11.0 {key}"}}'),  # a server's /version answer, after unwrapping
+        ("vllm_version", '{{"version": {{"tags": [7, "v{key}"]}}}}'),  # at any depth of it
+        ("vllm_version", '{{"version": "1", "x": "{key}"'),  # not JSON: kept as it came, the key with it
+    ],
+)
+def test_run_config_never_contains_key(field: str, value: str) -> None:
+    # The run config never holds the key by design (review F5): a run config that does is a bug, refused before
+    # .active.json is written, with the field named and never the value.
+    m = with_key("sk-local-" + secrets.token_hex(16))
+    key = m.files.read_text(HOME / ".api_key").strip()
+    m.files.add_file(META, '{\n "model": "an earlier server"\n}')
+    config = {"image": "img", field: value.format(key=key)}
 
-    text = m.files.read_text(META)
-    leaked = key in text
-    assert not leaked
-    meta = json.loads(text)
-    assert (meta["extra"], meta["vllm_version"], meta["x-{KEY}"]) == (
-        "--api-key {KEY} --max-num-seqs 4",
-        "0.11.0 {KEY}",
-        "named by the key",
+    with pytest.raises(SparkLlmError) as raised:
+        ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: config)
+
+    message = str(raised.value)
+    shown = key in message
+    assert not shown
+    assert message == (
+        f"internal: the run config of qwen27b-abl (vllm) holds the API key in {field}: .active.json is not written"
     )
+    written = key in m.files.read_text(META)
+    assert not written
+    assert m.files.read_text(ACTIVE) == "qwen27b-abl vllm 0.0.0.0\n"  # .active came first, as in the oracle
 
 
-def test_key_masked_inside_an_unwrapped_version() -> None:
-    # /version's "version" may be any JSON value: the key is masked at every depth, names included.
-    m = machine()
-    key = "sk-local-" + secrets.token_hex(16)
-    m.files.add_file(HOME / ".api_key", f"{key} \n", mode=0o600)  # the key ends at its first white space
-    version = {"version": {"build": f"v{key}", "tags": [key, 7, None], key: True}}
+def test_run_config_never_contains_key_in_a_name() -> None:
+    m = with_key("sk-local-" + secrets.token_hex(16))
+    key = m.files.read_text(HOME / ".api_key").strip()
 
-    ActiveState(m.ctx).write(
-        registry().resolve("qwen27b", "vllm"), "262144", lambda: {"vllm_version": json.dumps(version)}
-    )
+    with pytest.raises(SparkLlmError) as raised:
+        ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: {f"x-{key}": "1"})
 
-    text = m.files.read_text(META)
-    leaked = key in text
-    assert not leaked
-    assert json.loads(text)["vllm_version"] == {"build": "v{KEY}", "tags": ["{KEY}", 7, None], "{KEY}": True}
+    message = str(raised.value)
+    shown = key in message
+    assert not shown
+    assert message.endswith("holds the API key in a field's name: .active.json is not written")
+
+
+@pytest.mark.parametrize("key", ["27", "qwen", "1", "0.0"])
+def test_a_short_key_changes_no_value(key: str) -> None:
+    # A hand-written key that happens to be part of a model, served name, bind or time: those are written as the
+    # oracle writes them (F5: the earlier masking turned qwen27b-abl into {KEY}27b-abl).
+    m = with_key(key, {"BIND": "127.0.0.1"})
+
+    ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "tensorfold"), "262144", lambda: {"extra": ""})
+
+    meta = json.loads(m.files.read_text(META))
+    assert [meta[name] for name in ("model", "served", "bind", "ctx", "started")] == [
+        "qwen27b-abl",
+        "Qwen3.8-27B-Uncensored",
+        "127.0.0.1",
+        "262144",
+        STARTED,
+    ]
+
+
+def test_a_short_key_inside_a_run_config_value_is_refused() -> None:
+    # The run config is the engine's: any value holding the key, even a key too short to be a secret, is refused.
+    m = with_key("4")
+
+    with pytest.raises(SparkLlmError, match=r"holds the API key in extra: \.active\.json is not written$"):
+        ActiveState(m.ctx).write(
+            registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: {"extra": "--max-num-seqs 4"}
+        )
 
 
 def test_write_without_a_key_file_makes_none() -> None:
     m = machine()
 
-    ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: {"extra": "{KEY}"})
+    ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: {"extra": "sk-local-"})
 
     assert not m.files.exists(HOME / ".api_key")
-    assert json.loads(m.files.read_text(META))["extra"] == "{KEY}"
+    assert json.loads(m.files.read_text(META))["extra"] == "sk-local-"
 
 
 def test_write_under_dry_run_is_a_bug() -> None:

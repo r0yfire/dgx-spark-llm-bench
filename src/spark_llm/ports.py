@@ -9,6 +9,7 @@ spark-llm.sh whose behavior the method keeps.
 import enum
 import fnmatch
 import locale
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -123,7 +124,16 @@ class Commands(Protocol):
 
 
 class FileLock(Protocol):
-    """An exclusive lock this process holds on a file (`Files.lock`), until `release`."""
+    """An exclusive lock this process holds on a file (`Files.lock`), until `release`. It is on the file, not on its
+    path: once the path is removed, or names another file, the lock and its writes stay with the file it locked."""
+
+    def write(self, text: str) -> None:
+        """Make the locked file hold `text` (`text_bytes`) and nothing else, through the lock's own descriptor
+        (truncated, then written): only the file this lock holds is ever changed, and a file whose folder is gone
+        raises nothing. While the file holds text, SIGTERM and SIGHUP, when they would end the process (their
+        default action), first empty it, then end the process by that signal as before; nothing runs on SIGKILL.
+        This takes effect from the main thread only, where Python runs signal handlers."""
+        ...
 
     def release(self) -> None:
         """Let the lock go: unlock it (LOCK_UN, so no other descriptor of the same open file keeps it, a child's
@@ -239,11 +249,34 @@ class Files(Protocol):
         once when one does. flock locks an open file, not a process: a second lock on the same file conflicts with
         the first even in this process, and waiting for it there would wait forever. The descriptor is close-on-exec,
         so a program the package runs never holds the lock. Under dry run (DryRunFiles) nothing is locked and no file
-        is made: the lock given holds nothing."""
+        is made: the lock given holds nothing and writes nothing."""
+        ...
+
+    def holds_lock(self, path: Path) -> bool:
+        """Whether this process already holds the flock on the file `path` through a descriptor it has open: one its
+        parent passed down while holding the lock (`exec 9>>lock; flock 9; spark-llm ...`, or `flock lock spark-llm
+        ...`, which keeps the descriptor open in the command unless given -o), or one of its own earlier locks. Only
+        when another open of the file finds the lock busy is each open descriptor on that file (the same device and
+        inode) tried with a non-blocking flock: on a held lock that succeeds only for the open file that holds it.
+        False when nobody holds the lock, or when there is no such file. Nothing is created or written."""
         ...
 
 
 _GLOB_MAGIC = frozenset("*?[")
+_SURROGATES = re.compile("([\ud800-\udfff])")
+
+
+def text_bytes(text: str) -> bytes:
+    """`text` as the bytes a lock file holds: UTF-8, each lone surrogate Python decodes a byte that is not UTF-8 to
+    (U+DC80-U+DCFF, as sys.argv carries one: surrogateescape) written back as that byte, and any other lone surrogate
+    as a backslash escape (`\\ud800`), so writing never fails. MemoryFiles and the real adapter both use it."""
+    out = bytearray()
+    for part in _SURROGATES.split(text):
+        if len(part) == 1 and "\udc80" <= part <= "\udcff":
+            out.append(ord(part) - 0xDC00)
+        else:
+            out += part.encode("utf-8", "backslashreplace")
+    return bytes(out)
 
 
 def glob_parts(pattern: str) -> list[str]:

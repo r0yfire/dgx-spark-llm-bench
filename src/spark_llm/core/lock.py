@@ -3,19 +3,32 @@ hold it, so two runs never overlap; stop, status and list never take it. It is a
 the same lock tools/gate.sh and the owner's scripts take with plain `flock`. New in the package: the Bash script has
 no lock (tests/parity/differences.toml, bench-lock).
 
-Who holds it: once the package holds the lock it writes `<pid> <argv>` into the file, and it empties the file before
-letting go, so the line is only ever written or emptied by the holder; a waiting run only reads it, to say who it
-waits for. A holder that writes nothing (plain `flock`) is an unknown process, and its file is left as it is.
+Who holds it: once the package holds the lock it writes `<pid> <argv>` into the file, through the locked descriptor
+(so only the file it locked, even if the path was removed or replaced since), and it empties the file before letting
+go, also on SIGTERM and SIGHUP (FileLock.write); a waiting run only reads it, to say who it waits for. A holder that
+writes nothing (plain `flock`) is an unknown process, and its file is left as it is.
 
-A run the holder starts (a benchmark that starts a model) must not wait for its own parent: the holder gives its
-children SPARK_LLM_LOCK_HELD=<its pid> (`held_env`), and a run skips the lock only when that variable, read from its
-own environment (Settings.env, never os.environ), names the pid the lock file records while the lock is held. A stray
-export names no holder and changes nothing. A second BenchLock in the process that holds the lock skips it the same
-way (the file records this process's pid): flock would make it wait for itself forever.
+A run never waits for a lock its own ancestry holds:
+- A parent that took it with plain flock and kept the descriptor open in this run (`exec 9>>lock; flock 9; spark-llm
+  ...`, or `flock lock spark-llm ...`): the run has that open file too, and Files.holds_lock finds it (the same device
+  and inode, on which a non-blocking flock succeeds only for the open file that holds the lock). No marker is
+  needed. `flock -o lock spark-llm ...` closes the descriptor before running the command (flock(1): for a command
+  whose children should not hold the lock), so such a run holds nothing and waits for flock(1), which waits for it:
+  use it with --no-wait, or not around spark-llm.
+- A second BenchLock in the process that holds the lock: the same check finds this process's own descriptor (flock
+  would make it wait for itself forever).
+- A run the package starts (a benchmark that starts a model): the package's descriptors are close-on-exec, so the
+  holder gives its children SPARK_LLM_LOCK_HELD=<its pid> (`held_env`), and a run skips the lock when that variable,
+  read from its own environment (Settings.env, never os.environ), names the pid the lock file records. A stray
+  export names no holder and changes nothing.
+Such a run writes nothing: the holder's file stays as it is, and `held_env` passes on the pid it records, if any.
 
-The limit, by design: the line of a holder that was killed (SIGKILL) stays until the next package run takes the lock
-and overwrites it, so until then a plain-flock holder is named by that stale line."""
+The limits, by design: nothing runs on SIGKILL, so the line of a holder killed that way stays until the next package
+run takes the lock and overwrites it; until then a plain-flock holder is named by that stale line, and a child that
+inherited SPARK_LLM_LOCK_HELD of the dead holder would skip the lock. A run under a plain-flock parent passes no
+marker to its own children (the file names no pid)."""
 
+import contextlib
 import os
 import re
 from collections.abc import Sequence
@@ -53,6 +66,7 @@ class BenchLock:
         self._argv = " ".join(argv)
         self._wait = wait
         self._held: FileLock | None = None  # the lock, while this run holds it
+        self._nested = False  # while this run works under a lock its ancestry (or this process) holds
         self._pid = ""  # whose lock this run works under: its own pid, or the holder's it skips for ("" when none)
 
     def __enter__(self) -> Self:
@@ -66,7 +80,7 @@ class BenchLock:
 
     def acquire(self) -> None:
         ctx = self._ctx
-        if self._pid:
+        if self._held is not None or self._nested:
             raise SparkLlmError("internal: the benchmark lock is taken twice")
         if ctx.settings.dry_run:
             return
@@ -75,8 +89,8 @@ class BenchLock:
         held = ctx.files.lock(path, wait=False)
         if held is None:
             pid, holder = _holder(self._line())
-            if pid is not None and pid in (own, ctx.settings.env.get(HELD_VARIABLE)):
-                self._pid = pid  # a nested call: the holder is this process or the one that started it
+            if ctx.files.holds_lock(path) or (pid is not None and pid == ctx.settings.env.get(HELD_VARIABLE)):
+                self._nested, self._pid = True, pid or ""  # held by this process or the one that started it
                 return
             if not self._wait:
                 raise SparkLlmError(f"the benchmark lock is held by {holder}")
@@ -86,7 +100,7 @@ class BenchLock:
                 raise SparkLlmError("internal: a lock taken with wait came back without it")
         self._held, self._pid = held, own
         try:
-            ctx.files.write_text(path, f"{own} {self._argv}\n")
+            held.write(f"{own} {self._argv}\n")
         except BaseException:
             self.release()
             raise
@@ -94,11 +108,12 @@ class BenchLock:
     def release(self) -> None:
         """Let the lock go, its line emptied first while it is still held. A nested call lets nothing go; a second
         call, or one without `acquire`, does nothing."""
-        held, self._held, self._pid = self._held, None, ""
+        held, self._held, self._pid, self._nested = self._held, None, "", False
         if held is None:
             return
         try:
-            self._ctx.files.write_text(self._ctx.paths.lock, "")
+            with contextlib.suppress(OSError):  # best effort: letting the lock go matters more
+                held.write("")
         finally:
             held.release()
 
@@ -111,5 +126,6 @@ class BenchLock:
 
     def held_env(self) -> dict[str, str]:
         """What a program this run starts gets in its environment so that its own lock does not wait for this one:
-        `{SPARK_LLM_LOCK_HELD: <pid>}` while the lock is held (or skipped for a holder), else nothing."""
+        `{SPARK_LLM_LOCK_HELD: <pid>}` while the lock is held (or skipped for a holder whose line names its pid), else
+        nothing."""
         return {HELD_VARIABLE: self._pid} if self._pid else {}
