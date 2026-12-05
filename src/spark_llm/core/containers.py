@@ -8,13 +8,14 @@ the recording of the Spark answer it. The script calls these directly (not throu
 too; the changes (docker rm, docker pull) go through `run`."""
 
 from spark_llm.core.context import Ctx
-from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.errors import CommandFailed, EngineExited, SparkLlmError
 from spark_llm.ports import Quiet, collation_key
 from spark_llm.registry import Registry
 
 # Every container the tool starts carries this label (docker run --label spark-llm=1); with legacy_names it is how
 # both tools find each other's containers.
 LABEL = "spark-llm=1"
+LOG_TAIL = 60  # docker logs --tail 60 of a container found gone while a start waits for it
 
 
 def legacy_names(registry: Registry) -> list[str]:
@@ -60,6 +61,13 @@ class Containers:
         """Whether container `name` runs: `docker inspect --type container -f '{{.State.Running}}'` prints `true`."""
         argv = ["docker", "inspect", "--type", "container", "-f", "{{.State.Running}}", name]
         return _captured(self._ctx.cmd.query(argv).stdout) == "true"
+
+    def check_running(self, name: str) -> None:
+        """wait_ready's liveness check of a container that is left in place when it is gone (vllm and llamacpp,
+        spark-llm.sh 1435): it runs, else EngineExited(`container <name> exited`), whose tail is the container's last
+        60 log lines (show_logs) and which has no cleanup. It shows and removes nothing itself (engine map G5, S7)."""
+        if not self.running(name):
+            raise EngineExited(f"container {name} exited", lambda: self.show_logs(name, LOG_TAIL))
 
     def state(self, name: str) -> str:
         """Container `name`'s status and restart count, as `docker inspect --type container -f '{{.State.Status}}

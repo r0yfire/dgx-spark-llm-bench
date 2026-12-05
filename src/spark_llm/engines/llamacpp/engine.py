@@ -10,14 +10,12 @@ from pathlib import Path
 from spark_llm.core.containers import LABEL, Containers
 from spark_llm.core.engine import Engine, ImageRole, Launch, Prepared
 from spark_llm.core.gguf import first_gguf, missing_shards
-from spark_llm.errors import EngineExited
 from spark_llm.ports import has_content
 from spark_llm.schema import Build
 
 KEY_MOUNT = "/run/secrets/spark-llm-api-key"  # where the key file is mounted in the container
 HEALTH = "curl -fs http://localhost:8000/health || exit 1"  # the container's health check, one argument
 NO_DRAFTER = "no drafter"
-LOG_LINES = 60  # docker logs --tail 60 when the container is gone
 
 
 def _text(value: object) -> str | None:
@@ -102,10 +100,7 @@ class LlamaCpp(Engine):
 
     def check_alive(self, build: Build, launch: Launch) -> None:
         """The container runs, else its last 60 log lines and `container <name> exited` (it is not removed)."""
-        name = launch.container or self.container_name(build)
-        containers = Containers(self.ctx)
-        if not containers.running(name):
-            raise EngineExited(f"container {name} exited", lambda: containers.show_logs(name, LOG_LINES))
+        Containers(self.ctx).check_running(launch.container or self.container_name(build))
 
     def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
         """write_active's llamacpp keys: the image and its ID, the GGUF it serves, the extra arguments, and

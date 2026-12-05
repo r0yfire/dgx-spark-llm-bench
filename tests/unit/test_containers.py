@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from spark_llm.core.containers import LABEL, Containers, legacy_names
-from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.errors import CommandFailed, EngineExited, SparkLlmError
 from spark_llm.ports import Quiet
 from tests.fakes import ConsoleLine, FakeCommands, RunCall
 from tests.integration.test_containers import BUSYBOX, OwnContainers
@@ -374,3 +374,28 @@ def test_own_containers_record_nothing_from_a_run_that_printed_no_id() -> None:
 
     assert own.ids == []
     assert len(commands.queries) == 1
+
+
+def test_check_running_is_the_liveness_check_of_a_container_left_in_place() -> None:
+    # wait_ready for vllm and llamacpp (spark-llm.sh 1435): `[ "$(docker inspect --type container -f
+    # '{{.State.Running}}' "$c" 2>/dev/null)" = true ] || { docker logs --tail 60 "$c" 2>&1 || true; die "container
+    # $c exited"; }`. The check shows and removes nothing itself: the tail is EngineExited's, and there is no cleanup.
+    m = machine()
+    inspect = ["docker", "inspect", "--type", "container", "-f", "{{.State.Running}}", "llm-x"]
+    logs = ["docker", "logs", "--tail", "60", "llm-x"]
+    m.commands.answer(inspect, "true\n")
+    m.commands.answer(inspect, "false\n")
+    m.commands.answer(logs, "loading\n", stderr="CUDA error")
+    containers = Containers(m.ctx)
+
+    containers.check_running("llm-x")
+    with pytest.raises(EngineExited) as raised:
+        containers.check_running("llm-x")
+    assert (raised.value.message, raised.value.cleanup) == ("container llm-x exited", None)
+    assert m.console.lines == [] and m.commands.runs == []
+    assert raised.value.show_tail is not None
+    raised.value.show_tail()
+
+    assert m.console.lines == [ConsoleLine("out", "loading\nCUDA error")]
+    shown = m.commands.queries[-1]
+    assert (shown.argv, shown.stderr_to_stdout, shown.show_stdout) == (logs, True, True)

@@ -117,3 +117,9 @@ Tolerated: nothing (the cases avoid it).
 Where a file the run must make, write or remove cannot be (a file where {BASE}/logs should be, a folder at a PID file's path, a read-only state folder, a full disk), the oracle prints the failing tool's own line (`mkdir: cannot create directory '<path>': File exists`, `rm: cannot remove '<path>': Is a directory`, or bash's redirection error) and set -e ends it, status 1; the package prints `error: <reason>: <path>` (Python's reason for the OSError: `error: File exists: <BASE>/logs`), status 1, never a traceback, after the same changes as the oracle up to that point. Nothing is tolerated: no scenario holds such a tree.
 
 Tolerated: nothing (the cases avoid it).
+
+## config-fix-unreadable
+
+A config.json that vllm_config_fix cannot open or read (not JSON, JSON that is not an object of the expected shape, a folder at its path, no permission) ends the oracle's start inside vllm_start, after stop_all, with python3's traceback on stderr, status 1; the package's core.vllm.config_fix fails at the same point, after the same stop, with `error: cannot read <path>: <reason>`, status 1, never a traceback. Nothing is tolerated: every scenario's config.json is one the correction reads (the recorded Spark's are the Hub's).
+
+Tolerated: nothing (the cases avoid it).

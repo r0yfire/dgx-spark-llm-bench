@@ -73,6 +73,28 @@ class ExtraDownload:
     local_dir: Path
 
 
+DRAFTER_LABEL = "DFlash2 drafter"  # how the install and the missing items name it (spark-llm.sh 289, 1305, 1331)
+
+
+def dflash2_drafter(ctx: Ctx, build: Build) -> ExtraDownload | None:
+    """The build's DFlash2 drafter, which TensorFold and vLLM share (spark-llm.sh drafter_27b 282 and install_model
+    288-291; engine map S19): the download an install makes, `hf download <repo> --local-dir <state
+    folder>/models/<option drafter>` from the repo the setting its option drafter_repo names holds, whose folder a start
+    reads (`local_dir`). None for a build with neither option. Nothing in the schema ties the two together, so a build
+    with one and not the other is refused (SparkLlmError) wherever an engine asks for its drafter."""
+    folder, setting = build.options.get("drafter"), build.options.get("drafter_repo")
+    if folder is None and setting is None:
+        return None
+    if not (isinstance(folder, str) and isinstance(setting, str)):
+        have, lacking = ("drafter", "drafter_repo") if folder is not None else ("drafter_repo", "drafter")
+        raise SparkLlmError(
+            f"the {build.engine} build of {build.model} has the option {have} but not {lacking}: a DFlash2 drafter "
+            "needs its folder (drafter) and the setting that holds its repo (drafter_repo)"
+        )
+    repo = ctx.registry.setting(setting).value_in(ctx.settings.env)
+    return ExtraDownload(DRAFTER_LABEL, repo, None, ctx.paths.models / folder)
+
+
 class NativeServer:
     """A native process of an engine (spark-llm.sh native_launch, native_pid, native_stop, native_status 800-847, 1627):
     started detached in its own session with an explicit environment, found by its PID file and marker, stopped with

@@ -11,10 +11,19 @@ import pytest
 
 import spark_llm
 from spark_llm import app
-from spark_llm.core.engine import Engine, Identity, NativeServer, UnwiredEngine, check_max_ctx
+from spark_llm.core.engine import (
+    Engine,
+    ExtraDownload,
+    Identity,
+    NativeServer,
+    UnwiredEngine,
+    check_max_ctx,
+    dflash2_drafter,
+)
 from spark_llm.core.shellwords import shell_words
 from spark_llm.environment import Environment
 from spark_llm.errors import SparkLlmError
+from spark_llm.schema import Build
 from tests.fakes import ConsoleLine, MemoryFiles
 from tests.parity.cases import INVALID
 from tests.unit.machine import HOME, Machine, machine, registry
@@ -335,3 +344,43 @@ def test_oracle_lines_are_read_for_identities() -> None:
     # the scan above reads native_status lines: the oracle still has the six
     result = run_oracle("declare -f status | grep -c native_status")
     assert result.stdout.strip() == "6"
+
+
+# ---------------------------------------------------------------- the DFlash2 drafter two engines share (S19)
+
+DRAFTED = [build for build in registry().builds() if "drafter" in build.options]
+
+
+@pytest.mark.parametrize("repo", [None, "example/Qwen3.8-27B-Drafter"], ids=["default", "repo"])
+@pytest.mark.parametrize("build", DRAFTED, ids=[f"{b.model}-{b.engine}" for b in DRAFTED])
+def test_the_dflash2_drafter_is_drafter_27b_from_its_repo_setting(build: Build, repo: str | None) -> None:
+    # drafter_27b (spark-llm.sh 282) and the download of install_model (288-291), which TensorFold and vLLM share: the
+    # folder under models/ the build's option drafter names, the repo the setting its option drafter_repo names holds.
+    env = {} if repo is None else {"DRAFTER_27B_REPO": repo}
+    m = machine(env)
+    [(_, folder), (_, named)] = oracle_calls(
+        ["drafter_27b", 'printf "%s" "$DRAFTER_27B_REPO"'], {"SPARK_LLM_HOME": str(HOME), **env}
+    )
+
+    assert dflash2_drafter(m.ctx, build) == ExtraDownload("DFlash2 drafter", named, None, Path(folder))
+    assert [b.engine for b in DRAFTED] == ["tensorfold", "vllm", "tensorfold", "vllm"]
+
+
+def test_a_build_without_a_drafter_has_none() -> None:
+    assert dflash2_drafter(machine().ctx, registry().resolve("cybertiel", "llamacpp")) is None
+
+
+@pytest.mark.parametrize("kept", ["drafter", "drafter_repo"])
+@pytest.mark.parametrize("build", DRAFTED, ids=[f"{b.model}-{b.engine}" for b in DRAFTED])
+def test_a_drafter_without_its_repo_or_a_repo_without_its_drafter_is_refused(build: Build, kept: str) -> None:
+    # Nothing in the schema ties the two options together: a build with one and not the other names half a drafter.
+    others = {name: value for name, value in build.options.items() if name not in ("drafter", "drafter_repo")}
+    lone = build.model_copy(update={"options": {**others, kept: build.options[kept]}})
+    lacking = "drafter_repo" if kept == "drafter" else "drafter"
+
+    with pytest.raises(SparkLlmError) as raised:
+        dflash2_drafter(machine().ctx, lone)
+    assert str(raised.value) == (
+        f"the {build.engine} build of {build.model} has the option {kept} but not {lacking}: a DFlash2 drafter needs "
+        "its folder (drafter) and the setting that holds its repo (drafter_repo)"
+    )

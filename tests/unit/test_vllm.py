@@ -278,3 +278,15 @@ def test_config_fix_of_a_file_it_cannot_read_fails_with_its_name(text: str) -> N
     with pytest.raises(SparkLlmError, match=f"cannot read {CONFIG}: "):
         vllm.config_fix(m.ctx, STOCK)
     assert m.console.lines == []
+
+
+def test_config_fix_of_a_config_json_it_cannot_open_fails_with_its_name() -> None:
+    # A folder where config.json should be passes missing_for's `[ -s ]` and the oracle's os.path.exists; its open()
+    # then fails (a traceback, status 1). The package names the file and the reason, as for a file it cannot parse.
+    m = machine()
+    m.files.add_dir(CONFIG)
+
+    with pytest.raises(SparkLlmError) as raised:
+        vllm.config_fix(m.ctx, STOCK)
+    assert str(raised.value) == f"cannot read {CONFIG}: Is a directory"
+    assert m.console.lines == []

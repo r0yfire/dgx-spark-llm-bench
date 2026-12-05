@@ -200,3 +200,12 @@ redirection error) and set -e ends it, status 1; the package prints `error: <rea
 the OSError: `error: File exists: <BASE>/logs`), status 1, never a traceback, after the same changes as the oracle \
 up to that point. Nothing is tolerated: no scenario holds such a tree."""
 [difference.tolerates]
+
+[[difference]]
+id = "config-fix-unreadable"
+reason = """A config.json that vllm_config_fix cannot open or read (not JSON, JSON that is not an object of the \
+expected shape, a folder at its path, no permission) ends the oracle's start inside vllm_start, after stop_all, with \
+python3's traceback on stderr, status 1; the package's core.vllm.config_fix fails at the same point, after the same \
+stop, with `error: cannot read <path>: <reason>`, status 1, never a traceback. Nothing is tolerated: every \
+scenario's config.json is one the correction reads (the recorded Spark's are the Hub's)."""
+[difference.tolerates]

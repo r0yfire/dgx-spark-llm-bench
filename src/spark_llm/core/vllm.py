@@ -149,7 +149,9 @@ def config_fix(ctx: Ctx, build: Build) -> Path | None:
     nothing else changed (`json.dump(..., indent=2)`), and is mounted over the original, which stays as downloaded.
     Before the download (no config.json) it is None and nothing is touched; with no correction needed an earlier copy is
     removed. Under --dry-run it writes and removes nothing but still returns the path, which the printed docker run
-    mounts (spark-llm.sh 1046: the oracle passes $DRY to it; engine map G1)."""
+    mounts (spark-llm.sh 1046: the oracle passes $DRY to it; engine map G1). A config.json it cannot open or parse
+    fails with `cannot read <path>: <reason>`, where the oracle's python3 prints a traceback (both status 1; listed:
+    differences.toml, config-fix-unreadable)."""
     source = ctx.paths.models / build.folder / "config.json"
     fixed = ctx.paths.home / "vllm-config" / f"{build.model}-config.json"
     dry = ctx.settings.dry_run
@@ -158,6 +160,8 @@ def config_fix(ctx: Ctx, build: Build) -> Path | None:
     try:
         conf = json.loads(ctx.files.read_text(source))
         cleared = _clear_actorder(conf)
+    except OSError as error:  # open() fails: a folder there, no permission (the oracle's python3 stops too)
+        raise SparkLlmError(f"cannot read {source}: {error.strerror or error}") from None
     except (ValueError, AttributeError, TypeError) as error:  # what the oracle's python3 would stop on
         raise SparkLlmError(f"cannot read {source}: {error}") from None
     if cleared:
