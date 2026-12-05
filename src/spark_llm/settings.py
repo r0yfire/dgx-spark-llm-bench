@@ -66,8 +66,12 @@ class Settings(BaseModel):
     def from_env(cls, env: Mapping[str, str], *, yes: bool, dry_run: bool) -> Self:
         """Read the settings from `env` (only cli.py passes os.environ in). An empty value means the default, as in
         Bash's `${VAR:-default}`. A relative SPARK_LLM_HOME (or HOME) is taken from the current folder, which is what
-        the script's relative BASE names before any `cd`: joined to it, no link followed and no `..` removed. Raises
-        SparkLlmError only when neither SPARK_LLM_HOME nor HOME is set (Bash: `HOME: unbound variable`)."""
+        the script's relative BASE names before any `cd`: joined to it, no link followed and no `..` removed. The
+        state folder is a Path, relative or not, so its `.` parts, repeated slashes and a trailing slash are dropped
+        (`.` is the current folder, `/x/proj/.` is `/x/proj`), where the oracle keeps BASE as written: every message
+        and argv names the absolute, normalized folder (listed: differences.toml, relative-home and
+        home-trailing-slash; cleanup's resolved guard keeps `all` off the current folder, the home and their parents).
+        Raises SparkLlmError only when neither SPARK_LLM_HOME nor HOME is set (Bash: `HOME: unbound variable`)."""
         home = env.get("SPARK_LLM_HOME")
         if not home:
             if "HOME" not in env:

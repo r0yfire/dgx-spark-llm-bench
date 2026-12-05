@@ -5,21 +5,23 @@ The order tests run the oracle's own flow in bash with every step it calls repla
 the package's flow with spy engines and the shared steps replaced the same way: the two lists of steps must be the
 same, for every build of the oracle and in both modes."""
 
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
+from spark_llm import app
 from spark_llm.core import lifecycle as lifecycle_module
 from spark_llm.core.engine import Engine, ExtraDownload, Launch, Prepared, UnwiredEngine
 from spark_llm.core.lifecycle import Lifecycle
-from spark_llm.errors import SparkLlmError
+from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.schema import Build
 from spark_llm.settings import Settings
 from tests.fakes import ConsoleLine
-from tests.unit.machine import HOME, Machine, machine, registry
+from tests.unit.machine import HOME, USER, Machine, machine, registry
 from tests.unit.oracle_shell import BASE as ORACLE_BASE
-from tests.unit.oracle_shell import oracle_calls, oracle_rows
+from tests.unit.oracle_shell import oracle_calls, oracle_rows, run_oracle
 
 BUILDS = [(row[0], row[1]) for row in oracle_rows()]
 START_FUNCTIONS = ("vllm_start", "llama_start", "ps_start", "st_start", "tf_start", "vg_start", "vf_start", "vm_start",
@@ -699,3 +701,298 @@ def test_cleanup_with_no_or_an_empty_level_shows_the_oracles_menu(level: str | N
     assert Lifecycle(m.ctx, spies(m, steps)).cleanup(level) == status == 1
     assert m.console.texts("info") == oracle.replace(ORACLE_BASE, str(HOME)).split("\n")
     assert steps == []
+
+
+# ---------------------------------------------------------------- an unwired engine's PID file (checkpoint 2, F2)
+
+# The PID files the unwired engines declare (engine.toml, every `paths` key ending in pid_file), each with its engine.
+UNWIRED_PID_FILES = [
+    ("polystrata", ".polystrata.pid"),
+    ("strata", ".strata.pid"),
+    ("tensorfold", ".tensorfold.pid"),
+    ("sglang", ".sglang-proxy.pid"),
+]
+
+
+def refusal(engine: str, pid_file: str) -> str:
+    return (
+        f"engine '{engine}' may be running (its PID file {HOME / pid_file} is there) and is not wired into this "
+        "version yet: stop it with spark-llm.sh --stop"
+    )
+
+
+def docker_machine(*, dry_run: bool = False) -> Machine:
+    m = machine({"PATH": "/usr/bin"}, dry_run=dry_run, which={"docker": "/usr/bin/docker"})
+    m.files.add_file(HOME / ".active", "cybertiel llamacpp 0.0.0.0\n")
+    return m
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize(("engine", "pid_file"), UNWIRED_PID_FILES)
+def test_stop_all_refuses_before_anything_while_an_unwired_engine_may_run(
+    engine: str, pid_file: str, dry_run: bool
+) -> None:
+    # The oracle's stop_all stops PolyStrata, Strata, TensorFold and SGLang's key proxy by their PID files
+    # (spark-llm.sh 1474-1478); until their engines are wired the package cannot, so it refuses before touching
+    # anything (no container sweep, no .active removal, no port wait). The PID file is laid out on the files, as a
+    # state folder another tool left holds it.
+    m = docker_machine(dry_run=dry_run)
+    m.files.add_file(HOME / pid_file, "4242 777\n")
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, app.engines(m.ctx)).stop_all()
+
+    assert str(raised.value) == refusal(engine, pid_file)
+    assert (m.commands.calls, m.console.lines, m.clock.sleeps) == ([], [], [])
+    assert m.files.exists(HOME / ".active") and m.files.read_text(HOME / pid_file) == "4242 777\n"
+
+
+def test_stop_all_names_the_first_unwired_engine_in_registry_order() -> None:
+    m = docker_machine()
+    for _, pid_file in UNWIRED_PID_FILES:
+        m.files.add_file(HOME / pid_file, "garbage\n")
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, app.engines(m.ctx)).stop_all()
+
+    assert str(raised.value) == refusal("polystrata", ".polystrata.pid")
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_stop_all_goes_on_past_an_empty_pid_file_of_an_unwired_engine(dry_run: bool) -> None:
+    # native_stop's `[ -s "$1" ] || return 0`: an empty PID file names nothing, and the oracle says nothing of it
+    m = machine(dry_run=dry_run)
+    for _, pid_file in UNWIRED_PID_FILES:
+        m.files.add_file(HOME / pid_file, "")
+
+    Lifecycle(m.ctx, app.engines(m.ctx)).stop_all()
+
+    assert m.console.lines == []
+
+
+@pytest.mark.parametrize("dry_run", [0, 1], ids=["real", "dry"])
+def test_stop_all_stops_a_wired_engines_pid_file_laid_out_on_the_files(dry_run: int, tmp_path: Path) -> None:
+    # veloGB10's PID files as another tool left them (not seeded through the fake): stale, so removed (or, in a dry
+    # run, said to be), each with native_stop's line, as the oracle does (docker not installed, pgrep finding no
+    # session: stand-ins in both)
+    base = tmp_path / "sl"
+    base.mkdir()
+    for name, text in ((".velogb10.pid", "4242 777\n"), (".velogb10-proxy.pid", "garbage\n")):
+        (base / name).write_text(text)
+    prelude = "\n".join(
+        [
+            "say(){ printf '%s\\n' \"$*\"; }",
+            'command(){ if [ "$*" = "-v docker" ]; then return 1; fi; builtin command "$@"; }',
+            "pgrep(){ return 1; }",
+            "ss(){ :; }",
+        ]
+    )
+    [(status, oracle)] = oracle_calls([f"DRY={dry_run}; stop_all"], {"SPARK_LLM_HOME": str(base)}, prelude)
+    m = machine({"SPARK_LLM_HOME": str(base)}, dry_run=bool(dry_run))
+    m.files.add_file(base / ".velogb10.pid", "4242 777\n")
+    m.files.add_file(base / ".velogb10-proxy.pid", "garbage\n")
+
+    Lifecycle(m.ctx, app.engines(m.ctx)).stop_all()
+
+    assert status == 0
+    assert m.console.texts("say") == oracle.split("\n")
+    names = (".velogb10.pid", ".velogb10-proxy.pid")
+    assert {name: m.files.exists(base / name) for name in names} == {name: (base / name).exists() for name in names}
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_a_start_refuses_at_stop_all_while_an_unwired_engine_may_run(dry_run: bool) -> None:
+    # every start goes through stop_all, a dry one too: the refusal comes there, before anything is launched
+    m = machine(dry_run=dry_run)
+    m.files.add_file(HOME / ".tensorfold.pid", "4242 777\n")
+    events: list[str] = []
+    engines = [
+        Spy(m, spec.name, events) if spec.name == "velogb10" else app.engine_class(spec)(m.ctx, spec)
+        for spec in registry().engines.values()
+    ]
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, engines).start("flashnext-abl", "velogb10")
+
+    assert str(raised.value) == refusal("tensorfold", ".tensorfold.pid")
+    assert "start" not in events and ("prepare" in events) == (not dry_run)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize("level", ["stop", "containers", "weights", "all"])
+def test_every_cleanup_level_refuses_at_stop_all_while_an_unwired_engine_may_run(level: str, dry_run: bool) -> None:
+    m = yes_machine(dry_run=dry_run)
+    m.files.add_file(HOME / ".sglang-proxy.pid", "4242 777\n")
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, app.engines(m.ctx)).cleanup(level)
+
+    assert str(raised.value) == refusal("sglang", ".sglang-proxy.pid")
+    assert m.commands.runs == [] and m.files.exists(HOME / ".sglang-proxy.pid")
+    assert m.console.texts("say") == ["Current usage:"]
+
+
+# ---------------------------------------------------------------- cleanup levels while engines are unwired (F7)
+
+UNWIRED = "polystrata, strata, tensorfold, vllm, vllm-flash, vllm-myllmbox, sglang"
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize("level", ["containers", "weights", "all"])
+def test_cleanup_beyond_stop_refuses_after_stop_all_until_every_engine_is_wired(level: str, dry_run: bool) -> None:
+    # The oracle's containers level removes the images of every engine and Cybench's containers, weights also every
+    # engine's weight folders (spark-llm.sh 1844-1850); the unwired engines declare none of theirs yet, so the
+    # package would do part of it and say nothing. It refuses instead, once stop_all has run (so a run that ends in
+    # stop_all's port wait ends there as the oracle's does) and before anything is removed.
+    m = yes_machine(dry_run=dry_run)
+    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"], "llm-cybertiel\n")
+    m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"])
+    m.files.add_file(HOME / ".active", "cybertiel llamacpp 0.0.0.0\n")
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, app.engines(m.ctx)).cleanup(level)
+
+    assert str(raised.value) == (
+        f"cleanup {level} is not complete in this version yet ({UNWIRED} not wired): use spark-llm.sh --cleanup {level}"
+    )
+    stopped = ["docker rm -f llm-cybertiel"]  # stop_all's sweep, and nothing after it
+    if dry_run:
+        assert m.commands.runs == [] and m.console.texts("info")[-1:] == [f"+ {stopped[0]}"]
+    else:
+        assert [" ".join(run.argv) for run in m.commands.runs] == stopped
+    assert m.files.exists(HOME / ".active") == dry_run and m.files.exists(HOME / "logs")
+
+
+def test_cleanup_stop_goes_on_while_engines_are_unwired() -> None:
+    m = yes_machine()
+    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"])
+    m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"])
+
+    assert Lifecycle(m.ctx, app.engines(m.ctx)).cleanup("stop") == 0
+
+
+# ---------------------------------------------------------------- cleanup all: the resolved state folder (F1, F8)
+
+WORK = Path("/work/proj")
+
+
+def guarded_machine(env: dict[str, str], monkeypatch: pytest.MonkeyPatch, *, cwd: Path | None = WORK) -> Machine:
+    """A machine whose run started in `cwd` (None: a folder that is gone), with /data/h a link to /home and the
+    folders the cases name."""
+
+    def getcwd() -> str:
+        if cwd is None:
+            raise FileNotFoundError(2, "No such file or directory")
+        return str(cwd)
+
+    monkeypatch.setattr(os, "getcwd", getcwd)
+    m = machine({"PATH": "/usr/bin", **env})
+    object.__setattr__(m.console, "_yes", True)
+    for folder in (WORK, USER, Path("/srv/spark-llm")):
+        m.files.add_dir(folder)
+    m.files.add_symlink(Path("/data/h"), Path("/home"))
+    return m
+
+
+@pytest.mark.parametrize(
+    ("spark_llm_home", "home", "shown", "reason"),
+    [
+        (".", "/home/ada", "/work/proj", "it is the current folder (/work/proj)"),
+        ("/work/proj/.", "/home/ada", "/work/proj", "it is the current folder (/work/proj)"),
+        ("..", "/home/ada", "/work/proj/..", "it holds the current folder (/work/proj)"),
+        ("/work", "/home/ada", "/work", "it holds the current folder (/work/proj)"),
+        ("/home/ada/..", "/home/ada", "/home/ada/..", "it holds your home folder (/home/ada)"),
+        ("/home/ada/../ada", "/home/ada", "/home/ada/../ada", "it is your home folder (/home/ada)"),
+        ("/data/h/ada", "/home/ada", "/data/h/ada", "it is your home folder (/home/ada)"),
+        ("/home/ada", "/data/h/ada", "/home/ada", "it is your home folder (/home/ada)"),
+        ("/data/h", "/home/ada", "/data/h", "it holds your home folder (/home/ada)"),
+        ("/srv/..", "/home/ada", "/srv/..", "it is the root folder"),
+    ],
+)
+def test_cleanup_all_refuses_a_state_folder_that_resolves_to_root_home_or_the_current_folder(
+    spark_llm_home: str, home: str, shown: str, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The oracle's guard compares text only (`${BASE%/}` with `${HOME%/}`), so `$HOME/..`, a home reached through a
+    # linked parent folder, `.` and the current folder's parents pass it and `rm -rf` takes the folder (GNU and BSD
+    # rm refuse only a last part `.` or `..`). The package resolves the state folder (Files.resolve) and refuses
+    # those too, after the oracle's own guard (listed: differences.toml, cleanup-all-resolved-guard).
+    m = guarded_machine({"SPARK_LLM_HOME": spark_llm_home, "HOME": home}, monkeypatch)
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, spies(m, [])).cleanup("all")
+
+    assert str(raised.value) == f"refusing to delete '{shown}': {reason}: point SPARK_LLM_HOME at a folder of its own"
+    assert m.commands.calls == [] and m.console.lines == []
+
+
+@pytest.mark.parametrize(
+    ("spark_llm_home", "cwd"),
+    [("/srv/spark-llm", WORK), ("/work/proj/spark-llm", WORK), ("/work", None), ("/srv/spark-llm/.", WORK)],
+    ids=["elsewhere", "under the current folder", "current folder gone", "a dot part"],
+)
+def test_cleanup_all_goes_on_for_a_folder_of_its_own(
+    spark_llm_home: str, cwd: Path | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A folder that is not /, the home or one of its parents, nor the current folder or one of its parents (only
+    # when the current folder can be read: Settings.folder), is deleted as the oracle deletes it.
+    m = guarded_machine({"SPARK_LLM_HOME": spark_llm_home, "HOME": "/home/ada"}, monkeypatch, cwd=cwd)
+    base = str(m.ctx.paths.home)
+    contents = [str(path) for path in m.files.glob(m.ctx.paths.home, "*")] or [f"{base}/*"]
+    m.commands.answer(["du", "-sh", base, *contents], "")
+
+    assert Lifecycle(m.ctx, spies(m, [])).cleanup("all") == 0
+
+    assert [" ".join(run.argv) for run in m.commands.runs][-1] == f"rm -rf {base}"
+
+
+def test_the_oracles_own_guard_comes_first() -> None:
+    # `case "${BASE%/}" in ""|"${HOME%/}")`: its message, not the resolved guard's, for the home itself
+    m = machine({"SPARK_LLM_HOME": "/home/ada", "HOME": "/home/ada"})
+    m.files.add_dir(USER)
+
+    with pytest.raises(SparkLlmError, match=r"^refusing to delete '/home/ada': point SPARK_LLM_HOME at a folder of "
+                                            r"its own$"):  # fmt: skip
+        Lifecycle(m.ctx, spies(m, [])).cleanup("all")
+
+
+# ---------------------------------------------------------------- status ends where the oracle's set -e ends it (F6)
+
+
+def test_status_ends_with_frees_status_as_the_oracles_does() -> None:
+    # `free -g | sed -n 1,2p` under set -euo pipefail (spark-llm.sh 1639): sed prints what free printed, then the
+    # pipeline's status, free's, ends the run there (no Disk, no key file line)
+    prelude = "\n".join(
+        [
+            "say(){ printf '%s\\n' \"$*\"; }",
+            'command(){ if [ "$*" = "-v docker" ]; then return 1; fi; builtin command "$@"; }',
+            "free(){ printf '  total used\\nMem: 119 12\\nSwap: 0 0\\n'; return 3; }",
+        ]
+    )
+    oracle = run_oracle(f"{prelude}\nstatus")
+    m = machine()
+    m.commands.answer(["free", "-g"], "  total used\nMem: 119 12\nSwap: 0 0\n", returncode=3)
+
+    with pytest.raises(CommandFailed) as raised:
+        Lifecycle(m.ctx, app.engines(m.ctx)).status()
+
+    assert (raised.value.returncode, raised.value.shown, raised.value.stderr) == (oracle.returncode, True, "") == (
+        3, True, "")  # fmt: skip
+    assert oracle.stdout.split("\n")[-4:] == ["Memory", "  total used", "Mem: 119 12", ""]
+    assert [line.text for line in m.console.lines][-3:] == ["Memory", "  total used", "Mem: 119 12"]
+    assert "Disk" not in m.console.texts("say")
+
+
+def test_status_ends_with_a_failed_listings_status() -> None:
+    # `docker ps -a --filter "name=^/?$c\$" ...` inside the loop over our containers, under set -e: a failure ends
+    # the run there with docker's status, its message already on the terminal
+    m = machine({"PATH": "/usr/bin"}, which={"docker": "/usr/bin/docker"})
+    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"], "llm-qwen\nllm-cybertiel\n")
+    m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"])
+    listing = ["--format", "  {{.Names}}  {{.Status}}  {{.Image}}"]
+    m.commands.answer(["docker", "ps", "-a", "--filter", "name=^/?llm-cybertiel$", *listing], returncode=125)
+
+    with pytest.raises(CommandFailed) as raised:
+        Lifecycle(m.ctx, app.engines(m.ctx)).status()
+
+    assert (raised.value.returncode, raised.value.shown) == (125, True)
+    assert m.console.texts("say") == ["Containers"]

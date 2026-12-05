@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from tests.parity.trace import Result, describe
 
@@ -47,14 +47,38 @@ def _matches(record: Mapping[str, object], spec: Mapping[str, object]) -> bool:
     return True
 
 
-def tolerate(result: Result, items: Sequence[Mapping[str, Any]]) -> tuple[Result, list[str]]:
-    """`result` less what the differences tolerate on its side, and the ids of those that tolerated something."""
+class Scope(Protocol):
+    """What a difference's scope is checked against: the case's action and mode (cases.Case)."""
+
+    @property
+    def action(self) -> str: ...
+
+    @property
+    def dry_run(self) -> bool: ...
+
+
+def applies(tolerates: Mapping[str, Any], case: Scope | None) -> bool:
+    """Whether a difference's tolerances apply to `case`: always, unless it names `actions` (the case's action must be
+    one of them) or `dry_run` (the case's mode must be it). A scoped difference applies to no run without a case."""
+    actions, dry_run = tolerates.get("actions"), tolerates.get("dry_run")
+    if actions is None and dry_run is None:
+        return True
+    if case is None:
+        return False
+    return (actions is None or case.action in actions) and (dry_run is None or case.dry_run == dry_run)
+
+
+def tolerate(
+    result: Result, items: Sequence[Mapping[str, Any]], *, case: Scope | None = None
+) -> tuple[Result, list[str]]:
+    """`result` less what the differences tolerate on its side (those scoped to other actions or another mode than
+    `case`'s left out), and the ids of those that tolerated something."""
     records = [dict(record) for record in result.records]
     tree = dict(result.tree)
     applied: list[str] = []
     for item in items:
         tolerates = item.get("tolerates") or {}
-        if tolerates.get("side") != result.side:
+        if tolerates.get("side") != result.side or not applies(tolerates, case):
             continue
         before = (_key({"r": records}), _key(tree))
         for spec in tolerates.get("records", []):
@@ -126,11 +150,14 @@ class Diff:
         return "\n".join(lines)
 
 
-def compare(bash: Result, package: Result, *, items: Sequence[Mapping[str, Any]] | None = None) -> Diff:
-    """Compare the oracle's run with the package's."""
+def compare(
+    bash: Result, package: Result, *, items: Sequence[Mapping[str, Any]] | None = None, case: Scope | None = None
+) -> Diff:
+    """Compare the oracle's run of `case` with the package's (a difference scoped to some actions or to one mode
+    applies only to a case of them: none without a case)."""
     items = differences() if items is None else items
-    bash, applied_bash = tolerate(bash, items)
-    package, applied_package = tolerate(package, items)
+    bash, applied_bash = tolerate(bash, items, case=case)
+    package, applied_package = tolerate(package, items, case=case)
     found = Diff(applied=sorted(set(applied_bash + applied_package)))
     left = Counter(_key(r) for r in bash.records)
     right = Counter(_key(r) for r in package.records)
@@ -183,9 +210,23 @@ def differences_markdown() -> str:
                 parts.append(f"{name} {json.dumps(spec, sort_keys=True)}")
         if parts:
             lines.append(
-                f"Tolerated, on the {tolerates['side']} side: " + "; ".join(f"`{part}`" for part in parts) + "."
+                f"Tolerated, on the {tolerates['side']} side{_scope_text(tolerates)}: "
+                + "; ".join(f"`{part}`" for part in parts)
+                + "."
             )
         else:
             lines.append("Tolerated: nothing (the cases avoid it).")
         lines.append("")
     return "\n".join(lines)
+
+
+def _scope_text(tolerates: Mapping[str, Any]) -> str:
+    """`, only in real `install` and `start` cases`: a difference's scope as INTENTIONAL_DIFFERENCES.md says it."""
+    actions, dry_run = tolerates.get("actions"), tolerates.get("dry_run")
+    if actions is None and dry_run is None:
+        return ""
+    words = [] if dry_run is None else ["dry-run" if dry_run else "real"]
+    if actions is not None:
+        quoted = [f"`{action}`" for action in actions]
+        words.append(" and ".join([", ".join(quoted[:-1]), quoted[-1]] if len(quoted) > 1 else quoted))
+    return f", only in {' '.join(words)} cases"

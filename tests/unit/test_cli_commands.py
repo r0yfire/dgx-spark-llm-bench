@@ -187,3 +187,63 @@ def test_every_commands_wrapper_takes_the_ports_whole_signature() -> None:
                 wrapper,
                 method,
             )
+
+
+# ---------------------------------------------------------------- an unwired engine's PID file (checkpoint 2, F2)
+
+
+@pytest.mark.parametrize(
+    "argv", [["stop"], ["--dry-run", "stop"], ["--dry-run", "start", "cybertiel", "--engine", "llamacpp"]]
+)
+def test_a_stop_refuses_while_an_unwired_engine_may_run(
+    argv: list[str], fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes.files.add_file(HOME / ".polystrata.pid", "4242 777\n")
+    fakes.commands = FakeCommands(files=fakes.files, console=fakes.console, which={"docker": "/usr/bin/docker"})
+    fakes.commands.answer(["docker", "info"])
+    fakes.files.add_dir(HOME / "models" / "cybertiel-q4")
+    fakes.files.add_file(HOME / "models" / "cybertiel-q4" / "a-UD-Q4_K_XL.gguf", "GGUF")
+    fakes.commands.answer(["docker", "image", "inspect", "ghcr.io/ggml-org/llama.cpp:server-cuda13"])
+
+    assert cli.main(argv, env=ENV, ports=fakes.ports) == 1
+    assert capsys.readouterr().err == (
+        f"error: engine 'polystrata' may be running (its PID file {HOME}/.polystrata.pid is there) and is not wired "
+        "into this version yet: stop it with spark-llm.sh --stop\n"
+    )
+    assert fakes.files.exists(HOME / ".polystrata.pid") and fakes.commands.runs == []
+
+
+# ---------------------------------------------------------------- a file-system error (checkpoint 2, F4)
+
+
+def test_a_file_error_ends_the_run_with_one_line(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
+    # make_dirs with a file where logs/ should be: the oracle's `mkdir -p` prints its own line and set -e ends the
+    # run, status 1; the package prints `error: <reason>: <path>`, status 1, never a traceback (listed:
+    # differences.toml, file-error-message). Both made models/ first.
+    fakes.files.add_file(HOME / "logs", "not a folder\n")
+    fakes.commands.answer(["df", "-BG", "--output=avail", str(HOME)], "Avail\n 900G\n")
+
+    assert cli.main(["install", "flashnext-abl", "--engine", "velogb10"], env=ENV, ports=fakes.ports) == 1
+    assert capsys.readouterr().err == f"error: File exists: {HOME}/logs\n"
+    assert fakes.files.is_dir(HOME / "models") and fakes.files.read_text(HOME / "logs") == "not a folder\n"
+
+
+@pytest.mark.parametrize(
+    ("error", "line"),
+    [
+        (PermissionError(13, "Permission denied", "/x/.api_key"), "error: Permission denied: /x/.api_key"),
+        (OSError(28, "No space left on device"), "error: No space left on device"),
+        (OSError(18, "Invalid cross-device link", "/a", None, "/b"), "error: Invalid cross-device link: /a -> /b"),
+        (OSError("something odd"), "error: something odd"),
+    ],
+)
+def test_an_os_error_prints_its_reason_and_path(
+    error: OSError, line: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail(_args: argparse.Namespace) -> int:
+        raise error
+
+    monkeypatch.setattr(cli, "_dispatch", fail)
+
+    assert cli.main(["stop"], env=ENV) == 1
+    assert capsys.readouterr() == ("", f"{line}\n")

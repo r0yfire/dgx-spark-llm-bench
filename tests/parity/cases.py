@@ -228,13 +228,28 @@ def active_files(model: str, engine: str, bind: str) -> list[scenarios.Entry]:
     ]
 
 
+@functools.cache
+def _pid_file_engines() -> dict[str, str]:
+    """Each PID file an engine declares (its engine.toml's `paths` keys ending in pid_file), as a scenario names it
+    (`{BASE}/<path>`), with that engine."""
+    from spark_llm.registry import Registry
+
+    return {
+        f"{{BASE}}/{path}": name
+        for name, spec in Registry.load().engines.items()
+        for key, path in spec.paths.items()
+        if key.endswith("pid_file")
+    }
+
+
 def _engines_running(case: Case) -> set[str]:
-    """The engines whose state (a server, a PID file) the scenario holds: a stop has to handle them."""
+    """The engines whose state the scenario holds: a running server's PID file, or a PID file in its tree (a stale
+    one included), each at a path an engine declares as its own (`.polystrata.pid` is PolyStrata's, never Strata's).
+    A stop has to handle them."""
     scenario = case.scenario_spec()
-    found = set()
-    for server in scenario.servers:
-        found |= {engine for engine in ENGINE_TASK if engine.replace("-", "") in server.pid_file.replace("-", "")}
-    return found
+    declared = _pid_file_engines()
+    paths = [server.pid_file for server in scenario.servers] + [entry.path for entry in scenario.tree]
+    return {declared[path] for path in paths if path in declared}
 
 
 @functools.cache

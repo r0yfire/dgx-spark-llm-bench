@@ -30,21 +30,21 @@ Tolerated: nothing (the cases avoid it).
 
 ## bench-lock
 
-The package takes a lock, {BASE}/.bench.lock (flock), for install, start and every benchmark, so two runs never overlap; the oracle has none. The lock file the package creates is not compared.
+The package takes a lock, {BASE}/.bench.lock (flock), for install, start and every benchmark, so two runs never overlap; the oracle has none. The lock file the package creates is not compared, in a real install or start only: a dry run takes no lock, and stop, status and cleanup never take it (core.lock), so a lock file any of them left is reported. Each benchmark's task adds its actions when it takes the lock (Tasks 21-23).
 
-Tolerated, on the package side: `tree "{BASE}/.bench.lock"`.
+Tolerated, on the package side, only in real `install` and `start` cases: `tree "{BASE}/.bench.lock"`.
 
 ## oracle-mktemp-leak
 
-aider-polyglot.sh's --run makes its model settings in a temporary file (`tmp=$(mktemp)`, line 223) and then checks the settings (model_settings); when it refuses one (AIDER_THINKING, AIDER_EFFORT, AIDER_MAX_TOKENS, or a model it has no sampling for) it dies and leaves that file in TMPDIR. The package does not leave it. Tolerated: only that file, on the oracle's side: an added `tmp.` plus mktemp's ten random characters directly in the run's TMPDIR.
+aider-polyglot.sh's --run makes its model settings in a temporary file (`tmp=$(mktemp)`, line 223) and then checks the settings (model_settings); when it refuses one (AIDER_THINKING, AIDER_EFFORT, AIDER_MAX_TOKENS, or a model it has no sampling for) it dies and leaves that file in TMPDIR. The package does not leave it. Tolerated: only that file, on the oracle's side: an added `tmp.` plus mktemp's ten random characters directly in the run's TMPDIR, in an Aider --run case only (a file the oracle leaves anywhere else is reported).
 
-Tolerated, on the bash side: `tree "{SIDE}/tmp/tmp.??????????"`.
+Tolerated, on the bash side, only in `aider-run` cases: `tree "{SIDE}/tmp/tmp.??????????"`.
 
 ## lock-held-env
 
-While the package holds the benchmark lock (install, start), every program it runs with the run's own environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a spark-llm run started under it does not wait for its own lock; the oracle has no lock. Native servers and recipe scripts get their allow-listed environments exactly as before. Tolerated: that one variable's name, on the package's program runs only.
+While the package holds the benchmark lock (install, start), every program it runs with the run's own environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a spark-llm run started under it does not wait for its own lock; the oracle has no lock. Native servers and recipe scripts get their allow-listed environments exactly as before. Tolerated: that one variable's name, on the package's program runs only, in a real install or start only (the runs that hold the lock; each benchmark's task adds its actions, Tasks 21-23): a stop, a status, a cleanup or a dry run that passed it on is reported.
 
-Tolerated, on the package side: `env_names {"kind": "exec", "pattern": "^SPARK_LLM_LOCK_HELD$"}`.
+Tolerated, on the package side, only in real `install` and `start` cases: `env_names {"kind": "exec", "pattern": "^SPARK_LLM_LOCK_HELD$"}`.
 
 ## empty-key-file-mode
 
@@ -85,5 +85,35 @@ Tolerated: nothing (the cases avoid it).
 ## active-file-is-a-folder
 
 A folder at {BASE}/.active passes the oracle's `[ -s "$ACTIVE" ]` (read_active, spark-llm.sh 1619): its `read` and `cat` then fail and say so on stderr (`read error: ...: Is a directory`, `cat: ...: Is a directory`) before its `<path> says '', which this version cannot read ...` error; the package gives the same error line and status without the two complaints. Nothing is tolerated: no scenario has such a folder.
+
+Tolerated: nothing (the cases avoid it).
+
+## unwired-engine-pid-file
+
+Transitional: it goes away when every engine is wired (Task 20). The oracle's stop_all stops PolyStrata, Strata and TensorFold by their PID files and SGLang's key proxy by its own (spark-llm.sh 1474-1478) whatever PORT says; until those engines are wired the package cannot, so while one of the PID files their engine.toml declares (every `paths` key ending in pid_file) has something in it, stop_all refuses before it touches anything (no container sweep, no .active removal, no port wait), in a dry run too: `error: engine '<name>' may be running (its PID file <path> is there) and is not wired into this version yet: stop it with spark-llm.sh --stop`, status 1. A stop, every start and every cleanup level go through stop_all. Nothing is tolerated: the cases that hold such a PID file (the stale-pid-<engine> scenarios, one per engine) are owned by the task that wires that engine.
+
+Tolerated: nothing (the cases avoid it).
+
+## cleanup-levels-unwired
+
+Transitional: it goes away when every engine is wired (Task 20). The oracle's `cleanup containers` removes every engine's image and Cybench's containers, network and image, and `weights` also every engine's weight folders (spark-llm.sh 1844-1850); the unwired engines declare none of theirs yet, so the package would do part of it and say nothing of the rest. Until every engine is wired, `containers`, `weights` and `all` refuse after stop_all and before anything is removed: `error: cleanup <level> is not complete in this version yet (<engines> not wired): use spark-llm.sh --cleanup <level>`, status 1. stop_all runs first, so a run that ends in its port wait (the recorded Spark, which serves a model the stubs cannot stop) ends there as the oracle's does, and a cleanup without a yes still aborts first. Nothing is tolerated: the cases that reach it are owned by Task 22 (Cybench's part of cleanup).
+
+Tolerated: nothing (the cases avoid it).
+
+## cleanup-all-resolved-guard
+
+A deliberate safety difference. The oracle's `cleanup all` guard compares text only (`${BASE%/}` with `${HOME%/}`), so `SPARK_LLM_HOME=$HOME/..`, a home reached through a linked parent folder (`/data/h/ada` with `/data/h` -> `/home`), `/srv/..` or the current folder's parents pass it and its `rm -rf "$BASE"` deletes them. After that guard and its message (kept first and unchanged), the package also resolves the state folder (Files.resolve: every link followed, `.` and `..` taken as the kernel takes them) and refuses when it is the root folder, the resolved home folder or one of its parents, or the current folder or one of its parents (when the current folder can be read): `error: refusing to delete '<BASE>': it is (or: it holds) <that folder> (<resolved path>): point SPARK_LLM_HOME at a folder of its own`, status 1, before anything is asked, stopped or removed. Nothing is tolerated: no case's state folder is any of them (the case folder's state folder, home and working folder are siblings).
+
+Tolerated: nothing (the cases avoid it).
+
+## relative-home
+
+A relative SPARK_LLM_HOME (`sl`) is kept as written by the oracle ($BASE), so every message, argv and mount names `sl/...` (and its own `env -C <folder> ... --model-dir sl/models/...` breaks once a server runs in another folder); the package joins it to the folder the run started in, so it prints and passes on `<folder>/sl/...`. The state folder is a Path either way, so its `.` parts are dropped too, relative or not: `SPARK_LLM_HOME=.` is the current folder and `/x/proj/.` is `/x/proj`, where the oracle's last `cleanup all` step, `rm -rf .` or `rm -rf /x/proj/.`, is refused by rm (cleanup-all-resolved-guard refuses a state folder that is the current folder or holds it). Nothing is tolerated: no case sets a relative home or a `.` part.
+
+Tolerated: nothing (the cases avoid it).
+
+## file-error-message
+
+Where a file the run must make, write or remove cannot be (a file where {BASE}/logs should be, a folder at a PID file's path, a read-only state folder, a full disk), the oracle prints the failing tool's own line (`mkdir: cannot create directory '<path>': File exists`, `rm: cannot remove '<path>': Is a directory`, or bash's redirection error) and set -e ends it, status 1; the package prints `error: <reason>: <path>` (Python's reason for the OSError: `error: File exists: <BASE>/logs`), status 1, never a traceback, after the same changes as the oracle up to that point. Nothing is tolerated: no scenario holds such a tree.
 
 Tolerated: nothing (the cases avoid it).

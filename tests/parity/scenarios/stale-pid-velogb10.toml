@@ -1,0 +1,12 @@
+name = "stale-pid-velogb10"
+description = """The state folder holds the PID files of veloGB10 and of its key proxy (velogb10's engine.toml, \
+paths.pid_file and paths.proxy_pid_file) and no other engine's, left by servers that are gone: nothing runs, and \
+each PID is at or above 4194304 (PID_MAX_LIMIT on 64-bit Linux), so no process is ever found under it. The oracle's \
+stop takes native_stop's stale branch for each (spark-llm.sh 826-847), the key proxy's first (vg_stop, 966, called \
+at 1477). velogb10 is wired: its stop cases belong to Task 13 (cases._engines_running)."""
+kits = ["state-folders"]
+api_key = true
+tree = [
+    { path = "{BASE}/.velogb10.pid", content = "4194307 104\n" },
+    { path = "{BASE}/.velogb10-proxy.pid", content = "4194308 105\n" },
+]

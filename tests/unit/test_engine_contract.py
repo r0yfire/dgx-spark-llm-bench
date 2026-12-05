@@ -1,6 +1,6 @@
 """The engine contract's shared pieces (core.engine): the settings check every engine runs on every start, the
-words of an *_EXTRA variable, the CTX limit check, native servers, how app finds each engine's class, each engine's
-runtime identities against the oracle's, and the rule that engine code names no model."""
+words of an *_EXTRA variable (core.shellwords), the CTX limit check, native servers, how app finds each engine's
+class, each engine's runtime identities against the oracle's, and the rule that engine code names no model."""
 
 import os
 import re
@@ -11,14 +11,8 @@ import pytest
 
 import spark_llm
 from spark_llm import app
-from spark_llm.core.engine import (
-    Engine,
-    Identity,
-    NativeServer,
-    UnwiredEngine,
-    check_max_ctx,
-    shell_words,
-)
+from spark_llm.core.engine import Engine, Identity, NativeServer, UnwiredEngine, check_max_ctx
+from spark_llm.core.shellwords import shell_words
 from spark_llm.environment import Environment
 from spark_llm.errors import SparkLlmError
 from tests.fakes import ConsoleLine, MemoryFiles

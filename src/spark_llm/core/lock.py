@@ -1,7 +1,14 @@
 """The benchmark lock, `<state folder>/.bench.lock` (design, DRY building blocks): install, start and every benchmark
-hold it, so two runs never overlap; stop, status and list never take it. It is a flock(2) on the file (Files.lock),
-the same lock tools/gate.sh and the owner's scripts take with plain `flock`. New in the package: the Bash script has
-no lock (tests/parity/differences.toml, bench-lock).
+hold it, so two runs never overlap; stop, status, cleanup and list never take it. It is a flock(2) on the file
+(Files.lock), the same lock tools/gate.sh and the owner's scripts take with plain `flock`. New in the package: the
+Bash script has no lock (tests/parity/differences.toml, bench-lock).
+
+Why stop, status and cleanup never take it (kept as designed, checkpoint 2): a wedged server can always be stopped
+and looked at, even while a benchmark holds the lock (a stop that waited for the lock would wait for the very run it
+is meant to end); status only reads; and cleanup is an explicit, confirmed (or --yes), destructive action of the
+user's, who asked for it to happen now, so it does not wait for a run either, even one that is downloading into
+models/ (`cleanup weights|all` then deletes what that run is writing). That is also what the oracle does: it has no
+lock at all, so none of the three waits for anything there.
 
 Who holds it: once the package holds the lock it writes `<pid> <argv>` into the file, through the locked descriptor
 (so only the file it locked, even if the path was removed or replaced since), and it empties the file before letting

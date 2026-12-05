@@ -140,6 +140,19 @@ def test_a_relative_home_is_taken_from_the_current_folder(tmp_path: Path, monkey
     assert load({"HOME": "ada"}).home == here / "ada" / "spark-llm"
 
 
+def test_a_homes_dot_parts_are_dropped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The state folder is a Path: `.` parts go, relative or not, where the oracle keeps BASE as written (listed:
+    # differences.toml, relative-home). The oracle's `rm -rf .` and `rm -rf /x/proj/.` refuse, so cleanup all guards
+    # the current folder (test_lifecycle.py, cleanup all's resolved guard).
+    monkeypatch.chdir(tmp_path)
+    here = Path(os.getcwd())
+
+    assert load({"SPARK_LLM_HOME": "."}).home == here
+    assert load({"SPARK_LLM_HOME": "./state/."}).home == here / "state"
+    assert load({"SPARK_LLM_HOME": "/x/proj/."}).home == Path("/x/proj")
+    assert load({"SPARK_LLM_HOME": "/x/./proj//state"}).home == Path("/x/proj/state")
+
+
 def test_a_relative_home_given_directly_is_refused() -> None:
     with pytest.raises(ValidationError, match="absolute"):
         Settings(home=Path("state"), ctx_asked=False, yes=False, dry_run=False, env={})

@@ -151,8 +151,15 @@ SCENARIOS: list[Scenario] = [
     "started at another time",
     "ignores SIGTERM",
     "survives SIGKILL",
+    # PID files the fake did not write itself, laid out on the shared files as a test or another tool leaves them
+    # (checkpoint 2 review, F3): the fake reads them as the adapter does
+    "PID file written directly",
+    "garbage",
+    "no START field",
 ]
 REAL_PID_FILE = ROOT / ".tensorfold.pid"
+# What each scenario's PID file holds (every other scenario's: "4242 777\n"; none for "no pid file")
+PID_FILE_TEXT = {"garbage": "garbage\n", "no START field": "4242\n"}
 
 
 def stop_on_linux_processes(scenario: Scenario, *, dry_run: bool) -> tuple[list[ConsoleLine], bool, str]:
@@ -182,8 +189,14 @@ def stop_on_linux_processes(scenario: Scenario, *, dry_run: bool) -> tuple[list[
         m.commands.answer(["pgrep", "-s", "4242"], returncode=1)
     elif scenario == "reused pid":
         seed_process(m.files, 4242, 999, ["/usr/bin/other"])
+    elif scenario == "PID file written directly":  # nothing at /proc/4242, and pgrep finds no session
+        m.commands.answer(["pgrep", "-s", "4242"], returncode=1)
+    elif scenario == "no START field":  # an older PID file: the marker decides alone
+        seed_process(m.files, 4242, 777, SERVER)
+        m.commands.answer(["pkill", "-TERM", "-s", "4242"])
+        m.commands.answer(["pgrep", "-s", "4242"], returncode=1)
     if scenario != "no pid file":
-        m.files.write_text(REAL_PID_FILE, "4242 777\n")
+        m.files.write_text(REAL_PID_FILE, PID_FILE_TEXT.get(scenario, "4242 777\n"))
     try:
         m.processes.stop(REAL_PID_FILE, "TensorFold", TF_MARKER)
     except SparkLlmError as error:
@@ -208,6 +221,11 @@ def stop_on_fake_processes(scenario: Scenario, *, dry_run: bool) -> tuple[list[C
         processes.stale(REAL_PID_FILE, pid=4242)
     elif scenario == "reused pid":
         processes.running(REAL_PID_FILE, ["/usr/bin/other"], pid=4242)
+    elif scenario == "no START field":  # the fake's own PID file, then rewritten on the files without its START
+        processes.running(REAL_PID_FILE, SERVER, pid=4242)
+        files.write_text(REAL_PID_FILE, PID_FILE_TEXT[scenario])
+    if scenario in ("PID file written directly", "garbage"):  # written on the files only: the fake never saw them
+        files.add_file(REAL_PID_FILE, PID_FILE_TEXT.get(scenario, "4242 777\n"))
     try:
         processes.stop(REAL_PID_FILE, "TensorFold", TF_MARKER)
     except SparkLlmError as error:

@@ -64,11 +64,13 @@ The parity tier runs on the Spark while it may be serving a model.
   when its property does not hold), against a canary the sandbox script starts on the host (a listener on every host
   address, a process of the same user), and runs copies of the tier through its own path and through a link to see
   them refused. Only a deliberate `--noconftest` skips that check, which is why the gate refuses it.
-- The gate passes on only extra pytest args that select or report (`-k EXPR`, `-m EXPR`, `-x`, `-q`, `-v`, `-s`, `-l`,
-  `-rCHARS`, `--tb=STYLE`, `--maxfail=N`, `--durations=N`, `--co`; EXPR neither empty nor starting with `-` or with
-  `@`, which pytest reads as a file of more args), on the Mac and again on the Spark before anything runs, and gives
-  the integration run (outside the sandbox) only `tests/integration`, which may hold no link: a path (an empty word is
-  one), `@FILE`, `--noconftest`, `-p`, `--rootdir`, `-c` or `-o` there could run a parity test on the machine.
+- The gate passes on only extra pytest args that select or report (`-k EXPR`, `-m EXPR`, `-x`, `-q`, `-v`,
+  `-rCHARS` but P and A, `--tb=STYLE` but long, `--maxfail=N`, `--durations=N`, `--co`; EXPR neither empty nor
+  starting with `-` or with `@`, which pytest reads as a file of more args); it refuses `-s`, `-l`, `-rP`, `-rA` and
+  `--tb=long`, which print locals and the output of passing tests, where a key can be. It checks them on the Mac and
+  again on the Spark before anything runs, and gives the integration run (outside the sandbox) only
+  `tests/integration`, which may hold no link: a path (an empty word is one), `@FILE`, `--noconftest`, `-p`,
+  `--rootdir`, `-c` or `-o` there could run a parity test on the machine.
   `tests/unit/test_parity_sandbox.py` checks those refusals and the sandbox's command line on the Mac. The guards
   below stay as the loud layer: an escape attempt is still a `harness:` error and fails the case.
 - PATH holds only the stubs and the allowed tools. A command that is neither is caught by the runner's
@@ -225,12 +227,15 @@ When a task lands, it adds its number to `LANDED`, and every case it owns must p
   variant (`test_no_variant_sets_two_invalid_engine_values`).
 - **An intentional difference**: `differences.toml`, then regenerate `INTENTIONAL_DIFFERENCES.md` with
   `uv run python -c "from tests.parity import compare; open('tests/parity/INTENTIONAL_DIFFERENCES.md', 'w').write(compare.differences_markdown())"`
-  (`test_intentional_differences_are_machine_readable_and_listed` checks they agree).
+  (`test_intentional_differences_are_machine_readable_and_listed` checks they agree). Scope what it tolerates to
+  the cases its reason names with `actions` and `dry_run` (`compare.applies`; the comparator gets the case), so the
+  same difference elsewhere is still reported. A transitional difference (one an engine task removes) says so in its
+  reason.
 - **The package's command line**: `Case.package_argv` maps each action to the design's `spark-llm` commands (global
   options first). The task that adds a command adjusts it if its options differ.
 
 ## Speed
 
-On the Spark, the whole tier (870 cases, 98 of them on the recorded `spark` scenario, and the harness and capture
+On the Spark, the whole tier (885 cases, 98 of them on the recorded `spark` scenario, and the harness and capture
 tests) takes about 5 minutes; the oracle side costs about 0.2 s a case on a synthetic scenario, about 1.6 s on `spark`
 for a real start (it polls the port the serving model holds 60 times). There is no cache of the oracle side.

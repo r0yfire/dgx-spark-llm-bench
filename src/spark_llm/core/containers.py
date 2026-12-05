@@ -1,14 +1,14 @@
 """The model servers that run in Docker: finding ours, their state and logs, removing them, and their images
 (spark-llm.sh need_docker 245-248, the pulls 293-294, 1188 and 1265, the image checks 1304-1351, wait_ready's liveness
 and cleanup 1435-1444, vf_alive 1159-1162, legacy_names and our_containers 1460-1467, stop_all's sweep 1471-1473,
-write_active's image_id 1573-1600).
+write_active's image_id 1573-1600, status's listing 1632).
 
 Each query is the exact argv the Bash script runs, so the parity tests' world (which answers on the exact argv) and
 the recording of the Spark answer it. The script calls these directly (not through `run`), so they run under dry run
 too; the changes (docker rm, docker pull) go through `run`."""
 
 from spark_llm.core.context import Ctx
-from spark_llm.errors import SparkLlmError
+from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.ports import Quiet, collation_key
 from spark_llm.registry import Registry
 
@@ -80,6 +80,17 @@ class Containers:
             self._ctx.cmd.run(argv, quiet=Quiet.ALL, check=False)
         else:
             self._ctx.cmd.run(argv, quiet=Quiet.STDOUT)
+
+    def show_status(self, name: str) -> None:
+        """status's line for container `name`: `docker ps -a --filter "name=^/?<name>$" --format '  {{.Names}}
+        {{.Status}}  {{.Image}}'`, which docker prints itself (its stdout and stderr on the terminal). Run directly,
+        under set -e: a failure ends the run with docker's status, its message already shown (CommandFailed,
+        shown=True)."""
+        argv = ["docker", "ps", "-a", "--filter", f"name=^/?{name}$", "--format",
+                "  {{.Names}}  {{.Status}}  {{.Image}}"]  # fmt: skip
+        status = self._ctx.cmd.query(argv, show_stdout=True, show_stderr=True).returncode
+        if status != 0:
+            raise CommandFailed(argv, status, "", shown=True)
 
     def show_logs(self, name: str, lines: int) -> None:
         """`docker logs --tail <lines> "$c" 2>&1 || true`, as a liveness check runs it before it fails: not read back,

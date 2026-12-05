@@ -1,5 +1,6 @@
 """FakeProcesses: the Processes port, with native servers simulated."""
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,8 @@ class _Process:
     ignores_term: bool = False  # SIGTERM leaves it running; SIGKILL ends it
     survives_kill: bool = False  # nothing ends it (an uninterruptible sleep): the stop fails
 
+
+_DIGITS = re.compile(r"[0-9]+")  # native_pid's `[[ "$pid" =~ ^[0-9]+$ ]]`
 
 # `env`'s options that take the next word as their value, and those that stand alone (GNU coreutils env).
 _ENV_WITH_VALUE = frozenset({"-C", "--chdir", "-u", "--unset", "-S", "--split-string"})
@@ -75,8 +78,11 @@ class FakeProcesses:
 
     With `files`, the MemoryFiles the other fakes of the test share, it acts on that machine: `launch` raises what
     the adapter raises when `cwd` or the folder of the log or of the PID file is missing, truncates the log, and
-    writes the PID file ("PID START") there; `stop` removes it, `running` and `stale` seed it (with its folders),
-    and a PID file removed through Files is gone for this fake too. Without it the PID files live only here.
+    writes the PID file ("PID START") there; `stop` removes it, `running` and `stale` seed it (with its folders).
+    Every PID file is read from the files, as LinuxProcesses reads it, whoever wrote it: one a test lays out with
+    `add_file`, one with garbage or without its START field, one removed or rewritten through Files. A PID the fake
+    does not know is a process that is gone (no /proc/<pid>, and no session left). Without `files` the PID files
+    live only here.
 
     With `console`, the FakeConsole of the test, `stop` says what LinuxProcesses says (native_stop's lines, word for
     word); without it, it says nothing. `dry_run` is LinuxProcesses' own flag, with its two branches: `launch`
@@ -128,9 +134,10 @@ class FakeProcesses:
 
     def exit(self, pid_file: Path) -> None:
         """The process `pid_file` names ends on its own (a crash); its PID file stays."""
-        if not self._present(pid_file):
+        pid = self._pid_files.get(pid_file)
+        if pid is None or not self._present(pid_file):
             raise ValueError(f"no process has the PID file {pid_file}")
-        self._processes[self._pid_files[pid_file]].alive = False
+        self._processes[pid].alive = False
 
     def alive(self, pid: int) -> bool:
         process = self._processes.get(pid)
@@ -155,7 +162,7 @@ class FakeProcesses:
         if not self._present(pid_file):
             return None
         written, start = self._fields(pid_file)
-        if not written.isascii() or not written.isdigit() or not self.alive(int(written)):
+        if not _DIGITS.fullmatch(written) or not self.alive(int(written)):
             return None
         pid = int(written)
         process = self._processes[pid]
@@ -171,9 +178,11 @@ class FakeProcesses:
             return
         pid = self.pid_of(pid_file, marker)
         if pid is None:
-            old = self._pid_files[pid_file]
-            # A live process under that PID (its /proc entry exists): the adapter asks pgrep nothing.
-            left = [] if self.alive(old) else self._processes[old].session
+            old, _ = self._fields(pid_file)
+            # A live process under that PID (its /proc entry exists), or no PID at all: the adapter asks pgrep
+            # nothing. A PID this fake does not know is gone, with no session left.
+            known = self._processes.get(int(old)) if _DIGITS.fullmatch(old) else None
+            left = [] if known is None or known.alive else known.session
             if left:
                 self._say(
                     f"{label}: its server is gone, but processes of its session {old} are still running "
@@ -197,7 +206,7 @@ class FakeProcesses:
                     )
             process.alive = False
             process.session = []
-        del self._pid_files[pid_file]
+        self._pid_files.pop(pid_file, None)
         if self._files is not None:
             self._files.remove(pid_file)
 
@@ -215,20 +224,25 @@ class FakeProcesses:
             self._console.say(text)
 
     def _present(self, pid_file: Path) -> bool:
-        """Whether the PID file is there: written by this fake and, on a machine, not removed through Files."""
-        if pid_file not in self._pid_files:
+        """`[ -s "$pid_file" ]`: on a machine, a file with something in it, whoever wrote it (as LinuxProcesses
+        reads it); without one, a PID file this fake wrote."""
+        if self._files is None:
+            return pid_file in self._pid_files
+        try:
+            return self._files.is_file(pid_file) and self._files.size(pid_file) > 0
+        except FileNotFoundError:
             return False
-        if self._files is not None and not self._files.exists(pid_file):
-            del self._pid_files[pid_file]
-            return False
-        return True
 
     def _fields(self, pid_file: Path) -> tuple[str, str]:
-        """The PID and START the PID file holds (`read -r pid st _`): from the machine when there is one."""
+        """The PID and START the PID file holds (`read -r pid st _`: the first two blank-separated fields of its
+        first line, as LinuxProcesses splits them): from the machine when there is one."""
         if self._files is None:
             return self._contents[pid_file]
-        line = self._files.read_bytes(pid_file).split(b"\n", 1)[0].decode("utf-8", "replace")
-        fields = [*line.split(), "", ""]
+        try:
+            line = self._files.read_bytes(pid_file).split(b"\n", 1)[0].decode("utf-8", "replace")
+        except OSError:
+            return "", ""
+        fields = [*re.split(r"[ \t]+", line.strip(" \t")), ""]
         return fields[0], fields[1]
 
     def _start(

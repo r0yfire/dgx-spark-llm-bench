@@ -191,6 +191,24 @@ def test_show_logs_leaves_both_streams_on_the_terminals_stdout() -> None:
     ]
 
 
+def test_show_status_is_statuss_listing_and_fails_as_set_e_does() -> None:
+    # status's `docker ps -a --filter "name=^/?$c\$" --format '  {{.Names}}  {{.Status}}  {{.Image}}'` (spark-llm.sh
+    # 1632): docker prints the line and its errors itself; a failure ends the run with its status (set -e)
+    containers, m = docker_machine()
+    listing = ["--format", "  {{.Names}}  {{.Status}}  {{.Image}}"]
+    shown = "  llm-qwen  Up 2 hours  img\n"
+    m.commands.answer(["docker", "ps", "-a", "--filter", "name=^/?llm-qwen$", *listing], shown)
+    m.commands.answer(["docker", "ps", "-a", "--filter", "name=^/?llm-x$", *listing], stderr="denied\n", returncode=1)
+
+    containers.show_status("llm-qwen")
+    with pytest.raises(CommandFailed) as raised:
+        containers.show_status("llm-x")
+
+    assert (raised.value.returncode, raised.value.stderr, raised.value.shown) == (1, "", True)
+    assert [(c.show_stdout, c.show_stderr) for c in m.commands.queries] == [(True, True), (True, True)]
+    assert m.console.lines == [ConsoleLine("out", shown), ConsoleLine("err", "denied\n")]
+
+
 # ---------------------------------------------------------------- images
 
 

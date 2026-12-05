@@ -1,0 +1,11 @@
+name = "stale-pid-polystrata"
+description = """The state folder holds PolyStrata's PID file (polystrata's engine.toml, paths.pid_file) and no other \
+engine's, left by a server that is gone: nothing runs, and its PID is at or above 4194304 (PID_MAX_LIMIT on 64-bit \
+Linux), so no process is ever found under it. The oracle's stop takes native_stop's stale branch for it \
+(spark-llm.sh 826-847, called at 1474). Its stop cases belong to the task that wires polystrata \
+(cases._engines_running); until then the package refuses (differences.toml, unwired-engine-pid-file)."""
+kits = ["state-folders"]
+api_key = true
+tree = [
+    { path = "{BASE}/.polystrata.pid", content = "4194304 101\n" },
+]

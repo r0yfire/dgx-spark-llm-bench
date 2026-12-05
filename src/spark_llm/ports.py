@@ -57,7 +57,12 @@ class Commands(Protocol):
     Bash script gets. A given `env` is the whole environment of the program, never added to another. On Ctrl-C (a
     KeyboardInterrupt while a program runs) the program finishes handling the SIGINT before the KeyboardInterrupt goes
     on, as bash waits for its foreground program; one the terminal's SIGINT cannot reach (a timed query's, in a
-    process group of its own) is sent it."""
+    process group of its own) is sent it.
+
+    The rule that keeps a dry run safe: a query never changes the machine (DryRunCommands passes queries through, to
+    the real program), and everything that changes it goes through `run`. The one exception is `pkill` inside
+    Processes (LinuxProcesses.stop, native_stop's signals), which checks dry run itself, as the Bash script does, and
+    gets the unwrapped commands for it (cli.real_ports). An engine never issues a changing program as a query."""
 
     def query(
         self,

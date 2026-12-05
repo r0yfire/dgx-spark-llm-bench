@@ -178,6 +178,7 @@ def _status(args: argparse.Namespace) -> int:
 
 
 def _cleanup(args: argparse.Namespace) -> int:
+    # Never takes the lock either: an explicit, confirmed action of the user's (core.lock says why).
     ctx, _ = _context(args)
     return app.lifecycle(ctx).cleanup(args.level)
 
@@ -233,3 +234,18 @@ def main(
     except SparkLlmError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return exc.exit_code
+    except OSError as exc:
+        # A file the run cannot make, write or remove (a file where a folder goes, a full disk, a read-only state
+        # folder) ends it as `set -e` ends the oracle after the failing tool's own line: one line, status 1, never a
+        # traceback (the wording is the package's: differences.toml, file-error-message).
+        print(f"error: {_os_error_text(exc)}", file=sys.stderr)
+        return 1
+
+
+def _os_error_text(exc: OSError) -> str:
+    """`<reason>: <path>` (and `-> <second path>` for a rename or link), or the error's own text when it names no
+    reason."""
+    if exc.strerror is None:
+        return str(exc)
+    paths = [str(path) for path in (exc.filename, exc.filename2) if path is not None]
+    return ": ".join([exc.strerror, " -> ".join(paths)] if paths else [exc.strerror])

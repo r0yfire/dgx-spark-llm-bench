@@ -17,7 +17,7 @@ from spark_llm.core.downloads import Downloads, make_dirs
 from spark_llm.core.engine import Engine, Prepared, UnwiredEngine
 from spark_llm.core.serving import wait_ready
 from spark_llm.core.state import ActiveState
-from spark_llm.errors import SparkLlmError
+from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.ports import Quiet
 from spark_llm.schema import Build
 
@@ -155,8 +155,13 @@ class Lifecycle:
     def stop_all(self) -> None:
         """stop_all: every container of ours, once, before anything else (when Docker is installed); then each
         engine's own processes, in registry order; the active state (kept under --dry-run); then, in a real run, up
-        to 60 s for PORT to be free."""
+        to 60 s for PORT to be free. Until every engine is wired, it first refuses, touching nothing, while an
+        unwired engine's PID file says its server may run (UnwiredEngine.check_stoppable), in a dry run too: a stop,
+        every start and every cleanup level come through here."""
         ctx = self.ctx
+        for engine in self.engines:
+            if isinstance(engine, UnwiredEngine):
+                engine.check_stoppable()
         if ctx.cmd.which("docker") is not None:
             containers = Containers(ctx)
             for name in containers.ours():
@@ -181,15 +186,15 @@ class Lifecycle:
     def status(self) -> None:
         """status: our containers (as `docker ps` prints them), every engine's own lines in registry order, the
         active model, the memory, the disk use of models/* and every engine's folders in one `du`, and the key
-        file."""
+        file. A failing listing or `free` ends the run there with its status, as set -euo pipefail ends the
+        oracle's (CommandFailed)."""
         ctx = self.ctx
         ctx.console.say("Containers")
         if ctx.cmd.which("docker") is not None:
-            names = Containers(ctx).ours()
+            containers = Containers(ctx)
+            names = containers.ours()
             for name in names:
-                listing = ["docker", "ps", "-a", "--filter", f"name=^/?{name}$", "--format",
-                           "  {{.Names}}  {{.Status}}  {{.Image}}"]  # fmt: skip
-                ctx.cmd.query(listing, show_stdout=True, show_stderr=True)
+                containers.show_status(name)
             if not names:
                 ctx.console.info("  none")
         else:
@@ -199,9 +204,11 @@ class Lifecycle:
                 ctx.console.say(line)
         ctx.console.say(f"Active: {self._active_text()}")
         ctx.console.say("Memory")
-        memory = ctx.cmd.query(["free", "-g"], show_stderr=True).stdout
-        for line in _lines(memory)[:2]:  # | sed -n 1,2p
+        memory = ctx.cmd.query(["free", "-g"], show_stderr=True)
+        for line in _lines(memory.stdout)[:2]:  # | sed -n 1,2p
             ctx.console.info(line)
+        if memory.returncode != 0:  # pipefail: free's status, after sed printed what it got
+            raise CommandFailed(["free", "-g"], memory.returncode, "", shown=True)
         ctx.console.say("Disk")
         models = ctx.files.glob(ctx.paths.models, "*")
         candidates = [*models, *(folder for engine in self.engines for folder in engine.owned_dirs())]
@@ -224,8 +231,10 @@ class Lifecycle:
     def cleanup(self, level: str | None = None) -> int:
         """cleanup: `stop` stops every server; `containers` also removes the engines' pulled and built images (and the
         benchmarks' containers before them, their images after); `weights` also deletes the downloaded weights in one
-        `rm -rf`; `all` deletes the state folder. Shows the usage and asks first (unless --yes). Without a level, it
-        asks for one. Returns the run's status (1 when no level could be read)."""
+        `rm -rf`; `all` deletes the state folder, after the oracle's guard and one on the resolved folder
+        (`_check_deletable`). Shows the usage and asks first (unless --yes). Without a level, it asks for one. Until
+        every engine is wired, a level beyond `stop` refuses once stop_all has run (`_check_complete`). Returns the
+        run's status (1 when no level could be read)."""
         ctx = self.ctx
         if not level:  # level="${1:-}"; [ -z "$level" ]: an empty level asks too
             try:
@@ -245,6 +254,7 @@ class Lifecycle:
                 raise SparkLlmError(
                     f"refusing to delete '{base}': HOME is not set, so it cannot be told from your home folder"
                 )
+            self._check_deletable(base, home)
         ctx.console.say("Current usage:")
         usage = ctx.cmd.query(["du", "-sh", base, *self._contents(ctx.paths.home)]).stdout  # 2>/dev/null
         for line in _lines(usage):
@@ -255,6 +265,7 @@ class Lifecycle:
         self.stop_all()
         if level == "stop":
             return 0
+        self._check_complete(level)
         if ctx.cmd.which("docker") is not None:
             for benchmark in self._benchmarks:
                 benchmark.cleanup_containers()
@@ -272,6 +283,44 @@ class Lifecycle:
         if not ctx.settings.dry_run:
             ctx.console.say(f"Removed {base}")
         return 0
+
+    def _check_deletable(self, base: str, home: str) -> None:
+        """`cleanup all`'s second guard, after the oracle's (which compares text only): refuse when the state folder,
+        resolved (every link followed, `.` and `..` taken as the kernel takes them), is the root folder, the
+        resolved home folder or one of its parents, or the current folder or one of its parents (when the current
+        folder can be read: Settings.folder). `$HOME/..`, a home reached through a linked parent folder,
+        SPARK_LLM_HOME=. and the like pass the oracle's guard, and its `rm -rf` would take them (listed:
+        differences.toml, cleanup-all-resolved-guard)."""
+        reason = self._why_not_deletable(self.ctx.files.resolve(self.ctx.paths.home), home)
+        if reason is not None:
+            raise SparkLlmError(f"refusing to delete '{base}': {reason}: point SPARK_LLM_HOME at a folder of its own")
+
+    def _why_not_deletable(self, target: Path, home: str) -> str | None:
+        """What the resolved state folder `target` is or holds that must not be deleted, or None."""
+        if target == Path("/"):
+            return "it is the root folder"
+        places = [("your home folder", Path(home))] if Path(home).is_absolute() else []
+        folder = self.ctx.settings.folder()
+        places += [] if folder is None else [("the current folder", folder)]
+        for name, place in places:
+            resolved = self.ctx.files.resolve(place)
+            if target == resolved:
+                return f"it is {name} ({resolved})"
+            if target in resolved.parents:
+                return f"it holds {name} ({resolved})"
+        return None
+
+    def _check_complete(self, level: str) -> None:
+        """Until every engine is wired, a level beyond `stop` refuses (after stop_all, before anything is removed):
+        the unwired engines declare none of their images and weight folders yet, so the package would remove only
+        part of what the oracle removes (spark-llm.sh 1844-1850) and say nothing of the rest (listed: differences.toml,
+        cleanup-levels-unwired)."""
+        unwired = [engine.name for engine in self.engines if isinstance(engine, UnwiredEngine)]
+        if unwired:
+            raise SparkLlmError(
+                f"cleanup {level} is not complete in this version yet ({', '.join(unwired)} not wired): use "
+                f"spark-llm.sh --cleanup {level}"
+            )
 
     def _contents(self, folder: Path) -> list[str]:
         """`"$BASE"/*` unquoted: what it names, or the pattern itself when it names nothing."""

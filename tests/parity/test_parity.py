@@ -23,7 +23,7 @@ def run_case(case: cases.Case) -> None:
     with tempfile.TemporaryDirectory(prefix="spark-llm-parity-") as work:
         bash = harness.run_bash(case, Path(work)).check()
         package = package_runner.run(case, Path(work)).check()
-    found = compare.compare(bash, package)
+    found = compare.compare(bash, package, case=case)
     if not found.ok:
         raise compare.ParityMismatch(f"{case.id}\n{found.report()}")
 

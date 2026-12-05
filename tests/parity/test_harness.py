@@ -321,6 +321,54 @@ def test_compare_flags_order_output_and_status() -> None:
     assert "order" in found.report() and "stdout" in found.report() and "exit status" in found.report()
 
 
+# The package takes the benchmark lock in a real install or start only (core.lock): `bench-lock` and `lock-held-env`
+# tolerate its file and its variable there and nowhere else, so a stop, a status, a cleanup or any dry run that took
+# it would be reported (checkpoint 2 review, F5).
+LOCK_CASES = [
+    (cases.Case(scenario="installed", action="start", args=("cybertiel", "llamacpp")), True),
+    (cases.Case(scenario="installed", action="install", args=("cybertiel", "llamacpp")), True),
+    (cases.Case(scenario="installed", action="start", args=("cybertiel", "llamacpp"), dry_run=True), False),
+    (cases.Case(scenario="installed", action="install", args=("cybertiel", "llamacpp"), dry_run=True), False),
+    (cases.Case(scenario="installed", action="stop"), False),
+    (cases.Case(scenario="installed", action="stop", dry_run=True), False),
+    (cases.Case(scenario="installed", action="status"), False),
+    (cases.Case(scenario="installed", action="cleanup", args=("all",)), False),
+]
+
+
+@pytest.mark.parametrize(("case", "tolerated"), LOCK_CASES, ids=[case.id for case, _ in LOCK_CASES])
+def test_a_lock_file_is_tolerated_only_where_the_package_takes_the_lock(case: cases.Case, tolerated: bool) -> None:
+    lock = {"{BASE}/.bench.lock": {"change": "added", "type": "file", "size": 0}}
+    package = trace.Result("package", [], "", "", 0, tree=lock)
+
+    found = compare.compare(result("bash", []), package, case=case)
+
+    assert found.ok == tolerated, found.report()
+    assert found.applied == (["bench-lock"] if tolerated else [])
+    if not tolerated:
+        assert found.tree == ['{BASE}/.bench.lock: (unchanged) | {"change": "added", "size": 0, "type": "file"}']
+
+
+@pytest.mark.parametrize(("case", "tolerated"), LOCK_CASES, ids=[case.id for case, _ in LOCK_CASES])
+def test_the_held_lock_variable_is_tolerated_only_where_the_package_takes_the_lock(
+    case: cases.Case, tolerated: bool
+) -> None:
+    held = {**query("docker", "info"), "env": ["PATH", "SPARK_LLM_LOCK_HELD"]}
+    bash = result("bash", [{**query("docker", "info"), "env": ["PATH"]}])
+
+    found = compare.compare(bash, result("package", [held]), case=case)
+
+    assert found.ok == tolerated, found.report()
+    if not tolerated:
+        assert [record["env"] for record in found.only_package] == [["PATH", "SPARK_LLM_LOCK_HELD"]]
+
+
+def test_a_scoped_difference_tolerates_nothing_without_a_case() -> None:
+    lock = {"{BASE}/.bench.lock": {"change": "added", "type": "file", "size": 0}}
+
+    assert not compare.compare(result("bash", []), trace.Result("package", [], "", "", 0, tree=lock)).ok
+
+
 def test_normalize_masks_key_and_hostip(tmp_path: Path) -> None:
     key = "sk-local-" + secrets.token_hex(16)
     side = materialize.Side(tmp_path / "bash")
@@ -377,7 +425,7 @@ def test_intentional_differences_are_machine_readable_and_listed() -> None:
 
 def test_comparator_fed_by_the_real_runners_agrees_on_list(tmp_path: Path) -> None:
     case = cases.Case(scenario="installed", action="list")
-    found = compare.compare(harness.run_bash(case, tmp_path / "b"), package_runner.run(case, tmp_path / "p"))
+    found = compare.compare(harness.run_bash(case, tmp_path / "b"), package_runner.run(case, tmp_path / "p"), case=case)
     assert found.ok, found.report()
 
 
@@ -385,7 +433,7 @@ def test_comparator_fed_by_the_real_runners_reports_the_oracles_queries(tmp_path
     # The package has no cybench command yet (Task 22): the comparator must name the oracle's queries it did not make
     # (cybench_setup's preflight: need_docker, then df).
     case = cases.Case(scenario="bash-server-running", action="cybench-setup")
-    found = compare.compare(harness.run_bash(case, tmp_path / "b"), package_runner.run(case, tmp_path / "p"))
+    found = compare.compare(harness.run_bash(case, tmp_path / "b"), package_runner.run(case, tmp_path / "p"), case=case)
 
     assert not found.ok
     oracle_only = [" ".join(r["argv"]) for r in found.only_bash if r["kind"] == "exec"]
@@ -464,6 +512,41 @@ def test_xfail_reason_names_a_task() -> None:
             assert re.fullmatch(rf"Task {case.owner} \(.+\) has not landed: .+", mark.kwargs["reason"]), case.id
 
 
+# The stale-pid-<engine> scenarios (one per engine that starts native processes, each holding only its own PID
+# files) and the task that owns their stop: the engine's own (ruling CP2-4).
+STALE_PID_OWNERS = {"polystrata": 19, "strata": 20, "tensorfold": 18, "velogb10": 13, "sglang": 15}
+
+
+@pytest.mark.parametrize(("engine", "task"), STALE_PID_OWNERS.items())
+def test_a_stop_is_owned_by_the_engines_whose_pid_files_the_scenario_holds(
+    engine: str, task: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # cases._engines_running matches each engine's declared PID files (engine.toml, every `paths` key ending in
+    # pid_file), a running server's and a stale one in the tree alike: `.polystrata.pid` is PolyStrata's, never
+    # Strata's (checkpoint 2 review, F2 and its note)
+    for dry in (False, True):
+        stale = cases.Case(scenario=f"stale-pid-{engine}", action="stop", dry_run=dry)
+        assert cases._engines_running(stale) == {engine}
+        assert stale.owner == task == cases.ENGINE_TASK[engine]
+    assert cases.Case(scenario=f"stale-pid-{engine}", action="status").owner == 20  # status needs every engine
+    assert cases._engines_running(cases.Case(scenario="bash-server-running", action="stop")) == {"velogb10"}
+    elsewhere = small_scenario(tree=[{"path": "{HOME}/.strata.pid", "content": "4194304 1\n"}])
+    monkeypatch.setattr(cases.Case, "scenario_spec", lambda self: elsewhere)
+    assert cases._engines_running(cases.Case(scenario="test", action="stop")) == set()  # not the state folder's
+
+
+def test_every_engine_with_a_pid_file_has_its_stale_pid_scenario() -> None:
+    declared = set(cases._pid_file_engines().values())
+    assert declared == set(STALE_PID_OWNERS)
+    assert {name for name in scenarios.names() if name.startswith("stale-pid-")} == {
+        f"stale-pid-{engine}" for engine in declared
+    }
+    for engine in declared:  # only that engine's own PID files, every one of them
+        scenario = scenarios.load(f"stale-pid-{engine}")
+        mine = {path for path, owner in cases._pid_file_engines().items() if owner == engine}
+        assert {entry.path for entry in scenario.tree} == mine and scenario.servers == []
+
+
 def test_cases_run_both_locales() -> None:
     """Both locales, and a recorded scenario's own (the machine's LANG as recorded: the Spark spells it en_US.utf8)."""
     recorded = {cases.recorded_settings(name)["locale"] for name in scenarios.recorded_names()}
@@ -533,10 +616,14 @@ def test_the_oracles_leaked_mktemp_file_is_an_intentional_difference(tmp_path: P
     leaked = [path for path in bash.tree if path.startswith("{SIDE}/tmp/")]
     assert len(leaked) == 1 and bash.tree[leaked[0]]["change"] == "added"
 
-    kept, applied = compare.tolerate(bash, compare.differences())
+    kept, applied = compare.tolerate(bash, compare.differences(), case=case)
     assert applied == ["oracle-mktemp-leak"] and not any(path.startswith("{SIDE}/tmp/") for path in kept.tree)
     package = trace.Result("package", [], "", "", 1, tree=dict(bash.tree))
-    assert compare.tolerate(package, compare.differences())[1] == []  # the package may not leak one
+    assert compare.tolerate(package, compare.differences(), case=case)[1] == []  # the package may not leak one
+    # only the case its reason names: an Aider --run refusal (a leak anywhere else is reported)
+    for action in ("aider-setup", "stop"):
+        other = cases.Case(scenario="bash-server-running", action=action)
+        assert compare.tolerate(bash, compare.differences(), case=other)[1] == []
 
 
 AIDER_REFUSED = "bash-server-running-aider-thinking-invalid-aider-run-2-real-en_US.UTF-8"
