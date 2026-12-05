@@ -267,15 +267,13 @@ def test_package_files_refuse_a_write_through_a_link_inside(tmp_path: Path, outs
         lambda: files.write_text(link / "ran", "x"),
         lambda: files.mkdir(link / "d"),
         lambda: files.remove(link / "victim"),
-        lambda: files.remove_tree(link / "victim"),
         lambda: files.rename(side.work / "nothing", link / "ran"),
-        lambda: files.chmod(link / "victim", 0o600),
         lambda: files.symlink(Path("/x"), link / "new"),
     ):
         with pytest.raises(PermissionError):
             change()
     assert state(outside) == before
-    assert side.errors.read_text().count("harness: ") == 8
+    assert side.errors.read_text().count("harness: ") == 6
     files.symlink(Path("/src/model.safetensors"), side.work / "fine")  # a link may still point out
     assert os.readlink(side.work / "fine") == "/src/model.safetensors"
 

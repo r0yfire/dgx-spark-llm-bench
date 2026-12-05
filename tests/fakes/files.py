@@ -93,7 +93,8 @@ def _absolute(path: Path) -> None:
 class MemoryFiles:
     """An in-memory file system: files (bytes, mode, mtime), folders and symbolic links, with the semantics the Files
     port states. New files and folders get the modes a umask of 022 gives (0o644, 0o755) and the mtime of `clock`
-    (0.0 without one). Set it up with `add_file`, `add_dir` and `add_symlink`, which create missing parent folders."""
+    (0.0 without one). Set it up with `add_file`, `add_dir` and `add_symlink`, which create missing parent folders,
+    and `delete_tree`."""
 
     def __init__(self, *, clock: Clock | None = None) -> None:
         self._clock = clock
@@ -134,6 +135,16 @@ class MemoryFiles:
 
     def add_symlink(self, link: Path, target: Path) -> None:
         self._add(link, _Link(target))
+
+    def delete_tree(self, path: Path) -> None:
+        """Set-up, not a port method: what another program's `rm -rf path` leaves (a folder and everything in it, a
+        file, or a link, never what it points to; nothing there is fine), for a test's tree or a FakeCommands effect.
+        The package removes no tree itself: its `rm -rf` is a Commands.run, as the oracle's is a `run`."""
+        physical, node = self._walk(path, follow=False)
+        if physical == _ROOT:
+            raise _oserror(PermissionError, errno.EPERM, path, "MemoryFiles will not remove /")
+        for key in self._tree(physical) if node is not None else []:
+            del self._nodes[key]
 
     def require_folder(self, path: Path) -> None:
         """Raise what starting a program in `path` raises when it is not a folder (FileNotFoundError, or
@@ -285,13 +296,6 @@ class MemoryFiles:
         if node is not None:
             del self._nodes[physical]
 
-    def remove_tree(self, path: Path) -> None:
-        physical, node = self._walk(path, follow=False)
-        if physical == _ROOT:
-            raise _oserror(PermissionError, errno.EPERM, path, "MemoryFiles will not remove /")
-        for key in self._tree(physical) if node is not None else []:
-            del self._nodes[key]
-
     def rename(self, source: Path, target: Path) -> None:
         src, node = self._walk(source, follow=False)
         dst, existing = self._walk(target, follow=False)
@@ -319,11 +323,6 @@ class MemoryFiles:
             raise _oserror(FileExistsError, errno.EEXIST, link)
         self._parent_dir(physical, link)
         self._nodes[physical] = _Link(target)
-
-    def chmod(self, path: Path, mode: int) -> None:
-        node = self._existing(path)
-        assert not isinstance(node, _Link)
-        node.mode = mode
 
     def lock(self, path: Path, *, wait: bool) -> FileLock | None:
         file = self._open_for_lock(path)

@@ -310,7 +310,9 @@ PARTIAL = {
     "a-folder": [".cache/huggingface/y.incomplete/"],
     "lock-only": [".cache/huggingface/download/model.lock"],
     "outside-cache": ["z.incomplete"],
-    "cache-is-a-link": ["@.cache", "../partial/.cache/a.incomplete"],
+    # <model>/.cache is a link to the folder that holds a partial file (`@` names the link's target, from the model's
+    # folder): find does not follow it (Task 17 review, F1: the link led to another folder, so the state could not fail)
+    "cache-is-a-link": ["@../partial/.cache", "../partial/.cache/a.incomplete"],
 }
 
 
@@ -322,8 +324,10 @@ def test_partial_download_reported(state: str, tmp_path: Path) -> None:
     lay_out(m, tmp_path, "complete", "linked")
     folder = model_dir(tmp_path)
     for entry in PARTIAL[state]:
-        if entry.startswith("@"):  # .cache is a link to a folder holding a partial file
-            symlink(m, folder / entry[1:], base(tmp_path) / "partial" / ".cache")
+        if entry.startswith("@"):  # .cache is a link to a folder, which the next entry puts a partial file in
+            target = (folder / entry[1:]).resolve()
+            mkdir(m, target)
+            symlink(m, folder / ".cache", target)
         elif entry.endswith("/"):
             mkdir(m, folder / entry)
         else:
@@ -709,8 +713,8 @@ def real_start_machine(tmp_path: Path, env: dict[str, str] | None = None) -> tup
     install_weights(m, tmp_path)
     install_kit(m, tmp_path)
     key = f"sk-local-{secrets.token_hex(16)}"
-    put(m, base(tmp_path) / ".api_key", f"{key}\n")
-    m.files.chmod(base(tmp_path) / ".api_key", 0o600)
+    (base(tmp_path) / ".api_key").write_text(f"{key}\n")  # on disk for the oracle; mode 600 for the package
+    m.files.add_file(base(tmp_path) / ".api_key", f"{key}\n", mode=0o600)
     m.commands.answer(["docker", "info"])
     answer_ref(m, tmp_path, REF)
     answer_image(m, True)

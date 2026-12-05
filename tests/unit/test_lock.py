@@ -55,7 +55,7 @@ def test_free_lock_is_taken_and_names_us() -> None:
 
 def test_lock_made_in_a_missing_state_folder() -> None:
     m = machine()
-    m.files.remove_tree(HOME)
+    m.files.delete_tree(HOME)
 
     with BenchLock(m.ctx, SPEED):
         assert m.files.locked_by(LOCK) == "us"
@@ -338,7 +338,7 @@ def test_release_after_the_state_folder_is_gone() -> None:
     m = machine()
 
     with BenchLock(m.ctx, SPEED):
-        m.files.remove_tree(HOME)  # nothing raised by the release
+        m.files.delete_tree(HOME)  # nothing raised by the release
 
     assert not m.files.exists(HOME)
 

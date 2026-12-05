@@ -144,10 +144,8 @@ def test_dry_run_files_drop_writes() -> None:
     files.write_text(ROOT / "no-such-folder" / "b.txt", "x")  # dropped, so no error either
     files.mkdir(ROOT / "new" / "folder")
     files.remove(ROOT / "a.txt")
-    files.remove_tree(ROOT / "models")
     files.rename(ROOT / "a.txt", ROOT / "c.txt")
     files.symlink(ROOT / "models", ROOT / "link")
-    files.chmod(ROOT / "a.txt", 0o700)
 
     assert inner.iterdir(ROOT) == [ROOT / "a.txt", ROOT / "models"]
     assert (inner.read_text(ROOT / "a.txt"), inner.mode(ROOT / "a.txt")) == ("kept", 0o644)

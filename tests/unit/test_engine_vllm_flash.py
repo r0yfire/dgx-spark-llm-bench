@@ -352,7 +352,7 @@ def act_as_file_tools(m: Machine, tmp_path: Path, *, convert: str | None = "scal
     of both snapshots and each `cp` of a small file, and the converter writing the hybrid snapshot's index."""
     for snapshot in (snap(tmp_path), hyb(tmp_path)):
         refs = cache_dir(tmp_path) / "refs"
-        m.commands.run_returns(["rm", "-rf", str(snapshot)], 0, effect=lambda s=snapshot: m.files.remove_tree(s))
+        m.commands.run_returns(["rm", "-rf", str(snapshot)], 0, effect=lambda s=snapshot: m.files.delete_tree(s))
         m.commands.run_returns(
             ["mkdir", "-p", str(snapshot), str(refs)], 0,
             effect=lambda s=snapshot, r=refs: (m.files.mkdir(s), m.files.mkdir(r)),

@@ -285,10 +285,11 @@ class Engine(ABC):
 
 class UnwiredEngine(Engine):
     """An engine the registry declares whose engine.py is not written yet. Its settings are checked as every
-    engine's are (check_options checks them whatever engine starts), it shows nothing, and every other hook says what
-    the oracle says of an engine its case statements do not list (spark-llm.sh 1354, 302, 1560, 1446). An install of
-    it stops right after the preflight (whose checks and messages are the oracle's for every engine), before the lock,
-    the Hugging Face CLI and any download (Lifecycle.install).
+    engine's are (check_options checks them whatever engine starts), status shows only its PID files that hold
+    something (`status_lines`), and every other hook says what the oracle says of an engine its case statements do
+    not list (spark-llm.sh 1354, 302, 1560, 1446). An install of it stops right after the preflight (whose checks and
+    messages are the oracle's for every engine), before the lock, the Hugging Face CLI and any download
+    (Lifecycle.install).
 
     It cannot stop the native processes the oracle stops for it (stop_all 1474-1476: PolyStrata, Strata and
     TensorFold by their PID files), so a stop refuses while one may run: `check_stoppable`, which Lifecycle.stop_all
@@ -308,6 +309,16 @@ class UnwiredEngine(Engine):
                     f"engine '{self.name}' may be running (its PID file {pid_file} is there) and is not wired into "
                     "this version yet: stop it with spark-llm.sh --stop"
                 )
+
+    def status_lines(self) -> list[str]:
+        """One line for each of its PID files that has something in it (`[ -s ]`, a folder too): it cannot tell
+        whether the process runs, as the oracle's native_status does (1635), so it says where to ask (listed:
+        differences.toml, unwired-engine-status, until Task 20). None otherwise."""
+        return [
+            f"{self.name}: PID file {pid_file} present (not wired in this version: see spark-llm.sh --status)"
+            for pid_file in self.pid_files()
+            if has_content(self.ctx.files, pid_file)
+        ]
 
     def missing(self, build: Build) -> list[str]:
         return [f"engine '{self.name}' (not wired into this script)"]

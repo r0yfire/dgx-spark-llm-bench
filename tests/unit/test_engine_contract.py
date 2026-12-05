@@ -306,6 +306,38 @@ def test_a_missing_module_inside_an_engine_is_not_taken_for_an_unwired_engine(mo
         app.engine_class(registry().engines["sglang"])
 
 
+# ---------------------------------------------------------------- an unwired engine in status (checkpoint 3, F3)
+
+UNWIRED = [spec.name for spec in registry().engines.values() if app.engine_class(spec) is UnwiredEngine]
+
+
+@pytest.mark.parametrize("engine", UNWIRED)
+def test_an_unwired_engine_names_its_pid_file_in_status_only_while_it_holds_something(engine: str) -> None:
+    # The oracle's status says whether PolyStrata, Strata and TensorFold run (1635); an unwired engine cannot tell, so
+    # it says nothing, unless one of its PID files has something in it (`[ -s ]`, a folder too): then one line each
+    # names it and points at the Bash tool (differences.toml, unwired-engine-status, until Task 20).
+    m = machine()
+    spec = registry().engines[engine]
+    unwired = UnwiredEngine(m.ctx, spec)
+    pid_files = unwired.pid_files()
+
+    assert pid_files and unwired.status_lines() == []
+    for pid_file in pid_files:
+        m.files.add_file(pid_file, "")  # empty: names nothing
+    assert unwired.status_lines() == []
+    for pid_file in pid_files:
+        m.files.write_text(pid_file, "4242 777\n")
+    expected = [
+        f"{engine}: PID file {pid_file} present (not wired in this version: see spark-llm.sh --status)"
+        for pid_file in pid_files
+    ]
+    assert unwired.status_lines() == expected
+    m.files.remove(pid_files[0])
+    m.files.add_dir(pid_files[0])
+    assert unwired.status_lines() == expected  # a folder there too, as for `[ -s ]`
+    assert unwired.owned_dirs() == []
+
+
 # ---------------------------------------------------------------- runtime identities against the oracle's
 
 # native_stop and native_status calls of the oracle: (PID file variable, label, marker variable)
@@ -337,6 +369,59 @@ def test_identities_match_oracle_for_two_homes(engine: str, home: str) -> None:
     spec = registry().engines[engine]
 
     assert app.engine_class(spec)(m.ctx, spec).identities() == oracle_identities(home)[engine]
+
+
+# Other spellings of one state folder. The oracle keeps SPARK_LLM_HOME as written (its markers too: VG_MARK is
+# "$VG_DIR/velogb10/gb10_inference"), the package normalizes it (differences.toml, home-spelling-markers).
+SPELLED_HOMES = ["/srv/spark-llm/", "/srv//spark-llm", "/srv/./spark-llm/."]
+
+
+@pytest.mark.parametrize("home", SPELLED_HOMES)
+@pytest.mark.parametrize("engine", WIRED)
+def test_a_native_server_the_oracle_started_under_another_spelling_of_the_home_is_found(engine: str, home: str) -> None:
+    # Checkpoint 3, F1: the package's identities name the oracle's PID files, and its markers find a server whose
+    # command line holds the oracle's marker for the same home as written (runs of `/` and `/./` parts collapsed in
+    # both), so a stop by the package stops it rather than calling its PID file stale.
+    m = machine({"SPARK_LLM_HOME": home})
+    spec = registry().engines[engine]
+    package = app.engine_class(spec)(m.ctx, spec).identities()
+    oracle = oracle_identities(home)[engine]
+
+    assert [(i.pid_file, i.label) for i in package] == [(Path(i.pid_file), i.label) for i in oracle]
+    for ours, theirs in zip(package, oracle, strict=True):
+        pid = m.processes.running(ours.pid_file, [theirs.marker, "--server"])  # as the oracle launched it
+        assert NativeServer(m.ctx, ours).pid() == pid, theirs.marker
+
+
+@pytest.mark.parametrize("engine", WIRED)
+def test_a_native_server_the_oracle_started_under_a_relative_home_is_kept_by_a_stop(engine: str) -> None:
+    # Checkpoint 3, F1: with a relative home the oracle's path markers stay relative (`sl/velogb10/...`), so no
+    # collapsing finds them; the PID file's START says the process is the one it was written for, so a stop keeps
+    # it, PID file and all, and fails, rather than calling the file stale and orphaning the server.
+    home = "spark-llm-relative"
+    m = machine({"SPARK_LLM_HOME": home})
+    spec = registry().engines[engine]
+    instance = app.engine_class(spec)(m.ctx, spec)
+    package = instance.identities()
+    oracle = oracle_identities(home)[engine]
+    pairs = list(zip(package, oracle, strict=True))
+    pids = [m.processes.running(ours.pid_file, [theirs.marker, "--server"]) for ours, theirs in pairs]
+    kept = [ours for ours, theirs in pairs if "/" in theirs.marker]
+
+    assert [(i.pid_file, i.label) for i in package] == [(Path.cwd() / i.pid_file, i.label) for i in oracle]
+    if not kept:  # nothing of the engine's is named by a path: found, and stopped
+        instance.stop()
+        assert not any(m.processes.alive(pid) for pid in pids)
+        return
+    with pytest.raises(SparkLlmError) as raised:
+        instance.stop()
+    [first] = kept  # each engine has at most one path marker
+    pid = pids[package.index(first)]
+    assert str(raised.value) == (
+        f"{first.label}: PID {pid} is the process its PID file was written for, but its command line does not name "
+        f"{first.marker}: left running; stop it by hand"
+    )
+    assert m.processes.alive(pid) and m.files.exists(first.pid_file)
 
 
 def test_the_oracle_names_a_native_identity_for_the_five_native_owners() -> None:

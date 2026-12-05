@@ -168,7 +168,7 @@ def test_write_changes_only_the_file_it_locked() -> None:
     held.release()
 
     assert (files.read_text(LOCK), files.locked_by(LOCK)) == ("4242 spark-llm start\n", "other")
-    files.remove_tree(HOME)
+    files.delete_tree(HOME)
     files.lock(Path("/home/ada/elsewhere.lock"), wait=False)  # (an unrelated lock, so the tree is not empty)
     held.write("x")  # a lock on a file whose folder is gone: nothing raised
     held.release()

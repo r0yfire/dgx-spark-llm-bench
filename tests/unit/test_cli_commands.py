@@ -222,6 +222,41 @@ def test_a_stop_refuses_while_an_unwired_engine_may_run(
     assert fakes.files.exists(HOME / ".polystrata.pid") and fakes.commands.runs == []
 
 
+def test_status_names_an_unwired_engines_pid_file(fakes: Fakes) -> None:
+    # Checkpoint 3, F3: a PolyStrata server spark-llm.sh started may be serving; status says its PID file is there,
+    # in registry order, among the engines' lines (differences.toml, unwired-engine-status).
+    fakes.files.add_file(HOME / ".polystrata.pid", "4242 777\n")
+    fakes.commands.answer(["free", "-g"], "  total used\nMem: 119 12\n")
+
+    assert cli.main(["status"], env=ENV, ports=fakes.ports) == 0
+    assert fakes.console.texts("say")[:4] == [
+        "Containers",
+        f"polystrata: PID file {HOME}/.polystrata.pid present (not wired in this version: see spark-llm.sh --status)",
+        "veloGB10: not running",
+        "veloGB10's key proxy: not running",
+    ]
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_a_folder_at_a_pid_file_is_stale_and_its_removal_ends_the_stop(
+    dry_run: bool, fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Checkpoint 3, F5: `[ -s ]` is true for a folder, so native_stop takes it for a stale PID file; the oracle's
+    # `rm -f` then fails and set -e ends the run (listed: differences.toml, file-error-message). A dry run removes
+    # nothing and goes on.
+    fakes.files.add_dir(HOME / ".velogb10.pid")
+    fakes.processes = FakeProcesses(files=fakes.files, console=fakes.console, dry_run=dry_run)
+
+    status = cli.main([*(["--dry-run"] if dry_run else []), "stop"], env=ENV, ports=fakes.ports)
+
+    removing = "dry run: would remove" if dry_run else "removing"
+    assert f"veloGB10: not running ({removing} the stale PID file {HOME}/.velogb10.pid)" in fakes.console.texts("say")
+    assert (status, capsys.readouterr().err) == (
+        (0, "") if dry_run else (1, f"error: Is a directory: {HOME}/.velogb10.pid\n")
+    )
+    assert fakes.files.is_dir(HOME / ".velogb10.pid")
+
+
 # ---------------------------------------------------------------- a file-system error (checkpoint 2, F4)
 
 

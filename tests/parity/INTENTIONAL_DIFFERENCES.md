@@ -60,7 +60,7 @@ Tolerated: nothing (the cases avoid it).
 
 ## home-trailing-slash
 
-A SPARK_LLM_HOME that ends in a slash (`/srv/spark-llm/`) is kept as written by the oracle ($BASE), so it prints and runs `/srv/spark-llm//models/...`, `Removed /srv/spark-llm/` and `refusing to delete '/home/ada/'`; the package's state folder has been a Path since Task 2 (Settings.home), so it names `/srv/spark-llm/models/...`, `Removed /srv/spark-llm`. The same folders either way. Nothing is tolerated: no case sets a trailing slash.
+A SPARK_LLM_HOME that ends in a slash (`/srv/spark-llm/`) is kept as written by the oracle ($BASE), so it prints and runs `/srv/spark-llm//models/...`, `Removed /srv/spark-llm/` and `refusing to delete '/home/ada/'`; the package's state folder has been a Path since Task 2 (Settings.home), so it names `/srv/spark-llm/models/...`, `Removed /srv/spark-llm`. The same folders either way (the native servers' markers: home-spelling-markers). Nothing is tolerated: no case sets a trailing slash.
 
 Tolerated: nothing (the cases avoid it).
 
@@ -108,13 +108,13 @@ Tolerated: nothing (the cases avoid it).
 
 ## relative-home
 
-A relative SPARK_LLM_HOME (`sl`) is kept as written by the oracle ($BASE), so every message, argv and mount names `sl/...` (and its own `env -C <folder> ... --model-dir sl/models/...` breaks once a server runs in another folder); the package joins it to the folder the run started in, so it prints and passes on `<folder>/sl/...`. The state folder is a Path either way, so its `.` parts are dropped too, relative or not: `SPARK_LLM_HOME=.` is the current folder and `/x/proj/.` is `/x/proj`, where the oracle's last `cleanup all` step, `rm -rf .` or `rm -rf /x/proj/.`, is refused by rm (cleanup-all-resolved-guard refuses a state folder that is the current folder or holds it). Nothing is tolerated: no case sets a relative home or a `.` part.
+A relative SPARK_LLM_HOME (`sl`) is kept as written by the oracle ($BASE), so every message, argv and mount names `sl/...` (and its own `env -C <folder> ... --model-dir sl/models/...` breaks once a server runs in another folder); the package joins it to the folder the run started in, so it prints and passes on `<folder>/sl/...`. The state folder is a Path either way, so its `.` parts are dropped too, relative or not: `SPARK_LLM_HOME=.` is the current folder and `/x/proj/.` is `/x/proj`, where the oracle's last `cleanup all` step, `rm -rf .` or `rm -rf /x/proj/.`, is refused by rm (cleanup-all-resolved-guard refuses a state folder that is the current folder or holds it). A native server either tool started is found by the other only as home-spelling-markers says. Nothing is tolerated: no case sets a relative home or a `.` part.
 
 Tolerated: nothing (the cases avoid it).
 
 ## file-error-message
 
-Where a file the run must make, write or remove cannot be (a file where {BASE}/logs should be, a folder at a PID file's path, a read-only state folder, a full disk), the oracle prints the failing tool's own line (`mkdir: cannot create directory '<path>': File exists`, `rm: cannot remove '<path>': Is a directory`, or bash's redirection error) and set -e ends it, status 1; the package prints `error: <reason>: <path>` (Python's reason for the OSError: `error: File exists: <BASE>/logs`), status 1, never a traceback, after the same changes as the oracle up to that point. Nothing is tolerated: no scenario holds such a tree.
+Where a file the run must make, write or remove cannot be (a file where {BASE}/logs should be, a folder at a PID file's path, a read-only state folder, a full disk), the oracle prints the failing tool's own line (`mkdir: cannot create directory '<path>': File exists`, `rm: cannot remove '<path>': Is a directory`, or bash's redirection error) and set -e ends it, status 1; the package prints `error: <reason>: <path>` (Python's reason for the OSError: `error: File exists: <BASE>/logs`), status 1, never a traceback, after the same changes as the oracle up to that point. A folder at a native server's PID file passes native_stop's `[ -s ]` on both sides (ports.has_content), so both say `<label>: not running (removing the stale PID file <path>)` before the removal fails; the oracle's two `read`s of it first print bash's `read error: ...: Is a directory` on stderr (in a dry run too, where nothing is removed and the run goes on with the same output and status otherwise), which the package does not print. Nothing is tolerated: no scenario holds such a tree.
 
 Tolerated: nothing (the cases avoid it).
 
@@ -139,5 +139,23 @@ Tolerated: nothing (the cases avoid it).
 ## myllmbox-recipe-unreadable
 
 vllm-myllmbox's recipe copy is made by the oracle's python3 (vm_recipe, spark-llm.sh 1193-1221), which prints a traceback on stderr when it cannot read recipe.yaml (not UTF-8, no permission) or write the copy; a real start then dies `error: could not write <copy> from the recipe`, status 1, and a dry run's preview ends with status 1 and no error line. The package makes the copy itself and prints only the traceback's last line (`<exception>: <message>`) before the same error and status. A recipe without exactly one line for a key gives python3's own `recipe.yaml: expected one line for <key>, found <n>` on both sides. Nothing is tolerated: every scenario's recipe.yaml is one the copy reads.
+
+Tolerated: nothing (the cases avoid it).
+
+## home-spelling-markers
+
+The oracle builds its native servers' markers from SPARK_LLM_HOME as written (PS_MARK, ST_MARK, TF_MARK, VG_MARK, spark-llm.sh 784-785: `/srv/x/` gives `/srv/x//velogb10/velogb10/gb10_inference`) and finds a server by a plain substring of its command line (native_pid, 811-821); the package builds them from its normalized state folder (Settings.home) and compares a marker with a command line after collapsing runs of `/` and `/./` parts in both (ports.marker_in). So the package finds a server the oracle started under another spelling of the same absolute home (a trailing slash, `//`, `/./`), where the oracle finds a server the package started only when SPARK_LLM_HOME is written in its normalized form; otherwise the oracle's stop says `<label>: not running (removing the stale PID file <path>)`, removes it and leaves the server running. Where the marker still is not in the command line (a relative home, or a spelling with `..`) and the PID file's START is the live process's start time, the oracle calls the file stale and removes it as above, where the package's stop keeps the file, signals nothing (the processes its engine stops before that one are stopped) and fails, in a dry run too: `error: <label>: PID <pid> is the process its PID file was written for, but its command line does not name <marker>: left running; stop it by hand`, status 1. A PID file without a START field is judged by the marker alone on both sides. Nothing is tolerated: no case sets a home spelled another way (each case's SPARK_LLM_HOME is the case folder's normalized absolute path).
+
+Tolerated: nothing (the cases avoid it).
+
+## ps-projection-unwired
+
+Transitional: it goes away when Task 19 wires polystrata, whose check_settings takes the rule. With PS_REFUSAL_PROJECTION=on, the oracle's check_options refuses every start of a build other than flashnext on polystrata, before anything is stopped (spark-llm.sh 1362-1363): `error: PS_REFUSAL_PROJECTION=on is for flashnext on polystrata only (the projection was made for the stock model)`, status 1. polystrata is an UnwiredEngine, which checks only the value (on or off), so the package goes on with the start, in a real run (it stops the serving model and starts the build asked for) and a dry run alike. Nothing is tolerated: the parity variant that sets it (ps-projection-on-elsewhere) is owned by Task 19 (cases.Variant.extra_owner).
+
+Tolerated: nothing (the cases avoid it).
+
+## unwired-engine-status
+
+Transitional: it goes away when every engine is wired (Task 20). The oracle's status says `PolyStrata: running (pid <pid>)` or `PolyStrata: not running`, and likewise Strata and TensorFold (native_status, spark-llm.sh 1635), and counts their folders in its `du` (1641). Until those engines are wired the package cannot tell whether their servers run, so its status says nothing of them unless one of the PID files their engine.toml declares (every `paths` key ending in pid_file) has something in it (`[ -s ]`, a folder too): then, among the engines' lines in registry order, `<engine>: PID file <path> present (not wired in this version: see spark-llm.sh --status)`, one line each. Their folders are not in its `du`. Nothing is tolerated: every status case is owned by Task 20 (cases.STATUS_ENGINES).
 
 Tolerated: nothing (the cases avoid it).

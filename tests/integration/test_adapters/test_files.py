@@ -50,8 +50,8 @@ def test_files_have_shell_test_semantics(tree: Tree) -> None:
     assert (files.is_symlink(root / "dangling"), files.is_symlink(root / "f")) == (True, False)
     assert (files.is_file(root / "link"), files.is_dir(root / "link"), files.is_dir(root / "d")) == (True, False, True)
     assert (files.is_executable(root / "f"), files.is_executable(root / "d")) == (False, True)
-    files.chmod(root / "link", 0o755)  # follows the link
-    assert files.is_executable(root / "f")
+    files.write_text(root / "f", "x", mode=0o755)  # an existing file gets the mode
+    assert files.is_executable(root / "link")  # follows the link
     assert (files.size(root / "link"), files.read_text(root / "link")) == (1, "x")
     assert files.mtime(root / "link") == files.mtime(root / "f")
     assert files.readlink(root / "dangling") == root / "missing"
@@ -69,7 +69,7 @@ def test_files_write_text(tree: Tree) -> None:
 
     assert files.read_bytes(root / "a") == b"line\r\nend\n"  # no newline translation
     assert (tree.mode(root / "a"), tree.mode(root / "key")) == (tree.new_file_mode, 0o600)
-    files.chmod(root / "a", 0o640)
+    files.write_text(root / "a", "line\r\nend\n", mode=0o640)  # an existing file gets the mode
     files.write_text(root / "a", "kept its mode")
     files.write_text(root / "key", "changed", mode=0o640)
     assert (tree.mode(root / "a"), tree.mode(root / "key")) == (0o640, 0o640)
@@ -103,13 +103,6 @@ def test_files_change_the_tree_as_the_shell_commands_do(tree: Tree) -> None:
     files.symlink(root / "nowhere", root / "dangling")
     with pytest.raises(FileExistsError):
         files.symlink(root / "a", root / "dangling")
-
-    files.symlink(root / "a", root / "la")
-    files.remove_tree(root / "la")  # a link to a folder: only the link goes
-    assert files.is_dir(root / "a" / "b" / "c")
-    files.remove_tree(root / "a")
-    files.remove_tree(root / "a")
-    assert files.iterdir(root) == [root / "dangling"]
 
 
 def test_files_resolve_and_iterdir(tree: Tree) -> None:

@@ -24,7 +24,7 @@ def one_new_key(text: str) -> bool:
 
 def test_key_created_mode_600() -> None:
     m = machine()
-    m.files.remove_tree(HOME)  # not even the state folder yet: ensure_key's `mkdir -p "$BASE"`
+    m.files.delete_tree(HOME)  # not even the state folder yet: ensure_key's `mkdir -p "$BASE"`
 
     ApiKey(m.ctx).ensure()
 

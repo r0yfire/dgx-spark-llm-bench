@@ -257,17 +257,11 @@ class GuardedFiles(LocalFiles):
     def remove(self, path: Path) -> None:
         super().remove(self._writable(path, follow=False))
 
-    def remove_tree(self, path: Path) -> None:
-        super().remove_tree(self._writable(path, follow=False))
-
     def rename(self, source: Path, target: Path) -> None:
         super().rename(self._writable(source, follow=False), self._writable(target, follow=False))
 
     def symlink(self, target: Path, link: Path) -> None:
         super().symlink(target, self._writable(link, follow=False))  # the link may point out; not what is under it
-
-    def chmod(self, path: Path, mode: int) -> None:
-        super().chmod(self._writable(path), mode)
 
     def lock(self, path: Path, *, wait: bool) -> FileLock | None:
         return super().lock(self._writable(path), wait=wait)  # it makes the file when missing
@@ -385,9 +379,6 @@ class RecordingProcesses:
 
     def stop(self, pid_file: Path, label: str, marker: str) -> None:
         self._inner.stop(pid_file, label, marker)
-
-    def session_members(self, pid: int) -> list[int]:
-        return self._inner.session_members(pid)
 
     def port_listening(self, port: str) -> bool:
         return self._inner.port_listening(port)

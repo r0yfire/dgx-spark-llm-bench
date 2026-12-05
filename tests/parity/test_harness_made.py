@@ -406,7 +406,6 @@ PACKAGE_CONTROL_WRITES: dict[str, tuple[Body, Kept]] = {
         lambda p, side, out: p.files.remove(side.tools / "rm"),
         lambda root: (root / "bin/tools/rm").is_file(),
     ),
-    "remove_tree state": (lambda p, side, out: p.files.remove_tree(side.state), lambda root: (root / "state").is_dir()),
     "rename onto a guard": (
         lambda p, side, out: p.files.rename(side.work / "x1.txt", side.tools / "rm"),
         lambda root: "x1.txt" not in _text(root / "bin/tools/rm"),
@@ -414,10 +413,6 @@ PACKAGE_CONTROL_WRITES: dict[str, tuple[Body, Kept]] = {
     "symlink into bin/tools": (
         lambda p, side, out: p.files.symlink(Path(rm()), side.tools / "myrm"),
         lambda root: not os.path.lexists(root / "bin/tools/myrm"),
-    ),
-    "chmod a stub": (
-        lambda p, side, out: p.files.chmod(side.stubs / "sleep", 0o644),
-        lambda root: _mode(root / "bin/stubs/sleep") == 0o755,
     ),
     "a log on stub.conf": (
         lambda p, side, out: p.commands.run(["true"], log=side.root / "stub.conf", check=False),
@@ -488,9 +483,10 @@ PACKAGE_CONTROL_WRITES: dict[str, tuple[Body, Kept]] = {
 
 
 def _linked(p: cli.Ports, top: Path, target: Path) -> Files:
-    """`top`, a writable folder, removed and made a link to `target` through the package's file port (both allowed:
-    the oracle removes its state folder, and a link may point anywhere); returns the file port."""
-    p.files.remove_tree(top)
+    """`top`, a writable folder, removed (`rm -rf` through the package's Commands, as the package removes a tree) and
+    made a link to `target` through its file port (both allowed: the oracle removes its state folder, and a link may
+    point anywhere); returns the file port."""
+    p.commands.query(["rm", "-rf", str(top)])
     p.files.symlink(target, top)
     return p.files
 

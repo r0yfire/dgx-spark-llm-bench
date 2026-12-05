@@ -23,6 +23,7 @@ class TerminalConsole:
         _write(sys.stdout, f"\033[1m{text}\033[0m\n")
 
     def say_err(self, text: str) -> None:
+        """Planned: no caller in src/ yet; Task 19 (Console.say_err)."""
         _write(sys.stderr, f"\033[1m{text}\033[0m\n")
 
     def info(self, text: str) -> None:

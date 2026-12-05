@@ -19,6 +19,7 @@ import pytest
 from spark_llm import cli
 from tests.parity import cases, compare, harness, materialize, package_runner, trace, world
 from tests.parity import scenario as scenarios
+from tests.parity.stubs import helpers
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -129,6 +130,42 @@ def test_bash_runner_records_native_launch_env_names(tmp_path: Path) -> None:
         assert launch["env_values"]["LC_PARITY"] == "x"
     assert engine["log"] == "{BASE}/logs/velogb10-flashnext-abl.log"
     assert result.status == 0, result.describe()
+
+
+# A Docker credential the run inherits (checkpoint 3, F4): vf_env_keep passes every DOCKER_* variable to serve.sh, so
+# its record names them; a record keeps the value of only the names Docker reads to find its daemon (and DOCKER_EXTRA,
+# the Docker flags the tools hand serve.sh themselves).
+DOCKER_CANARY = "canary-docker-password-f4"
+DOCKER_DAEMON_NAMES = (
+    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION",
+)  # fmt: skip
+
+
+def test_a_docker_credential_never_reaches_a_record(tmp_path: Path) -> None:
+    case = installed_case(
+        "start", "flashnext-abl", "vllm-flash", DOCKER_PASSWORD=DOCKER_CANARY, DOCKER_HOST="unix:///run/f4.sock"
+    )
+    result = harness.run_bash(case, tmp_path)
+
+    [serve] = [r for r in result.records if r["kind"] == "exec" and r["argv"][0] == "scripts/serve.sh"]
+    assert {"DOCKER_PASSWORD", "DOCKER_HOST", "DOCKER_EXTRA"} <= set(serve["env"])  # kept by name
+    assert "DOCKER_PASSWORD" not in serve["env_values"]
+    assert serve["env_values"]["DOCKER_HOST"] == "unix:///run/f4.sock"
+    assert serve["env_values"]["DOCKER_EXTRA"].startswith("--label spark-llm=1 ")
+    written = b"".join(path.read_bytes() for path in (tmp_path / "bash" / "trace").iterdir())
+    leaked = DOCKER_CANARY.encode() in written or DOCKER_CANARY in repr(result.records)  # a bool: no value printed
+    assert not leaked
+
+
+def test_the_launch_recorder_keeps_a_docker_credential_by_name_only() -> None:
+    env = {"DOCKER_PASSWORD": DOCKER_CANARY, "DOCKER_AUTH_CONFIG": DOCKER_CANARY, "DOCKER_CONFIG": "/c", "PATH": "/b"}
+
+    fields = helpers.env_fields(env)
+
+    assert fields["env"] == ["DOCKER_AUTH_CONFIG", "DOCKER_CONFIG", "DOCKER_PASSWORD", "PATH"]
+    assert fields["envv"] == ["DOCKER_CONFIG", "/c", "PATH", "/b"]
+    assert [name for name in DOCKER_DAEMON_NAMES if not helpers.keeps_value(name)] == []
+    assert not helpers.keeps_value("DOCKER_TOKEN") and helpers.keeps_value("DOCKER_EXTRA")
 
 
 def test_oracle_launch_record_is_the_servers_environment_under_the_c_locale(tmp_path: Path) -> None:
@@ -421,6 +458,46 @@ def test_intentional_differences_are_machine_readable_and_listed() -> None:
         assert item["reason"] and "tolerates" in item
     # INTENTIONAL_DIFFERENCES.md is generated from differences.toml and kept in step with it
     assert (compare.HERE / "INTENTIONAL_DIFFERENCES.md").read_text() == compare.differences_markdown()
+
+
+# A difference that names its scope (checkpoint 2 residual): a misspelt key would be read as no scope at all, widening
+# the tolerance to every case, so loading differences.toml refuses any key it does not read, and a scope of the wrong
+# type.
+SCOPED = """[[difference]]
+id = "scoped"
+reason = "a scoped difference"
+[difference.tolerates]
+side = "package"
+actions = ["start"]
+dry_run = false
+tree = ["{BASE}/.bench.lock"]
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "named"),
+    [
+        ("actions =", "action =", "'action'"),
+        ("dry_run =", "dryrun =", "'dryrun'"),
+        ("tree =", "trees =", "'trees'"),
+        ('reason = "a scoped difference"', 'reason = "a scoped difference"\nreasons = "x"', "'reasons'"),
+        ('actions = ["start"]', 'actions = "start"', "actions"),
+        ("dry_run = false", 'dry_run = "false"', "dry_run"),
+        ('side = "package"', 'side = "packages"', "side"),
+    ],
+)
+def test_a_differences_file_with_an_unknown_key_or_scope_is_refused(
+    old: str, new: str, named: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "differences.toml"
+    monkeypatch.setattr(compare, "DIFFERENCES", path)
+    path.write_text(SCOPED)
+    assert [item["id"] for item in compare.differences()] == ["scoped"]
+
+    path.write_text(SCOPED.replace(old, new, 1))
+    with pytest.raises(ValueError, match=r"^differences.toml, scoped: ") as raised:
+        compare.differences()
+    assert named in str(raised.value)
 
 
 def test_comparator_fed_by_the_real_runners_agrees_on_list(tmp_path: Path) -> None:

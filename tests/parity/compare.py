@@ -26,8 +26,39 @@ class ParityMismatch(AssertionError):
     """The oracle and the package differ: the case fails, or xfails while its owning task has not landed."""
 
 
+# The keys differences.toml may use (its header says what each does). A key the comparator does not read would be
+# ignored: a misspelt scope (`action` for `actions`) would widen its tolerance to every case, so loading refuses it.
+_ITEM_KEYS = frozenset({"id", "reason", "tolerates"})
+_TOLERANCE_KEYS = frozenset({"records", "record_fields", "env_names", "tree"})
+_TOLERATES_KEYS = _TOLERANCE_KEYS | {"side", "actions", "dry_run"}
+_SIDES = ("bash", "package")
+
+
 def differences() -> list[dict[str, Any]]:
-    return list(tomllib.loads(DIFFERENCES.read_text())["difference"])
+    """differences.toml's entries, checked: ValueError (naming the file, the entry and the key) for a key the
+    comparator does not read, a scope of the wrong type (`actions` a list of action names, `dry_run` true or false),
+    or a tolerance without its side."""
+    items = list(tomllib.loads(DIFFERENCES.read_text())["difference"])
+    for item in items:
+        _check(item)
+    return items
+
+
+def _check(item: Mapping[str, Any]) -> None:
+    where = f"{DIFFERENCES.name}, {item.get('id', '<no id>')}"
+    unknown = sorted(set(item) - _ITEM_KEYS) + sorted(set(item.get("tolerates") or {}) - _TOLERATES_KEYS)
+    if unknown:
+        raise ValueError(f"{where}: unknown key {', '.join(repr(key) for key in unknown)}")
+    if not isinstance(item.get("id"), str) or not isinstance(item.get("reason"), str):
+        raise ValueError(f"{where}: an entry needs an id and a reason, as text")
+    tolerates = item.get("tolerates") or {}
+    actions, dry_run = tolerates.get("actions"), tolerates.get("dry_run")
+    if actions is not None and not (isinstance(actions, list) and all(isinstance(a, str) for a in actions)):
+        raise ValueError(f"{where}: actions must be a list of action names, not {actions!r}")
+    if dry_run is not None and not isinstance(dry_run, bool):
+        raise ValueError(f"{where}: dry_run must be true or false, not {dry_run!r}")
+    if _TOLERANCE_KEYS & set(tolerates) and tolerates.get("side") not in _SIDES:
+        raise ValueError(f"{where}: side must be one of {', '.join(_SIDES)}, not {tolerates.get('side')!r}")
 
 
 def _key(record: Mapping[str, object]) -> str:

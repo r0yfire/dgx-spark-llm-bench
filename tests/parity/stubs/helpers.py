@@ -43,9 +43,12 @@ if TYPE_CHECKING:
 HELPERS = Path(__file__).resolve()
 REPO_ROOT = HELPERS.parents[3]
 
-# The environment variables whose VALUES a record keeps (normalized): the shell's own, the locale, and what the tools
-# hand their programs (serve.sh's settings, the servers' key variables). Every other variable is kept by name only,
-# so a credential in a variant (HF_TOKEN, OPENAI_API_KEY) never reaches a record.
+# The environment variables whose VALUES a record keeps (normalized): the shell's own, the locale, what the tools hand
+# their programs (serve.sh's settings, DOCKER_EXTRA among them, and the servers' key variables, whose value is the
+# API key, normalized to {KEY}), the names Docker reads to find its daemon, and the prefixes below. Every other
+# variable is kept by name only, DOCKER_* included (vf_env_keep passes every one to serve.sh and run.sh: a registry
+# login's DOCKER_PASSWORD or DOCKER_AUTH_CONFIG), so a credential a variant sets under any other name (HF_TOKEN,
+# OPENAI_API_KEY, DOCKER_PASSWORD) never reaches a record. A variant must not put one under a kept name or prefix.
 ENV_VALUE_NAMES = frozenset(
     {
         "PATH",
@@ -91,9 +94,17 @@ ENV_VALUE_NAMES = frozenset(
         "HTTPS_PROXY",
         "ALL_PROXY",
         "NO_PROXY",
+        "DOCKER_EXTRA",  # serve.sh's Docker flags, which vf_start sets
+        # what the docker CLI reads to find its daemon: no credential (DOCKER_CONFIG names a folder)
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_CERT_PATH",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_API_VERSION",
     }
 )
-ENV_VALUE_PREFIXES = ("LC_", "DOCKER_", "STRATA_", "TENSORFOLD_", "CUDA_", "TF_", "PARITY_")
+ENV_VALUE_PREFIXES = ("LC_", "STRATA_", "TENSORFOLD_", "CUDA_", "TF_", "PARITY_")
 # What a shell adds to every program's environment by itself (bash's PWD, SHLVL and `_`): not the tool's doing.
 SHELL_ADDED = frozenset({"PWD", "OLDPWD", "SHLVL", "_"})
 DUMMY_LIFETIME = 900.0  # seconds; a dummy also ends as soon as its case folder is gone

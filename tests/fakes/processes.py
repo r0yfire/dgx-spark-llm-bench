@@ -7,7 +7,7 @@ from pathlib import Path
 
 from spark_llm.environment import Environment
 from spark_llm.errors import SparkLlmError
-from spark_llm.ports import Console
+from spark_llm.ports import Console, has_content, marker_in
 from tests.fakes.files import MemoryFiles
 
 
@@ -70,9 +70,11 @@ def exec_command_line(argv: list[str]) -> list[str]:
 class FakeProcesses:
     """Native processes, simulated. A launched process runs until it is stopped or `exit` ends it. `pid_of` finds
     it as native_pid does: the PID file names a live process, its start time (when the file has one) is the
-    process's, and the marker is in its command line, read as Bash reads /proc/PID/cmdline: the argv it was launched
-    with once the launch's own `env` has exec'd the program (`exec_command_line`). Seed a server another tool started
-    with `running` (with `pid_file_start`, a PID file whose START is not the process's: not ours; `ignores_term` and
+    process's, and the marker is in its command line (`ports.marker_in`, as LinuxProcesses compares them), read as
+    Bash reads /proc/PID/cmdline: the argv it was launched with once the launch's own `env` has exec'd the program
+    (`exec_command_line`). A stop of a live process whose start time is the PID file's START but whose command line
+    lacks the marker fails as LinuxProcesses' does, keeping both. Seed a server another tool started with `running`
+    (with `pid_file_start`, a PID file whose START is not the process's: not ours; `ignores_term` and
     `survives_kill` for a server a stop must SIGKILL, or cannot end), and a PID file whose process is gone with
     `stale`. A port listens when the test puts its text in `listening` (`"8000"`; PORT is text, compared as given).
 
@@ -170,7 +172,7 @@ class FakeProcesses:
             return None
         # NUL-ended args, NULs read as spaces
         command_line = "".join(f"{arg} " for arg in exec_command_line(process.argv))
-        return pid if marker in command_line else None
+        return pid if marker_in(marker, command_line) else None
 
     def stop(self, pid_file: Path, label: str, marker: str) -> None:
         self.stops.append(StopCall(pid_file, label, marker))
@@ -178,10 +180,15 @@ class FakeProcesses:
             return
         pid = self.pid_of(pid_file, marker)
         if pid is None:
-            old, _ = self._fields(pid_file)
+            old, start = self._fields(pid_file)
             # A live process under that PID (its /proc entry exists), or no PID at all: the adapter asks pgrep
             # nothing. A PID this fake does not know is gone, with no session left.
             known = self._processes.get(int(old)) if _DIGITS.fullmatch(old) else None
+            if start and known is not None and known.alive and known.start == start:  # LinuxProcesses._written_for
+                raise SparkLlmError(
+                    f"{label}: PID {old} is the process its PID file was written for, but its command line does not "
+                    f"name {marker}: left running; stop it by hand"
+                )
             left = [] if known is None or known.alive else known.session
             if left:
                 self._say(
@@ -210,12 +217,6 @@ class FakeProcesses:
         if self._files is not None:
             self._files.remove(pid_file)
 
-    def session_members(self, pid: int) -> list[int]:
-        process = self._processes.get(pid)
-        if process is None:
-            return []
-        return sorted(([pid] if process.alive else []) + process.session)
-
     def port_listening(self, port: str) -> bool:
         return port in self.listening
 
@@ -224,14 +225,11 @@ class FakeProcesses:
             self._console.say(text)
 
     def _present(self, pid_file: Path) -> bool:
-        """`[ -s "$pid_file" ]`: on a machine, a file with something in it, whoever wrote it (as LinuxProcesses
-        reads it); without one, a PID file this fake wrote."""
+        """`[ -s "$pid_file" ]`: on a machine, `ports.has_content` (a file with something in it, whoever wrote it,
+        or a folder), as LinuxProcesses reads it; without one, a PID file this fake wrote."""
         if self._files is None:
             return pid_file in self._pid_files
-        try:
-            return self._files.is_file(pid_file) and self._files.size(pid_file) > 0
-        except FileNotFoundError:
-            return False
+        return has_content(self._files, pid_file)
 
     def _fields(self, pid_file: Path) -> tuple[str, str]:
         """The PID and START the PID file holds (`read -r pid st _`: the first two blank-separated fields of its

@@ -161,7 +161,7 @@ class FileLock(Protocol):
 
 class Files(Protocol):
     """The file system, with the shell's test semantics: everything follows symbolic links except `is_symlink`,
-    `readlink`, `remove`, `remove_tree` and `rename`, which act on the link itself. So a dangling link does not
+    `readlink`, `remove` and `rename`, which act on the link itself. So a dangling link does not
     exist, as with `[ -e ]`. Reads of a missing path raise FileNotFoundError."""
 
     def exists(self, path: Path) -> bool:
@@ -191,12 +191,15 @@ class Files(Protocol):
     def mtime(self, path: Path) -> float:
         """Seconds since the epoch, as a float (os.stat's st_mtime). Its whole part is not always what `stat -L -c %Y`
         prints: near 1.7e9 s a float's step is about 2.4e-7 s, so a time just before a whole second rounds up to it.
-        Whole seconds come from `mtime_ns`."""
+        Whole seconds come from `mtime_ns`.
+        Planned: no caller in src/ yet; Task 23 (Aider's --stats: the newest run.json by `-nt`, aider-polyglot.sh
+        302)."""
         ...
 
     def mtime_ns(self, path: Path) -> int:
         """Nanoseconds since the epoch, exact (st_mtime_ns): `mtime_ns(path) // 1_000_000_000` is what `stat -L -c
-        %Y` prints (spark-llm.sh 591, the verified cache's mtime field)."""
+        %Y` prints (spark-llm.sh 591, the verified cache's mtime field).
+        Planned: its one caller, Downloads' verified cache, has none in src/ yet; Task 20 (Strata)."""
         ...
 
     def read_text(self, path: Path) -> str:
@@ -242,11 +245,6 @@ class Files(Protocol):
         folder."""
         ...
 
-    def remove_tree(self, path: Path) -> None:
-        """`rm -rf path`: a folder and everything in it, a file, or a link (never what it points to); nothing there
-        is fine."""
-        ...
-
     def rename(self, source: Path, target: Path) -> None:
         """`mv -f source target` within one file system (`os.replace`): replaces a file or link at `target`."""
         ...
@@ -254,10 +252,6 @@ class Files(Protocol):
     def symlink(self, target: Path, link: Path) -> None:
         """`ln -s target link`: FileExistsError when anything, even a dangling link, is at `link`. To replace one
         (`ln -sfn`), `remove` it first."""
-        ...
-
-    def chmod(self, path: Path, mode: int) -> None:
-        """`chmod mode path` (follows a link)."""
         ...
 
     def lock(self, path: Path, *, wait: bool) -> FileLock | None:
@@ -346,8 +340,24 @@ def collation_key(text: str) -> tuple[str, str]:
 def has_content(files: Files, path: Path) -> bool:
     """`[ -s path ]`: something is there (links followed) and its size is not zero; a folder counts, as it does for
     `test`. The one place the package spells it: engines (missing files), core (GGUF shards, the key file, `.active`,
-    the Hugging Face token)."""
-    return files.exists(path) and (files.is_dir(path) or files.size(path) > 0)
+    the Hugging Face token), LinuxProcesses and FakeProcesses (PID files). One stat in `test`: a path removed between
+    the looks here is not there (False), never an error."""
+    try:
+        return files.exists(path) and (files.is_dir(path) or files.size(path) > 0)
+    except FileNotFoundError:
+        return False
+
+
+_SLASH_RUN = re.compile(r"/(?:\.?/)+")  # `//`, `/./`, `/.//./` ...: one `/`
+
+
+def marker_in(marker: str, command_line: str) -> bool:
+    """native_pid's `[[ "$cmd" == *"$marker"* ]]`, after collapsing runs of `/` and `/./` parts in both: a marker the
+    package builds from its normalized state folder (`/srv/x/velogb10/...`) finds a server the oracle started with
+    SPARK_LLM_HOME spelled `/srv/x/` or `/srv/./x` (`/srv/x//velogb10/...`), and the other way round. `..`, a
+    relative path and every other text stay as written (differences.toml, home-spelling-markers). The one place the
+    package spells it: LinuxProcesses and FakeProcesses."""
+    return _SLASH_RUN.sub("/", marker) in _SLASH_RUN.sub("/", command_line)
 
 
 def glob_sort_key(path: Path) -> tuple[str, str]:
@@ -378,19 +388,23 @@ class Processes(Protocol):
 
     def pid_of(self, pid_file: Path, marker: str) -> int | None:
         """The PID `pid_file` names while that process runs, started when the file says (a file without a start time
-        skips that check), with `marker` in its command line read as arguments joined by spaces; else None
-        (native_pid)."""
+        skips that check), with `marker` in its command line read as arguments joined by spaces (`marker_in`: runs of
+        `/` and `/./` parts collapsed in both); else None (native_pid)."""
         ...
 
     def stop(self, pid_file: Path, label: str, marker: str) -> None:
         """native_stop. For a process of ours: SIGTERM its whole session, SIGKILL after 60 s, SparkLlmError if it
         still runs 15 s later; then remove `pid_file`. For a gone one: remove the stale `pid_file` and report the
-        processes of its session still running, never signaling them. No `pid_file`: nothing. Messages name
-        `label`. Under dry run it only says what it would do and changes nothing (the stale report still runs)."""
-        ...
-
-    def session_members(self, pid: int) -> list[int]:
-        """The PIDs of the processes in session `pid` (`pgrep -s pid`), in ascending order; empty when none."""
+        processes of its session still running, never signaling them. Nothing when `pid_file` holds nothing
+        (`has_content`, `[ -s ]`: a folder there is a stale PID file, whose removal raises IsADirectoryError).
+        Messages name `label`. Under dry run it only says what it would do and changes nothing (the stale report
+        still runs).
+        One case is not native_stop's: a live process whose start time is the PID file's START but whose command
+        line does not hold `marker` (a state folder spelled in a way `marker_in` does not collapse, such as a
+        relative one) is the process the file was written for, so nothing is signaled or removed and it raises
+        SparkLlmError `<label>: PID <pid> is the process its PID file was written for, but its command line does
+        not name <marker>: left running; stop it by hand`, in a dry run too (the oracle calls the file stale:
+        differences.toml, home-spelling-markers). A PID file without a START field is judged by the marker alone."""
         ...
 
     def port_listening(self, port: str) -> bool:
@@ -442,7 +456,8 @@ class Console(Protocol):
 
     def say_err(self, text: str) -> None:
         """The same bold line on stderr (Bash `say ... >&2`): what a function whose stdout is its result says, such as
-        a run config writer that prints only the config's path (spark-llm.sh 506)."""
+        a run config writer that prints only the config's path (spark-llm.sh 506).
+        Planned: no caller in src/ yet; Task 19 (PolyStrata's `Exporting <model>'s tokenizer` line, 506)."""
         ...
 
     def info(self, text: str) -> None:

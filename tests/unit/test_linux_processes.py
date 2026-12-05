@@ -15,8 +15,18 @@ import pytest
 from spark_llm.adapters import LinuxProcesses, LocalFiles, SubprocessCommands, SystemClock
 from spark_llm.environment import Environment
 from spark_llm.errors import SparkLlmError
-from tests.fakes import FakeConsole
-from tests.unit.test_dry_run import MARKER, PID_FILE, SERVER, machine, running_server, seed_process, stale_server
+from tests.fakes import ConsoleLine, FakeClock, FakeCommands, FakeConsole
+from tests.unit.oracle_shell import call, run_oracle
+from tests.unit.test_dry_run import (
+    MARKER,
+    PID_FILE,
+    SERVER,
+    machine,
+    proc_stat,
+    running_server,
+    seed_process,
+    stale_server,
+)
 
 PATH_ONLY = Environment({"PATH": os.environ["PATH"]})
 
@@ -152,6 +162,68 @@ def test_stop_of_a_reused_pid_only_removes_the_pid_file() -> None:
     assert not m.files.exists(PID_FILE)
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_stop_keeps_the_pid_file_of_its_own_process_whose_command_line_misses_the_marker(dry_run: bool) -> None:
+    # Checkpoint 3, F1: the PID file's START is the live process's, so the process is the one the file was written
+    # for (here started with a relative home, `spark-llm/tensorfold/...`): not stale. Nothing is signaled or removed,
+    # and the stop fails with what to do.
+    m = machine(dry_run=dry_run)
+    seed_process(m.files, 4242, 777, ["spark-llm/tensorfold/tensorfold-native", "serve"])
+    m.files.write_text(PID_FILE, "4242 777\n")
+
+    with pytest.raises(SparkLlmError) as raised:
+        m.processes.stop(PID_FILE, "TensorFold", MARKER)
+
+    assert str(raised.value) == (
+        "TensorFold: PID 4242 is the process its PID file was written for, but its command line does not name "
+        f"{MARKER}: left running; stop it by hand"
+    )
+    assert (m.console.lines, m.commands.calls, m.clock.sleeps) == ([], [], [])
+    assert m.files.read_text(PID_FILE) == "4242 777\n"
+
+
+def test_stop_of_a_zombie_under_its_pid_file_is_stale() -> None:
+    # A server that exited and is not reaped yet (state Z) has an empty command line and is not running: its PID
+    # file is stale, START or not, as in the oracle (only a live process keeps its PID file, checkpoint 3, F1).
+    m = machine(dry_run=False)
+    m.files.add_file(Path("/proc/4242/stat"), proc_stat(4242, 777).replace(") S ", ") Z "))
+    m.files.add_file(Path("/proc/4242/cmdline"), "")
+    m.files.write_text(PID_FILE, "4242 777\n")
+
+    m.processes.stop(PID_FILE, "TensorFold", MARKER)
+
+    assert m.console.texts("say") == [f"TensorFold: not running (removing the stale PID file {PID_FILE})"]
+    assert (m.commands.calls, m.files.exists(PID_FILE)) == ([], False)
+
+
+@pytest.mark.parametrize("dry_run", [0, 1], ids=["real", "dry"])
+def test_a_folder_at_the_pid_file_takes_the_stale_branch_as_the_oracles_native_stop(
+    dry_run: int, tmp_path: Path
+) -> None:
+    # Checkpoint 3, F5: native_stop's `[ -s "$1" ]` is true for a folder; native_pid reads no PID from it (bash
+    # complains on stderr), so the oracle says the file is stale and, in a real run, its `rm -f` fails and set -e ends
+    # the run. The package says the same line, and Files.remove raises IsADirectoryError there (cli: `error: ...`).
+    pid_file = tmp_path / ".tensorfold.pid"
+    pid_file.mkdir()
+    oracle = run_oracle(f"DRY={dry_run}\n{call('native_stop', str(pid_file), 'TensorFold', MARKER)}\necho done")
+    console = FakeConsole()
+    processes = LinuxProcesses(FakeCommands(), LocalFiles(), FakeClock(), console, dry_run=bool(dry_run))
+    removing = "dry run: would remove" if dry_run else "removing"
+    said = f"TensorFold: not running ({removing} the stale PID file {pid_file})"
+
+    try:
+        processes.stop(pid_file, "TensorFold", MARKER)
+        failed = False
+    except IsADirectoryError:
+        failed = True
+
+    assert (oracle.returncode, oracle.stdout) == (
+        (0, f"\033[1m{said}\033[0m\ndone\n") if dry_run else (1, f"\033[1m{said}\033[0m\n")
+    )
+    assert (console.lines, failed) == ([ConsoleLine("say", said)], not dry_run)
+    assert pid_file.is_dir()
+
+
 def test_stop_without_a_pid_file_does_nothing() -> None:
     m = machine(dry_run=False)
     m.processes.stop(PID_FILE, "TensorFold", MARKER)
@@ -161,17 +233,13 @@ def test_stop_without_a_pid_file_does_nothing() -> None:
     assert (m.console.lines, m.commands.calls, m.files.exists(PID_FILE)) == ([], [], True)
 
 
-def test_session_members_and_port_listening_ask_as_bash_does() -> None:
+def test_port_listening_asks_as_bash_does() -> None:
     m = machine(dry_run=False)
-    m.commands.answer(["pgrep", "-s", "42"], "43\n42\n")
-    m.commands.answer(["pgrep", "-s", "42"], returncode=1)
     header = "State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess\n"
     m.commands.answer(["ss", "-ltn", "( sport = :8000 )"], header + "LISTEN 0 4096 0.0.0.0:8000 0.0.0.0:*\n")
     m.commands.answer(["ss", "-ltn", "( sport = :8000 )"], header)
     m.commands.answer(["ss", "-ltn", "( sport = :08000 )"], header + "LISTEN 0 4096 0.0.0.0:8000 0.0.0.0:*\n")
 
-    assert m.processes.session_members(42) == [42, 43]
-    assert m.processes.session_members(42) == []
     assert m.processes.port_listening("8000")
     assert not m.processes.port_listening("8000")
     assert m.processes.port_listening("08000")  # PORT as given: ss -ltn "( sport = :$PORT )", never checked
@@ -187,7 +255,7 @@ def test_pkill_pgrep_and_ss_leave_on_the_terminal_what_the_oracle_does() -> None
     m.commands.answer(["pgrep", "-s", "4242"], returncode=1)
     m.commands.answer(["ss", "-ltn", "( sport = :8000 )"], "")
     m.processes.stop(PID_FILE, "TensorFold", MARKER)
-    m.files.remove_tree(Path("/proc/4242"))  # the server is gone now
+    m.files.delete_tree(Path("/proc/4242"))  # the server is gone now
     stale_server(m)
     m.processes.stop(PID_FILE, "TensorFold", MARKER)
     m.processes.port_listening("8000")

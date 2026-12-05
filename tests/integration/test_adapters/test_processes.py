@@ -58,6 +58,13 @@ def family(mark: str, leader_seconds: float = 300) -> list[str]:
     return [PYTHON, "-c", code, mark, str(leader_seconds)]
 
 
+def session_members(sid: int) -> list[int]:
+    """The PIDs of the processes in session `sid`, ascending, as `pgrep -s` lists them: what a test checks a launch
+    or a stop left (the Processes port has no such query: no engine needs one, ruling CP3-4)."""
+    found = subprocess.run(["pgrep", "-s", str(sid)], capture_output=True, text=True, check=False).stdout
+    return sorted(int(word) for word in found.split())
+
+
 def start_time(pid: int) -> str:
     return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
 
@@ -95,7 +102,7 @@ def test_launch_writes_pid_and_start(real: Real, marker: str) -> None:
     assert os.readlink(f"/proc/{pid}/fd/0") == "/dev/null"
     assert os.readlink(f"/proc/{pid}/fd/1") == os.readlink(f"/proc/{pid}/fd/2") == os.path.realpath(log)
     assert real.processes.pid_of(pid_file, marker) == pid
-    assert real.processes.session_members(pid) == [pid]
+    assert session_members(pid) == [pid]
 
 
 def proc_environ(pid: int) -> dict[str, str]:
@@ -192,20 +199,20 @@ def test_a_server_that_exits_is_not_alive_and_is_reaped(real: Real, marker: str)
 
     assert wait_for(lambda: real.processes.pid_of(pid_file, marker) is None)  # /proc only: no program is started
     assert wait_for(lambda: not Path(f"/proc/{pid}").exists(), 5)  # reaped, not left a zombie of the test process
-    assert real.processes.session_members(pid) == []
+    assert session_members(pid) == []
 
 
 @LINUX
 def test_stop_kills_whole_session(real: Real, marker: str) -> None:
     pid, pid_file = real.launch(family(marker))
-    assert wait_for(lambda: len(real.processes.session_members(pid)) == 2)
+    assert wait_for(lambda: len(session_members(pid)) == 2)
     started = time.monotonic()
 
     real.processes.stop(pid_file, "Dummy", marker)
 
     assert time.monotonic() - started < 30  # TERM was enough: no 60 s wait for a zombie
     assert real.console.lines == [ConsoleLine("say", "Stopping Dummy")]
-    assert real.processes.session_members(pid) == []
+    assert session_members(pid) == []
     assert pids_with(marker) == []
     assert not pid_file.exists()
 
@@ -227,7 +234,7 @@ def test_stale_pid_file_removed(real: Real, marker: str) -> None:
 def test_stale_pid_file_with_survivors_reports_them_and_signals_nothing(real: Real, marker: str) -> None:
     leader, pid_file = real.launch(family(marker, leader_seconds=0.5))
     assert wait_for(lambda: not Path(f"/proc/{leader}").exists())  # the leader is gone and reaped
-    survivors = real.processes.session_members(leader)
+    survivors = session_members(leader)
     assert len(survivors) == 1
 
     real.processes.stop(pid_file, "Dummy", marker)
@@ -240,7 +247,7 @@ def test_stale_pid_file_with_survivors_reports_them_and_signals_nothing(real: Re
         ),
         ConsoleLine("say", f"Dummy: not running (removing the stale PID file {pid_file})"),
     ]
-    assert real.processes.session_members(leader) == survivors  # never signaled
+    assert session_members(leader) == survivors  # never signaled
     assert not pid_file.exists()
 
 

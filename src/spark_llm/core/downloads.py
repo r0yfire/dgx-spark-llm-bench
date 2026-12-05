@@ -45,7 +45,8 @@ _AWK_BLANKS = re.compile(r"[ \t\n]+")  # awk's default field separator: runs of 
 
 def split_source(source: str) -> tuple[str, str]:
     """`repo@revision` as the oracle splits it: `${spec%%@*}` and `${spec#*@}` (without an `@`, both are the whole
-    text)."""
+    text).
+    Planned: its one caller, link_or_fetch, has none in src/ yet; Task 20 (Strata's pinned files)."""
     repo, _, revision = source.partition("@")
     return repo, revision if "@" in source else source
 
@@ -152,7 +153,8 @@ class Downloads:
         than `size` is refused; then the `.part` becomes `dest`, and the result is True. Under dry run only its
         description (spark-llm.sh 617). Messages name the file by `dest`'s name. `resume` without `size` is a
         ValueError: the oracle's one resumable download is st_curl, always with the size (614-624; its other curls,
-        679, 863 and 933, are plain)."""
+        679, 863 and 933, are plain).
+        Planned: the plain form's caller is `release`; the `size` form has no caller in src/ yet: Task 20 (st_curl)."""
         if resume and size is None:
             raise ValueError(
                 "a resumable fetch is st_curl's, which needs the pinned size (spark-llm.sh 614-624; the plain curls at "
@@ -164,6 +166,7 @@ class Downloads:
         return self._ctx.cmd.run(["curl", "-fsSL", "-o", str(dest), url], check=False) == 0
 
     def _resumable(self, url: str, dest: Path, size: int, name: str) -> None:
+        """st_curl (fetch's `size` form, link_or_fetch's `resume`). Planned: no caller in src/ yet; Task 20 (Strata)."""
         ctx = self._ctx
         part = f"{dest}.part"
         if ctx.settings.dry_run:
@@ -185,7 +188,7 @@ class Downloads:
         ctx.files.rename(Path(part), dest)
 
     def _size_or_zero(self, path: Path) -> int:
-        """`stat -c %s <path> 2>/dev/null || echo 0`."""
+        """`stat -c %s <path> 2>/dev/null || echo 0`. Planned: its one caller, `_resumable`, has none yet; Task 20."""
         return self._ctx.files.size(path) if self._ctx.files.is_file(path) else 0
 
     # ---------------------------------------------------------------- SHA-256 checks and the verified cache
@@ -194,7 +197,8 @@ class Downloads:
         """st_ok, which hashes nothing: `<folder>/<name>`, followed through links to the file itself, is a file of
         the pinned `size` whose `.spark-llm-verified` (beside that file) holds the whole line `<sha256> <size>
         <mtime> <its name>` for its current size and modification time. Any change to either, and it is no longer
-        vouched for."""
+        vouched for.
+        Planned: no caller in src/ yet; Task 20 (Strata's st_ok, through verify and link_or_fetch)."""
         real = self._real_file(folder, name)
         if real is None:
             return False
@@ -210,7 +214,8 @@ class Downloads:
         under dry run, describe the check (`+ check sha256 of <folder>/<name> is <sha256>`) and return False. In a
         real run, fail unless the file is there and has the pinned size, say `Checking <name> against its pinned
         SHA-256`, hash it with `sha256sum < <file>` and fail unless it matches (the file is kept: the message says to
-        delete it); then record its line, replacing any line for the same name, and return False."""
+        delete it); then record its line, replacing any line for the same name, and return False.
+        Planned: no caller in src/ yet; Task 20 (Strata's st_verify)."""
         ctx = self._ctx
         if self.verified(folder, name, sha256, size):
             return True
@@ -244,12 +249,14 @@ class Downloads:
 
     def _seconds(self, path: Path) -> int:
         """st_stat's mtime, `stat -L -c %Y`: the whole seconds of the exact nanoseconds, never a float rounded up to
-        the next second (both tools read and write the same `.spark-llm-verified`)."""
+        the next second (both tools read and write the same `.spark-llm-verified`).
+        Planned: its callers, verified and verify, have none in src/ yet; Task 20."""
         return self._ctx.files.mtime_ns(path) // 1_000_000_000
 
     def _real_file(self, folder: Path, name: str) -> Path | None:
         """st_real, then `[ -f ]`: the file `<folder>/<name>` names, every link followed; None when there is no
-        such file (missing, a folder, a dangling link or a loop)."""
+        such file (missing, a folder, a dangling link or a loop).
+        Planned: its callers, verified and verify, have none in src/ yet; Task 20."""
         try:
             real = self._ctx.files.resolve(Path(f"{folder}/{name}"))
         except OSError:
@@ -258,7 +265,8 @@ class Downloads:
 
     def _other_lines(self, stamp: Path, name: str) -> str:
         """`awk -v n=<name> '$4 != n' <stamp>`: every line whose fourth blank-separated field is not `name`, each
-        ended with a newline; nothing when the file cannot be read."""
+        ended with a newline; nothing when the file cannot be read.
+        Planned: its one caller, verify, has none in src/ yet; Task 20."""
         try:
             text = self._ctx.files.read_bytes(stamp).decode("utf-8", errors="replace")
         except OSError:
@@ -300,7 +308,8 @@ class Downloads:
         (`run ln -s ../<sibling>/<name> <model_dir>/<name>`) instead of a second download. Otherwise it is fetched
         from `source` (`repo@revision`): with `resume`, by curl from the Hub's resolve URL (fetch with resume: a
         file above huggingface_hub's 50 GB plain-HTTP limit), else by `hf download <repo> <name> --revision
-        <revision> --local-dir <model_dir>`."""
+        <revision> --local-dir <model_dir>`.
+        Planned: no caller in src/ yet; Task 20 (Strata's st_fetch)."""
         ctx = self._ctx
         target = Path(f"{model_dir}/{name}")
         if ctx.files.is_symlink(target) and not ctx.files.exists(target):

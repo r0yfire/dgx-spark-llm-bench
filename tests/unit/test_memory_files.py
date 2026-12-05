@@ -239,21 +239,21 @@ def test_memory_files_remove_is_rm_f() -> None:
         files.remove(Path("/m/dir"))
 
 
-def test_memory_files_remove_tree_is_rm_rf() -> None:
+def test_memory_files_delete_tree_is_another_programs_rm_rf() -> None:
     files = MemoryFiles()
     files.add_file(Path("/keep/data"))
     files.add_file(Path("/m/pack/a/b"))
     files.add_symlink(Path("/m/pack/link"), Path("/keep"))
     files.add_symlink(Path("/m/linkdir"), Path("/keep"))
 
-    files.remove_tree(Path("/m/pack"))
-    files.remove_tree(Path("/m/linkdir"))  # the link, not the folder it names
-    files.remove_tree(Path("/m/missing"))
+    files.delete_tree(Path("/m/pack"))
+    files.delete_tree(Path("/m/linkdir"))  # the link, not the folder it names
+    files.delete_tree(Path("/m/missing"))
 
     assert files.iterdir(Path("/m")) == []
     assert files.read_bytes(Path("/keep/data")) == b""
     with pytest.raises(PermissionError):
-        files.remove_tree(Path("/"))
+        files.delete_tree(Path("/"))
 
 
 def test_memory_files_rename_replaces_like_mv() -> None:
@@ -290,18 +290,6 @@ def test_memory_files_symlink_is_ln_s() -> None:
         files.symlink(Path("/y"), Path("/m/x"))  # even a dangling link is in the way
     with pytest.raises(FileNotFoundError):
         files.symlink(Path("/y"), Path("/missing/x"))
-
-
-def test_memory_files_chmod_follows_links() -> None:
-    files = MemoryFiles()
-    files.add_file(Path("/m/key"), mode=0o644)
-    files.add_symlink(Path("/m/link"), Path("/m/key"))
-
-    files.chmod(Path("/m/link"), 0o600)
-
-    assert files.mode(Path("/m/key")) == 0o600
-    with pytest.raises(FileNotFoundError):
-        files.chmod(Path("/m/missing"), 0o600)
 
 
 # A modification time whose float rounds up to the next second: CPython builds st_mtime as sec + nsec * 1e-9 in a
@@ -342,3 +330,19 @@ def test_has_content_is_test_s() -> None:
     }
 
     assert found == {"full": True, "empty": False, "folder": True, "link": True, "dangling": False, "none": False}
+
+
+def test_has_content_of_a_file_removed_while_it_looks_is_false() -> None:
+    # `[ -s ]` is one stat: a file another tool removes between has_content's two looks is not there, never an error
+    # (LinuxProcesses read its PID files this way before it took has_content: checkpoint 3, F5).
+    from spark_llm.ports import has_content
+
+    class Removing(MemoryFiles):
+        def size(self, path: Path) -> int:
+            self.remove(path)
+            return super().size(path)
+
+    files = Removing()
+    files.add_file(Path("/m/.velogb10.pid"), b"4242 777\n")
+
+    assert has_content(files, Path("/m/.velogb10.pid")) is False

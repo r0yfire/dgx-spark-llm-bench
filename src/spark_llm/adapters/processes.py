@@ -10,7 +10,7 @@ from pathlib import Path
 
 from spark_llm.environment import Environment
 from spark_llm.errors import SparkLlmError
-from spark_llm.ports import Clock, Commands, Console, Files
+from spark_llm.ports import Clock, Commands, Console, Files, has_content, marker_in
 
 # native_launch's own wrapper, word for word. The shell writes "PID START" into the PID file ($0), START being field 22
 # of /proc/PID/stat, then execs the server, so the PID is the server's and, under setsid, its session's.
@@ -23,6 +23,12 @@ def _start_field(stat: str) -> str:
     """Field 22 of a /proc/PID/stat line, counted after the last ") " as proc_start does; "" when there is none."""
     fields = stat.rsplit(") ", 1)[-1].split()
     return fields[19] if len(fields) > 19 else ""
+
+
+def _state_field(stat: str) -> str:
+    """Field 3 of a /proc/PID/stat line, the process's state (`Z` for a zombie, `X` for a dead one)."""
+    fields = stat.rsplit(") ", 1)[-1].split()
+    return fields[0] if fields else ""
 
 
 class LinuxProcesses:
@@ -65,12 +71,12 @@ class LinuxProcesses:
             else:
                 threading.Thread(target=server.wait, name=f"reap {server.pid}", daemon=True).start()
         for _ in range(5):
-            if self._has_content(pid_file):
+            if has_content(self._files, pid_file):
                 break
             self._clock.sleep(1)
 
     def pid_of(self, pid_file: Path, marker: str) -> int | None:
-        if not self._has_content(pid_file):
+        if not has_content(self._files, pid_file):
             return None
         pid, start = self._fields(pid_file)
         if not _DIGITS.fullmatch(pid):
@@ -86,16 +92,23 @@ class LinuxProcesses:
         except OSError:
             return None
         # tr '\0' ' ' < /proc/PID/cmdline, inside $(...): every argument ends with a space, trailing newlines go
-        if marker.encode("utf-8", "surrogateescape") not in command.replace(b"\0", b" ").rstrip(b"\n"):
+        if not marker_in(marker, command.replace(b"\0", b" ").rstrip(b"\n").decode("utf-8", "surrogateescape")):
             return None
         return int(pid)
 
     def stop(self, pid_file: Path, label: str, marker: str) -> None:
-        if not self._has_content(pid_file):
+        if not has_content(self._files, pid_file):
             return
         pid = self.pid_of(pid_file, marker)
         if pid is None:
-            old, _ = self._fields(pid_file)
+            old, start = self._fields(pid_file)
+            if self._written_for(old, start):
+                # Its START is the live process's: the PID file is not stale, whatever its command line says (a
+                # home spelled in a way marker_in does not collapse). Removing it would orphan the server.
+                raise SparkLlmError(
+                    f"{label}: PID {old} is the process its PID file was written for, but its command line does not "
+                    f"name {marker}: left running; stop it by hand"
+                )
             left = ""
             # The leader is gone but its session lives on: its PID cannot have been reused while the session
             # exists, so these are most likely the server's own children. Report them; do not guess and kill.
@@ -125,10 +138,6 @@ class LinuxProcesses:
                 raise SparkLlmError(f"{label} (session {pid}) is still running after SIGKILL: ps -o pid,args -s {pid}")
         self._files.remove(pid_file)
 
-    def session_members(self, pid: int) -> list[int]:
-        found = self._commands.query(["pgrep", "-s", str(pid)]).stdout
-        return sorted(int(line) for line in found.split() if _DIGITS.fullmatch(line))
-
     def port_listening(self, port: str) -> bool:
         listing = self._commands.query(["ss", "-ltn", f"( sport = :{port} )"], show_stderr=True)
         return "LISTEN" in listing.stdout  # | grep -q LISTEN
@@ -145,12 +154,16 @@ class LinuxProcesses:
         """`pgrep -s "$1" >/dev/null`: its stdout dropped, its stderr on the terminal."""
         return self._commands.query(["pgrep", "-s", str(pid)], show_stderr=True).returncode == 0
 
-    def _has_content(self, path: Path) -> bool:
-        """`[ -s path ]`."""
-        try:
-            return self._files.is_file(path) and self._files.size(path) > 0
-        except FileNotFoundError:
+    def _written_for(self, pid: str, start: str) -> bool:
+        """Whether the PID file's PID and START name a live process that started then: the process it was written for
+        (a PID file without a START field is never vouched for this way; a zombie is not live)."""
+        if not (start and _DIGITS.fullmatch(pid)):
             return False
+        try:
+            stat = self._files.read_bytes(_PROC / pid / "stat").decode("utf-8", "replace")
+        except OSError:
+            return False
+        return _state_field(stat) not in ("Z", "X") and _start_field(stat) == start
 
     def _fields(self, pid_file: Path) -> tuple[str, str]:
         """`read -r pid st _ < "$pid_file" || true`: the first two blank-separated fields of the first line."""

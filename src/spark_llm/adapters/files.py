@@ -5,7 +5,6 @@ import contextlib
 import errno
 import fcntl
 import os
-import shutil
 import signal
 from pathlib import Path
 from types import FrameType
@@ -125,9 +124,11 @@ class LocalFiles:
         return os.stat(path).st_size
 
     def mtime(self, path: Path) -> float:
+        """Planned: no caller in src/ yet; Task 23 (Files.mtime)."""
         return os.stat(path).st_mtime
 
     def mtime_ns(self, path: Path) -> int:
+        """Planned: its caller has none in src/ yet; Task 20 (Files.mtime_ns)."""
         return os.stat(path).st_mtime_ns
 
     def read_text(self, path: Path) -> str:
@@ -184,21 +185,11 @@ class LocalFiles:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
 
-    def remove_tree(self, path: Path) -> None:
-        if _is_real_dir(path):
-            shutil.rmtree(path)
-            return
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(path)
-
     def rename(self, source: Path, target: Path) -> None:
         os.replace(source, target)
 
     def symlink(self, target: Path, link: Path) -> None:
         os.symlink(target, link)
-
-    def chmod(self, path: Path, mode: int) -> None:
-        os.chmod(path, mode)
 
     def lock(self, path: Path, *, wait: bool) -> FileLock | None:
         # O_APPEND without O_TRUNC, as `>>` opens it; os.open makes the descriptor close-on-exec (PEP 446).
@@ -268,9 +259,11 @@ class DryRunFiles:
         return self._inner.size(path)
 
     def mtime(self, path: Path) -> float:
+        """Planned: no caller in src/ yet; Task 23 (Files.mtime)."""
         return self._inner.mtime(path)
 
     def mtime_ns(self, path: Path) -> int:
+        """Planned: its caller has none in src/ yet; Task 20 (Files.mtime_ns)."""
         return self._inner.mtime_ns(path)
 
     def read_text(self, path: Path) -> str:
@@ -300,16 +293,10 @@ class DryRunFiles:
     def remove(self, path: Path) -> None:
         pass
 
-    def remove_tree(self, path: Path) -> None:
-        pass
-
     def rename(self, source: Path, target: Path) -> None:
         pass
 
     def symlink(self, target: Path, link: Path) -> None:
-        pass
-
-    def chmod(self, path: Path, mode: int) -> None:
         pass
 
     def lock(self, path: Path, *, wait: bool) -> FileLock | None:
