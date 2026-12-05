@@ -6,10 +6,11 @@ import os
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
-from spark_llm.ports import Clock, glob_match, glob_parts, glob_sort_key, has_magic
+from spark_llm.ports import Clock, FileLock, glob_match, glob_parts, glob_sort_key, has_magic
 
 
 @dataclass
@@ -32,6 +33,28 @@ class _Link:
 
 
 type _Node = _File | _Dir | _Link
+type LockHolder = Literal["us", "other"]
+
+
+@dataclass(frozen=True)
+class _Other:
+    """Another process holding a lock; `released_on_wait`: it lets go when this process waits for it."""
+
+    released_on_wait: bool
+
+
+class _FakeLock:
+    """A lock this process holds in a MemoryFiles."""
+
+    def __init__(self, files: MemoryFiles, physical: Path) -> None:
+        self._files: MemoryFiles | None = files
+        self._physical = physical
+
+    def release(self) -> None:
+        files, self._files = self._files, None
+        if files is not None:
+            del files._locks[self._physical]
+
 
 _ROOT = Path("/")
 _NS = 1_000_000_000
@@ -68,6 +91,8 @@ class MemoryFiles:
     def __init__(self, *, clock: Clock | None = None) -> None:
         self._clock = clock
         self._nodes: dict[Path, _Node] = {_ROOT: _Dir(0o755, 0)}  # keyed by paths whose folders are not links
+        self._locks: dict[Path, _FakeLock | _Other] = {}  # flock(2) locks, by the file's physical path
+        self.lock_waits: list[Path] = []  # every `lock(..., wait=True)` that had to wait for another holder
 
     # -- setting up
 
@@ -116,6 +141,21 @@ class MemoryFiles:
         node = self._existing(path)
         assert not isinstance(node, _Link)
         return node.mode
+
+    def hold_lock(self, path: Path, *, released_on_wait: bool = True) -> None:
+        """Another process takes the lock on `path` (`exec 9>>path; flock 9`: the file is made when missing, and
+        nothing is written). With `released_on_wait` it lets go as soon as this process waits for it (`lock` with
+        `wait`); without, such a wait fails the test, since it would never end."""
+        physical = self._open_for_lock(path)
+        if physical in self._locks:
+            raise ValueError(f"the lock on {path} is already held")
+        self._locks[physical] = _Other(released_on_wait)
+
+    def locked_by(self, path: Path) -> LockHolder | None:
+        """Who holds the lock on `path`: "us" (a lock `lock` gave and not yet released), "other" (`hold_lock`), or
+        None."""
+        held = self._locks.get(self._walk(path, follow=True)[0])
+        return None if held is None else "other" if isinstance(held, _Other) else "us"
 
     # -- reads
 
@@ -267,6 +307,31 @@ class MemoryFiles:
         node = self._existing(path)
         assert not isinstance(node, _Link)
         node.mode = mode
+
+    def lock(self, path: Path, *, wait: bool) -> FileLock | None:
+        physical = self._open_for_lock(path)
+        held = self._locks.get(physical)
+        if held is not None and not wait:
+            return None
+        if isinstance(held, _FakeLock):
+            pytest.fail(f"this process would wait for itself forever: it already holds the lock on {path}")
+        if isinstance(held, _Other):
+            if not held.released_on_wait:
+                pytest.fail(f"waiting for the lock on {path}, which another holder keeps: it would wait forever")
+            self.lock_waits.append(path)
+        lock = _FakeLock(self, physical)
+        self._locks[physical] = lock
+        return lock
+
+    def _open_for_lock(self, path: Path) -> Path:
+        """Open `path` as `>>` does (made when missing, never truncated): its physical path."""
+        physical, node = self._walk(path, follow=True)
+        if isinstance(node, _Dir):
+            raise _oserror(IsADirectoryError, errno.EISDIR, path)
+        if node is None:
+            self._parent_dir(physical, path)
+            self._nodes[physical] = _File(b"", 0, 0o644, self._now())
+        return physical
 
     # -- the tree
 

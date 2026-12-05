@@ -1,0 +1,133 @@
+"""The active model: `.active` (`<model> <engine> <bind>`) and `.active.json` (the configuration the server was
+started with, which the speed benchmark records and the Aider runner reads), written, read and removed as the oracle's
+write_active, read_active and stop_all do (spark-llm.sh 1568-1625, 1479)."""
+
+import contextlib
+import json
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
+from spark_llm.core.apikey import ApiKey
+from spark_llm.core.context import Ctx
+from spark_llm.errors import SparkLlmError
+from spark_llm.schema import Build
+
+# What `date +%Y-%m-%dT%H:%M:%S%z` prints: the oracle's `started`, which the package takes from its clock
+# (tests/parity/differences.toml, clock-not-date)
+STARTED_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
+DEFAULT_BIND = "0.0.0.0"  # read_active's ${ACTIVE_B:-0.0.0.0}
+# What stands for the API key wherever a run config holds it: the key never reaches .active.json.
+KEY_MARK = "{KEY}"
+# Bash's default IFS splits `read`'s fields on spaces and tabs (a newline ends the line first).
+_FIELDS = re.compile(r"[ \t]+")
+
+
+@dataclass(frozen=True)
+class Active:
+    """What `.active` names: the build that serves, and the address it listens on."""
+
+    build: Build
+    bind: str
+
+    @property
+    def model(self) -> str:
+        return self.build.model
+
+    @property
+    def engine(self) -> str:
+        return self.build.engine
+
+
+def _unwrap_version(meta: dict[str, object]) -> None:
+    """The oracle's `meta["vllm_version"] = json.loads(meta["vllm_version"])["version"]`, keeping the value as it came
+    on KeyError, ValueError or TypeError (no such key, no answer, not JSON, no "version" in it)."""
+    raw = meta.get("vllm_version")
+    if not isinstance(raw, str):  # no such key (KeyError); a run config's values are text
+        return
+    with contextlib.suppress(KeyError, ValueError, TypeError):
+        meta["vllm_version"] = json.loads(raw)["version"]
+
+
+def _masked(value: object, key: str) -> object:
+    """`value` with every occurrence of `key` in its texts (strings, and the names and values of what it holds)
+    replaced by KEY_MARK."""
+    if isinstance(value, str):
+        return value.replace(key, KEY_MARK)
+    if isinstance(value, dict):
+        return {_masked(name, key): _masked(item, key) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_masked(item, key) for item in value]
+    return value
+
+
+class ActiveState:
+    """`.active` and `.active.json` in the state folder."""
+
+    def __init__(self, ctx: Ctx) -> None:
+        self._ctx = ctx
+
+    def write(self, build: Build, context: str, run_config: Callable[[], Mapping[str, str]]) -> None:
+        """write_active, once the server answers: `.active` first (`<model> <engine> <bind>`, a newline after it),
+        then `started` from the clock, then `run_config()` (the engine's own keys, whose queries come after
+        `started`), then `.active.json`: the keys model, engine, served, ctx (`context`, the CTX text the engine
+        passes on: strata's 1048576 when CTX is unset), bind and started, then the run config's (a run config key
+        of the same name wins, as in the oracle's dict), `vllm_version` unwrapped from the server's /version JSON,
+        written with `json.dump(meta, f, indent=1, sort_keys=True)` (no newline at the end). The API key, when the
+        state folder has one, is replaced by KEY_MARK wherever the run config holds it. A start returns before this
+        under --dry-run, so getting here then is a bug: SparkLlmError (`internal: ...`)."""
+        ctx = self._ctx
+        if ctx.settings.dry_run:
+            raise SparkLlmError("internal: write_active under --dry-run")
+        bind = ctx.settings.bind
+        ctx.files.write_text(ctx.paths.active, f"{build.model} {build.engine} {bind}\n")
+        meta: dict[str, object] = {
+            "model": build.model,
+            "engine": build.engine,
+            "served": build.served,
+            "ctx": context,
+            "bind": bind,
+            "started": ctx.clock.now().strftime(STARTED_FORMAT),
+        }
+        meta.update(run_config())
+        _unwrap_version(meta)
+        key = self._key()
+        if key:
+            meta = {str(_masked(name, key)): _masked(value, key) for name, value in meta.items()}
+        ctx.files.write_text(ctx.paths.active_meta, json.dumps(meta, indent=1, sort_keys=True))
+
+    def read(self) -> Active:
+        """read_active: the build and bind address `.active` names. SparkLlmError `no model is running (use
+        --start)` when the file is missing or empty; the oracle's `<path> says '<contents>', which this version cannot
+        read ...` when its first line does not name a model (not an alias) and an engine it runs on. Its first line
+        is split on spaces and tabs as `read -r M E B _` splits it; an empty bind is 0.0.0.0."""
+        ctx = self._ctx
+        path = ctx.paths.active
+        if not ctx.files.is_file(path) or ctx.files.size(path) == 0:  # [ -s "$ACTIVE" ]
+            raise SparkLlmError("no model is running (use --start)")
+        text = ctx.files.read_bytes(path).decode("utf-8", "replace")
+        fields = _FIELDS.split(text.split("\n", 1)[0].strip(" \t"))
+        model, engine, bind = [*fields, "", "", ""][:3]
+        found = ctx.registry.models.get(model)
+        build = next((b for b in found.builds if b.engine == engine), None) if found is not None else None
+        if build is None:
+            shown = text.rstrip("\n")  # $(cat "$ACTIVE"): every line, the trailing newlines dropped
+            raise SparkLlmError(
+                f"{path} says '{shown}', which this version cannot read (written by an older version?):"
+                " run --start again"
+            )
+        return Active(build, bind or DEFAULT_BIND)
+
+    def clear(self) -> None:
+        """stop_all's `[ "$DRY" = 1 ] || rm -f "$ACTIVE" "$ACTIVE_META"`: both files go, except under --dry-run."""
+        if self._ctx.settings.dry_run:
+            return
+        self._ctx.files.remove(self._ctx.paths.active)
+        self._ctx.files.remove(self._ctx.paths.active_meta)
+
+    def _key(self) -> str:
+        """The API key when the state folder has one (never made here), else ""."""
+        files, key_file = self._ctx.files, self._ctx.paths.key_file
+        if not files.is_file(key_file) or files.size(key_file) == 0:
+            return ""
+        return ApiKey(self._ctx).read()

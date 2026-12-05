@@ -3,16 +3,40 @@ script's own file writes (the ones a dry run shows go through Commands.run)."""
 
 import contextlib
 import errno
+import fcntl
 import os
 import shutil
 from pathlib import Path
 
-from spark_llm.ports import Files, glob_match, glob_parts, glob_sort_key, has_magic
+from spark_llm.ports import FileLock, Files, glob_match, glob_parts, glob_sort_key, has_magic
 
 
 def _is_real_dir(path: Path) -> bool:
     """A folder, not a link to one."""
     return os.path.isdir(path) and not os.path.islink(path)
+
+
+class _Flock:
+    """A flock(2) held through one open file descriptor."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd: int | None = fd
+
+    def release(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)  # unlocks the open file, whichever descriptors still share it
+        finally:
+            os.close(fd)
+
+
+class _NoLock:
+    """What a dry run holds: nothing."""
+
+    def release(self) -> None:
+        pass
 
 
 class LocalFiles:
@@ -112,6 +136,19 @@ class LocalFiles:
     def chmod(self, path: Path, mode: int) -> None:
         os.chmod(path, mode)
 
+    def lock(self, path: Path, *, wait: bool) -> FileLock | None:
+        # O_APPEND without O_TRUNC, as `>>` opens it; os.open makes the descriptor close-on-exec (PEP 446).
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o666)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:  # EWOULDBLOCK: another open of the file holds it
+            os.close(fd)
+            return None
+        except BaseException:  # Ctrl-C while waiting, or any other failure: nothing stays open
+            os.close(fd)
+            raise
+        return _Flock(fd)
+
 
 class DryRunFiles:
     """Reads go to `inner`; every change is dropped without a word."""
@@ -181,3 +218,6 @@ class DryRunFiles:
 
     def chmod(self, path: Path, mode: int) -> None:
         pass
+
+    def lock(self, path: Path, *, wait: bool) -> FileLock | None:
+        return _NoLock()

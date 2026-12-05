@@ -122,6 +122,15 @@ class Commands(Protocol):
         ...
 
 
+class FileLock(Protocol):
+    """An exclusive lock this process holds on a file (`Files.lock`), until `release`."""
+
+    def release(self) -> None:
+        """Let the lock go: unlock it (LOCK_UN, so no other descriptor of the same open file keeps it, a child's
+        between its fork and its exec included), then close the descriptor. A second call does nothing."""
+        ...
+
+
 class Files(Protocol):
     """The file system, with the shell's test semantics: everything follows symbolic links except `is_symlink`,
     `readlink`, `remove`, `remove_tree` and `rename`, which act on the link itself. So a dangling link does not
@@ -221,6 +230,16 @@ class Files(Protocol):
 
     def chmod(self, path: Path, mode: int) -> None:
         """`chmod mode path` (follows a link)."""
+        ...
+
+    def lock(self, path: Path, *, wait: bool) -> FileLock | None:
+        """`exec 9>>path; flock 9` (`flock -n 9` without `wait`): an exclusive flock(2) on the file `path`, opened for
+        append (created when missing, 0o666 less the umask; its folder must exist) and never truncated. With `wait`
+        it blocks until no other open of the file holds the lock (Ctrl-C ends the wait); without, it gives None at
+        once when one does. flock locks an open file, not a process: a second lock on the same file conflicts with
+        the first even in this process, and waiting for it there would wait forever. The descriptor is close-on-exec,
+        so a program the package runs never holds the lock. Under dry run (DryRunFiles) nothing is locked and no file
+        is made: the lock given holds nothing."""
         ...
 
 
