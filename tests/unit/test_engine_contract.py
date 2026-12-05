@@ -313,7 +313,7 @@ UNWIRED = [spec.name for spec in registry().engines.values() if app.engine_class
 
 @pytest.mark.parametrize("engine", UNWIRED)
 def test_an_unwired_engine_names_its_pid_file_in_status_only_while_it_holds_something(engine: str) -> None:
-    # The oracle's status says whether PolyStrata, Strata and TensorFold run (1635); an unwired engine cannot tell, so
+    # The oracle's status says whether Strata runs (1635); an unwired engine cannot tell, so
     # it says nothing, unless one of its PID files has something in it (`[ -s ]`, a folder too): then one line each
     # names it and points at the Bash tool (differences.toml, unwired-engine-status, until Task 20).
     m = machine()

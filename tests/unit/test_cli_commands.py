@@ -207,7 +207,7 @@ def test_every_commands_wrapper_takes_the_ports_whole_signature() -> None:
 def test_a_stop_refuses_while_an_unwired_engine_may_run(
     argv: list[str], fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fakes.files.add_file(HOME / ".polystrata.pid", "4242 777\n")
+    fakes.files.add_file(HOME / ".strata.pid", "4242 777\n")
     fakes.commands = FakeCommands(files=fakes.files, console=fakes.console, which={"docker": "/usr/bin/docker"})
     fakes.commands.answer(["docker", "info"])
     fakes.files.add_dir(HOME / "models" / "cybertiel-q4")
@@ -216,22 +216,23 @@ def test_a_stop_refuses_while_an_unwired_engine_may_run(
 
     assert cli.main(argv, env=ENV, ports=fakes.ports) == 1
     assert capsys.readouterr().err == (
-        f"error: engine 'polystrata' may be running (its PID file {HOME}/.polystrata.pid is there) and is not wired "
+        f"error: engine 'strata' may be running (its PID file {HOME}/.strata.pid is there) and is not wired "
         "into this version yet: stop it with spark-llm.sh --stop\n"
     )
-    assert fakes.files.exists(HOME / ".polystrata.pid") and fakes.commands.runs == []
+    assert fakes.files.exists(HOME / ".strata.pid") and fakes.commands.runs == []
 
 
 def test_status_names_an_unwired_engines_pid_file(fakes: Fakes) -> None:
-    # Checkpoint 3, F3: a PolyStrata server spark-llm.sh started may be serving; status says its PID file is there,
+    # Checkpoint 3, F3: a Strata server spark-llm.sh started may be serving; status says its PID file is there,
     # in registry order, among the engines' lines (differences.toml, unwired-engine-status).
-    fakes.files.add_file(HOME / ".polystrata.pid", "4242 777\n")
+    fakes.files.add_file(HOME / ".strata.pid", "4242 777\n")
     fakes.commands.answer(["free", "-g"], "  total used\nMem: 119 12\n")
 
     assert cli.main(["status"], env=ENV, ports=fakes.ports) == 0
-    assert fakes.console.texts("say")[:5] == [
+    assert fakes.console.texts("say")[:6] == [
         "Containers",
-        f"polystrata: PID file {HOME}/.polystrata.pid present (not wired in this version: see spark-llm.sh --status)",
+        "PolyStrata: not running",
+        f"strata: PID file {HOME}/.strata.pid present (not wired in this version: see spark-llm.sh --status)",
         "TensorFold: not running",
         "veloGB10: not running",
         "veloGB10's key proxy: not running",

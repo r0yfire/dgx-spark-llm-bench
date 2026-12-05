@@ -491,7 +491,8 @@ def test_a_recorded_scenario_runs_every_action_with_its_owner(recorded: tuple[Pa
     actions = {case.action for case in found}
     assert actions >= {"status", "stop", "cleanup", "speed", "parity", "cybench-setup", "cybench-run", "aider-run"}
     landed_builds = ["qwen27b-abl-tensorfold", "qwen27b-abl-vllm", "qwen27b-tensorfold", "qwen27b-vllm",
-                     "cybertiel-llamacpp", "cybertiel-q8-llamacpp", "flashnext-llamacpp", "flashnext-abl-llamacpp",
+                     "cybertiel-polystrata", "cybertiel-llamacpp", "cybertiel-q8-polystrata", "cybertiel-q8-llamacpp",
+                     "flashnext-polystrata", "flashnext-llamacpp", "flashnext-abl-polystrata", "flashnext-abl-llamacpp",
                      "flashnext-abl-tensorfold", "flashnext-abl-velogb10", "flashnext-abl-vllm-flash",
                      "flashnext-abl-vllm-myllmbox", "inkling2mini-heretic-sglang"]  # fmt: skip
     assert [case.id for case in found if case.owner in cases.LANDED] == [

@@ -292,8 +292,8 @@ class UnwiredEngine(Engine):
     messages are the oracle's for every engine), before the lock, the Hugging Face CLI and any download
     (Lifecycle.install).
 
-    It cannot stop the native processes the oracle stops for it (stop_all 1474-1475: PolyStrata and Strata by their
-    PID files), so a stop refuses while one may run: `check_stoppable`, which Lifecycle.stop_all
+    It cannot stop the native processes the oracle stops for it (stop_all 1475: Strata by its PID file), so a stop
+    refuses while one may run: `check_stoppable`, which Lifecycle.stop_all
     asks of every unwired engine before it touches anything (listed: differences.toml, unwired-engine-pid-file, until
     every engine is wired)."""
 

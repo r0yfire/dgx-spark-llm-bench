@@ -707,7 +707,6 @@ def test_cleanup_with_no_or_an_empty_level_shows_the_oracles_menu(level: str | N
 
 # The PID files the unwired engines declare (engine.toml, every `paths` key ending in pid_file), each with its engine.
 UNWIRED_PID_FILES = [
-    ("polystrata", ".polystrata.pid"),
     ("strata", ".strata.pid"),
 ]
 
@@ -730,8 +729,8 @@ def docker_machine(*, dry_run: bool = False) -> Machine:
 def test_stop_all_refuses_before_anything_while_an_unwired_engine_may_run(
     engine: str, pid_file: str, dry_run: bool
 ) -> None:
-    # The oracle's stop_all stops PolyStrata and Strata by their PID files (spark-llm.sh 1474-1475); until
-    # their engines are wired the package cannot, so it refuses before touching
+    # The oracle's stop_all stops Strata by its PID file (spark-llm.sh 1475); until
+    # its engine is wired the package cannot, so it refuses before touching
     # anything (no container sweep, no .active removal, no port wait). The PID file is laid out on the files, as a
     # state folder another tool left holds it.
     m = docker_machine(dry_run=dry_run)
@@ -745,15 +744,19 @@ def test_stop_all_refuses_before_anything_while_an_unwired_engine_may_run(
     assert m.files.exists(HOME / ".active") and m.files.read_text(HOME / pid_file) == "4242 777\n"
 
 
-def test_stop_all_names_the_first_unwired_engine_in_registry_order() -> None:
+def test_stop_all_refuses_before_an_engine_ahead_of_the_unwired_one_is_stopped() -> None:
+    # PolyStrata (wired, Task 19) comes before Strata in registry order; its stale PID file stays, unsaid, while
+    # Strata's makes stop_all refuse
     m = docker_machine()
+    m.files.add_file(HOME / ".polystrata.pid", "4194304 101\n")
     for _, pid_file in UNWIRED_PID_FILES:
         m.files.add_file(HOME / pid_file, "garbage\n")
 
     with pytest.raises(SparkLlmError) as raised:
         Lifecycle(m.ctx, app.engines(m.ctx)).stop_all()
 
-    assert str(raised.value) == refusal("polystrata", ".polystrata.pid")
+    assert str(raised.value) == refusal("strata", ".strata.pid")
+    assert (m.console.lines, m.files.exists(HOME / ".polystrata.pid")) == ([], True)
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
@@ -832,7 +835,7 @@ def test_every_cleanup_level_refuses_at_stop_all_while_an_unwired_engine_may_run
 
 # ---------------------------------------------------------------- cleanup levels while engines are unwired (F7)
 
-UNWIRED = "polystrata, strata"
+UNWIRED = "strata"
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])

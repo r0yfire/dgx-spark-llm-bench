@@ -90,13 +90,13 @@ Tolerated: nothing (the cases avoid it).
 
 ## unwired-engine-pid-file
 
-Transitional: it goes away when every engine is wired (Task 20). The oracle's stop_all stops PolyStrata and Strata by their PID files (spark-llm.sh 1474-1475) whatever PORT says, as it stops TensorFold, veloGB10 and the key proxies of veloGB10 and SGLang (wired: Tasks 13, 15 and 18); until those two engines are wired the package cannot, so while one of the PID files their engine.toml declares (every `paths` key ending in pid_file) has something in it, stop_all refuses before it touches anything (no container sweep, no .active removal, no port wait), in a dry run too: `error: engine '<name>' may be running (its PID file <path> is there) and is not wired into this version yet: stop it with spark-llm.sh --stop`, status 1. A stop, every start and every cleanup level go through stop_all. Nothing is tolerated: the cases that hold such a PID file (the stale-pid-<engine> scenarios, one per engine) are owned by the task that wires that engine.
+Transitional: it goes away when every engine is wired (Task 20). The oracle's stop_all stops Strata by its PID file (spark-llm.sh 1475) whatever PORT says, as it stops PolyStrata, TensorFold, veloGB10 and the key proxies of veloGB10 and SGLang (wired: Tasks 13, 15, 18 and 19); until Strata is wired the package cannot, so while one of the PID files its engine.toml declares (every `paths` key ending in pid_file) has something in it, stop_all refuses before it touches anything (no container sweep, no .active removal, no port wait), in a dry run too: `error: engine '<name>' may be running (its PID file <path> is there) and is not wired into this version yet: stop it with spark-llm.sh --stop`, status 1. A stop, every start and every cleanup level go through stop_all. Nothing is tolerated: the cases that hold such a PID file (the stale-pid-<engine> scenarios, one per engine) are owned by the task that wires that engine.
 
 Tolerated: nothing (the cases avoid it).
 
 ## cleanup-levels-unwired
 
-Transitional: it goes away when every engine is wired (Task 20). The oracle's `cleanup containers` removes every engine's image and Cybench's containers, network and image, and `weights` also every engine's weight folders (spark-llm.sh 1844-1850); the unwired engines declare none of theirs yet, so the package would do part of it and say nothing of the rest. Until every engine is wired, `containers`, `weights` and `all` refuse after stop_all and before anything is removed: `error: cleanup <level> is not complete in this version yet (<engines> not wired): use spark-llm.sh --cleanup <level>`, status 1. stop_all runs first, so a run that ends in its port wait (the recorded Spark, which serves a model the stubs cannot stop) ends there as the oracle's does, and a cleanup without a yes still aborts first. Nothing is tolerated: the cases that reach it are owned by Task 22 (Cybench's part of cleanup).
+Transitional: it goes away when every engine is wired (Task 20). The oracle's `cleanup containers` removes every engine's image and Cybench's containers, network and image, and `weights` also every engine's weight folders (spark-llm.sh 1844-1850); the one engine still unwired, Strata, declares none of its folders yet (PolyStrata's data folder is declared since Task 19), so the package would do part of it and say nothing of the rest. Until every engine is wired, `containers`, `weights` and `all` refuse after stop_all and before anything is removed: `error: cleanup <level> is not complete in this version yet (<engines> not wired): use spark-llm.sh --cleanup <level>`, status 1. stop_all runs first, so a run that ends in its port wait (the recorded Spark, which serves a model the stubs cannot stop) ends there as the oracle's does, and a cleanup without a yes still aborts first. Nothing is tolerated: the cases that reach it are owned by Task 22 (Cybench's part of cleanup).
 
 Tolerated: nothing (the cases avoid it).
 
@@ -148,14 +148,20 @@ The oracle builds its native servers' markers from SPARK_LLM_HOME as written (PS
 
 Tolerated: nothing (the cases avoid it).
 
-## ps-projection-unwired
-
-Transitional: it goes away when Task 19 wires polystrata, whose check_settings takes the rule. With PS_REFUSAL_PROJECTION=on, the oracle's check_options refuses every start of a build other than flashnext on polystrata, before anything is stopped (spark-llm.sh 1362-1363): `error: PS_REFUSAL_PROJECTION=on is for flashnext on polystrata only (the projection was made for the stock model)`, status 1. polystrata is an UnwiredEngine, which checks only the value (on or off), so the package goes on with the start, in a real run (it stops the serving model and starts the build asked for) and a dry run alike. Nothing is tolerated: the parity variant that sets it (ps-projection-on-elsewhere) is owned by Task 19 (cases.Variant.extra_owner).
-
-Tolerated: nothing (the cases avoid it).
-
 ## unwired-engine-status
 
-Transitional: it goes away when every engine is wired (Task 20). The oracle's status says `PolyStrata: running (pid <pid>)` or `PolyStrata: not running`, and likewise Strata (native_status, spark-llm.sh 1635), and counts their folders in its `du` (1641). Until those engines are wired the package cannot tell whether their servers run, so its status says nothing of them unless one of the PID files their engine.toml declares (every `paths` key ending in pid_file) has something in it (`[ -s ]`, a folder too): then, among the engines' lines in registry order, `<engine>: PID file <path> present (not wired in this version: see spark-llm.sh --status)`, one line each. Their folders are not in its `du`. Nothing is tolerated: every status case is owned by Task 20 (cases.STATUS_ENGINES).
+Transitional: it goes away when every engine is wired (Task 20). The oracle's status says `Strata: running (pid <pid>)` or `Strata: not running` (native_status, spark-llm.sh 1635), and counts its folder in its `du` (1641), as it does PolyStrata's (wired: Task 19). Until Strata is wired the package cannot tell whether its server runs, so its status says nothing of it unless one of the PID files its engine.toml declares (every `paths` key ending in pid_file) has something in it (`[ -s ]`, a folder too): then, among the engines' lines in registry order, `strata: PID file <path> present (not wired in this version: see spark-llm.sh --status)`, one line each. Its folder is not in the `du`. Nothing is tolerated: every status case is owned by Task 20 (cases.STATUS_ENGINES).
 
 Tolerated: nothing (the cases avoid it).
+
+## run-config-writer-stdout
+
+Before a real start of a PolyStrata build that runs the Strata engine, the oracle has PolyStrata's own interpreter write the run config with its standard output sent to stderr (`ps_strata_json write ... >&2`, spark-llm.sh 493, inside `cfg=$(ps_config M)`), so its exec record's stdout is the run's stderr. The Commands port has no `>&2` for a program's stdout (engine map G8, which names this way round it), so the package runs it as a query with its stderr on the terminal and its stdout captured, then shows that stdout on stderr after it ends (the script prints nothing there in write mode: core.strata_server.RunConfigScript.write). What reaches the terminal is the same; only where that record's stdout went differs. Tolerated: the stdout field of that one record, `<terminal>/.venv/bin/python -B - write ...` run from {BASE}/polystrata/terminal with its script on stdin, in a real start only, on both sides (this entry the oracle's `stderr`, run-config-writer-stdout-package the package's `hidden`); its other fields, and every other record, are compared.
+
+Tolerated, on the bash side, only in real `start` cases: `record_fields {"argv0": "python", "cwd": "{BASE}/polystrata/terminal", "field": "stdout", "kind": "exec", "stdin": "data", "stdout": "stderr"}`.
+
+## run-config-writer-stdout-package
+
+The package's half of run-config-writer-stdout (one entry tolerates one side): the stdout field of the same record, `hidden` on the package's side (a pipe it reads), in a real start only.
+
+Tolerated, on the package side, only in real `start` cases: `record_fields {"argv0": "python", "cwd": "{BASE}/polystrata/terminal", "field": "stdout", "kind": "exec", "stdin": "data", "stdout": "hidden"}`.

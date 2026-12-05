@@ -14,7 +14,13 @@ from spark_llm import app
 from spark_llm.core.engine import Engine
 from spark_llm.core.shellwords import check_words
 from spark_llm.errors import SparkLlmError
-from tests.unit import test_engine_llamacpp, test_engine_sglang, test_engine_velogb10, test_engine_vllm
+from tests.unit import (
+    test_engine_llamacpp,
+    test_engine_sglang,
+    test_engine_tensorfold,
+    test_engine_velogb10,
+    test_engine_vllm,
+)
 from tests.unit.machine import Machine
 
 WORDS = ["[[:digit:]]*", "x\\*"]
@@ -50,6 +56,19 @@ def sglang(tmp_path: Path, env: dict[str, str]) -> Machine:
     return m
 
 
+def tensorfold(tmp_path: Path, env: dict[str, str]) -> Machine:
+    m = test_engine_tensorfold.home_machine(tmp_path, env)
+    test_engine_tensorfold.install(m, tmp_path, test_engine_tensorfold.BUILDS[2])
+    m.files.add_file(tmp_path / "spark-llm" / ".api_key", f"sk-local-{secrets.token_hex(16)}\n", mode=0o600)
+    return m
+
+
+def tensorfold_serving(m: Machine, tmp_path: Path) -> None:
+    """A TensorFold server of ours running (its PID file and marker, TF_DIR/), which stop_all would stop."""
+    base = tmp_path / "spark-llm"
+    m.processes.running(base / ".tensorfold.pid", [f"{base}/tensorfold/tensorfold-1.3.6-linux-aarch64/bin/x", "serve"])
+
+
 # variable, the build it starts, a real-start machine where that build is installed and a container of ours runs
 REAL: dict[str, tuple[str, str, Callable[[Path, dict[str, str]], Machine]]] = {
     "LLAMA_EXTRA": ("cybertiel", "llamacpp", llamacpp),
@@ -58,6 +77,7 @@ REAL: dict[str, tuple[str, str, Callable[[Path, dict[str, str]], Machine]]] = {
     "QWEN_EXTRA": ("qwen27b", "vllm", vllm),
     "VG_EXTRA": ("flashnext-abl", "velogb10", velogb10),
     "SG_EXTRA": ("inkling2mini-heretic", "sglang", sglang),
+    "TF_EXTRA": ("flashnext-abl", "tensorfold", tensorfold),
 }
 
 
@@ -78,15 +98,20 @@ def test_check_words_refuses_what_shell_words_cannot_expand(text: str, refused: 
 
 
 def test_each_engine_names_its_extra_variables(tmp_path: Path) -> None:
-    # `${LLAMA_EXTRA:-${TIEL_EXTRA:-}}`, `${VLLM_EXTRA:-${QWEN_EXTRA:-}}`, `${VG_EXTRA:-}`, `${SG_EXTRA:-}`
-    # (spark-llm.sh 1518, 1504, 963, 1276); an engine with no such variable has none
+    # `${LLAMA_EXTRA:-${TIEL_EXTRA:-}}`, `${VLLM_EXTRA:-${QWEN_EXTRA:-}}`, `${VG_EXTRA:-}`, `${SG_EXTRA:-}`,
+    # `${TF_EXTRA:-}` (spark-llm.sh 1518, 1504, 963, 1276, 904); an engine with no such variable (PolyStrata's start
+    # passes none: ps_start 537-541) has none
     m = test_engine_llamacpp.home_machine(
-        tmp_path, {"LLAMA_EXTRA": "-l", "TIEL_EXTRA": "-t", "QWEN_EXTRA": "-q", "VG_EXTRA": "-v", "SG_EXTRA": "-s"}
-    )
+        tmp_path,
+        {"LLAMA_EXTRA": "-l", "TIEL_EXTRA": "-t", "QWEN_EXTRA": "-q", "VG_EXTRA": "-v", "SG_EXTRA": "-s",
+         "TF_EXTRA": "-f", "PS_EXTRA": "-p"},
+    )  # fmt: skip
     engines: dict[str, Engine] = {engine.name: engine for engine in app.engines(m.ctx)}
+    names = ("llamacpp", "vllm", "velogb10", "sglang", "vllm-flash", "tensorfold", "polystrata")
 
-    assert {name: engines[name].extra() for name in ("llamacpp", "vllm", "velogb10", "sglang", "vllm-flash")} == {
-        "llamacpp": "-l", "vllm": "-q", "velogb10": "-v", "sglang": "-s", "vllm-flash": "",
+    assert {name: engines[name].extra() for name in names} == {
+        "llamacpp": "-l", "vllm": "-q", "velogb10": "-v", "sglang": "-s", "vllm-flash": "", "tensorfold": "-f",
+        "polystrata": "",
     }  # fmt: skip
 
 
@@ -97,6 +122,7 @@ def test_a_refused_word_stops_nothing(variable: str, word: str, tmp_path: Path) 
     m = make(tmp_path, {variable: word})
     active = tmp_path / "spark-llm" / ".active"
     m.files.add_file(active, "cybertiel llamacpp 0.0.0.0\n")
+    tensorfold_serving(m, tmp_path)  # a native server too, which stop_all would stop
 
     with pytest.raises(SparkLlmError) as raised:
         app.lifecycle(m.ctx).start(model, engine)
@@ -104,7 +130,7 @@ def test_a_refused_word_stops_nothing(variable: str, word: str, tmp_path: Path) 
     assert str(raised.value) == f"cannot expand the word '{word}' as bash would (a *_EXTRA value)"
     assert m.commands.runs == []  # no docker rm of the serving container, nothing started
     assert m.files.read_text(active) == "cybertiel llamacpp 0.0.0.0\n"  # stop_all would have removed it
-    assert (m.processes.launches, m.console.texts("say")) == ([], [])
+    assert (m.processes.launches, m.processes.stops, m.console.texts("say")) == ([], [], [])
     assert not m.files.exists(tmp_path / "spark-llm" / "vllm-auth")  # nothing prepared either
 
 
@@ -114,6 +140,7 @@ DRY = {
     "VLLM_EXTRA": ("qwen27b", "vllm", test_engine_llamacpp.home_machine, [test_engine_vllm.IMAGE]),
     "VG_EXTRA": ("flashnext-abl", "velogb10", test_engine_velogb10.home_machine, None),
     "SG_EXTRA": ("inkling2mini-heretic", "sglang", test_engine_sglang.home_machine, [test_engine_sglang.IMAGE]),
+    "TF_EXTRA": ("flashnext-abl", "tensorfold", test_engine_tensorfold.home_machine, None),
 }
 
 
@@ -124,6 +151,7 @@ def test_a_refused_word_ends_a_dry_run_before_stop_alls_lines(variable: str, tmp
     model, engine, make = DRY[variable][:3]
     images = DRY[variable][3]
     m = make(tmp_path, {variable: WORDS[0]}, dry_run=True)
+    tensorfold_serving(m, tmp_path)  # stop_all would say `(dry run: would stop TensorFold, pid N, ...)`
     if images is not None:
         m.commands.answer(["docker", "info"])
         for image in images:
@@ -137,3 +165,4 @@ def test_a_refused_word_ends_a_dry_run_before_stop_alls_lines(variable: str, tmp
     said = m.console.texts("say")
     assert len(said) == 1 and said[0].startswith(f"(dry run: {model} on {engine} is not installed yet; missing: ")
     assert m.console.texts("info") == []  # no `+ docker rm -f llm-old`
+    assert m.processes.stops == []
