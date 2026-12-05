@@ -2,6 +2,7 @@
 words of an *_EXTRA variable, the CTX limit check, native servers, how app finds each engine's class, each engine's
 runtime identities against the oracle's, and the rule that engine code names no model."""
 
+import os
 import re
 import types
 from pathlib import Path
@@ -20,7 +21,7 @@ from spark_llm.core.engine import (
 )
 from spark_llm.environment import Environment
 from spark_llm.errors import SparkLlmError
-from tests.fakes import ConsoleLine
+from tests.fakes import ConsoleLine, MemoryFiles
 from tests.parity.cases import INVALID
 from tests.unit.machine import HOME, Machine, machine, registry
 from tests.unit.oracle_shell import call, oracle_calls, oracle_lines, oracle_variables, run_oracle
@@ -74,17 +75,20 @@ def test_check_settings_reads_the_settings_as_the_run_has_them() -> None:
 EXTRA = "--a 'b c'  x*  \"*\""
 
 
-WORK_FILES = ("x1.txt", "x2.txt", ".hidden", "sub/a", "sub/b", "xa/f", "1a")
+WORK_FILES = ("x1.txt", "x2.txt", ".hidden", "sub/a", "sub/b", "xa/f", "1a", "^x")
 
 
 def mirrored(tmp_path: Path) -> tuple[Path, Machine]:
-    """The run's folder on disk (for the oracle) and in the fakes at the same path (for the package)."""
+    """The run's folder on disk (for the oracle) and in the fakes at the same path (for the package), with a link to
+    one of its folders (`l-sub` -> `sub`)."""
     work = tmp_path / "work"
     m = machine()
     for name in WORK_FILES:
         (work / name).parent.mkdir(parents=True, exist_ok=True)
         (work / name).write_text("")
         m.files.add_file(work / name)
+    (work / "l-sub").symlink_to("sub")
+    m.files.add_symlink(work / "l-sub", Path("sub"))
     object.__setattr__(m.ctx, "settings", m.ctx.settings.model_copy(update={"cwd": work}))
     return work, m
 
@@ -96,6 +100,8 @@ def mirrored(tmp_path: Path) -> tuple[Path, Machine]:
         # the review of Task 13's table (F-b): a dot part, a trailing slash, braces, a JSON value with a bracket list
         "./x*", "x*/", "sub/./*", "./sub/../x?.txt", "{a,b}*", '{"type":"array","items":["a","b"]}', "x[^2].txt",
         "x[!2].txt", "sub//a*", "*/",
+        # the re-review of the fix (N1, N4): slashes after a wildcard part fold to one; `[^` inside a bracket
+        "x*//f", "x*//", "l*//*", "l*//", "x*///f", "[[^]x", "[^x]1.txt",
     ],
 )  # fmt: skip
 def test_shell_words_split_and_glob_as_bash_does(text: str, tmp_path: Path) -> None:
@@ -110,7 +116,9 @@ def test_shell_words_split_and_glob_as_bash_does(text: str, tmp_path: Path) -> N
     assert "".join(f"<{word}>" for word in shell_words(m.ctx, text)) == oracle
 
 
-@pytest.mark.parametrize("pattern", ["//{work}/x*", "{work}/x*/", "{work}//sub/*", "{work}/sub/../x?.txt"])
+@pytest.mark.parametrize(
+    "pattern", ["//{work}/x*", "{work}/x*/", "{work}//sub/*", "{work}/sub/../x?.txt", "{work}/x*//f", "//{work}//l*//*"]
+)
 def test_shell_words_keep_an_absolute_words_slashes_as_written(pattern: str, tmp_path: Path) -> None:
     work, m = mirrored(tmp_path)
     text = pattern.format(work=str(work).lstrip("/") if pattern.startswith("//") else work)
@@ -130,6 +138,42 @@ def test_shell_words_up_from_a_sub_folder(tmp_path: Path) -> None:
 
     assert status == 0
     assert "".join(f"<{word}>" for word in shell_words(m.ctx, "../x* ../sub/? ..")) == oracle
+
+
+class Unreadable(MemoryFiles):
+    """MemoryFiles whose listing of one folder fails as a folder without read permission does."""
+
+    def __init__(self, locked: Path) -> None:
+        super().__init__()
+        self.locked = locked
+
+    def iterdir(self, directory: Path) -> list[Path]:
+        if directory == self.locked:
+            raise PermissionError(13, "Permission denied", str(directory))
+        return super().iterdir(directory)
+
+
+@pytest.mark.parametrize("text", ["locked/*", "loc*/*", "locked/x*", "--a"])
+def test_shell_words_under_an_unreadable_folder_match_nothing(text: str, tmp_path: Path) -> None:
+    # bash's glob cannot list a folder it may not read (or one removed meanwhile): the word stays as written
+    work = tmp_path / "work"
+    (work / "locked").mkdir(parents=True)
+    (work / "locked" / "x1").write_text("")
+    files = Unreadable(work / "locked")
+    files.add_file(work / "locked" / "x1")
+    m = machine()
+    object.__setattr__(m.ctx, "files", files)
+    object.__setattr__(m.ctx, "settings", m.ctx.settings.model_copy(update={"cwd": work}))
+    (work / "locked").chmod(0o000)
+    try:
+        [(status, oracle)] = oracle_calls([f'cd {work} && for w in ${{V:-}}; do printf "<%s>" "$w"; done'], {"V": text})
+    finally:
+        (work / "locked").chmod(0o755)
+
+    assert status == 0
+    if os.geteuid() != 0:  # root reads any folder: bash would list it
+        assert oracle == f"<{text}>"
+    assert "".join(f"<{word}>" for word in shell_words(m.ctx, text)) == f"<{text}>"
 
 
 def test_shell_words_in_a_removed_folder_match_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

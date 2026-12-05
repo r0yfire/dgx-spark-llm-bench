@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import time
 import tomllib
 from pathlib import Path
@@ -501,6 +502,16 @@ def test_ps_repo_reaches_the_run_config_of_a_polystrata_start(tmp_path: Path) ->
     result = harness.run_bash(case, tmp_path).check()
     assert result.status == 0 and "Ready: " in result.stdout.splitlines()[-1]
     assert '"ps_repo": "https://example.invalid/PolyStrata.git"' in str(result.tree["{BASE}/.active.json"]["content"])
+
+
+@pytest.mark.parametrize("answer", ["y\n", "Y", " y \n", "\ty\t\n", "n\n", "", "yes\n", "y y\n", "\ny\n"])
+def test_a_cases_answer_confirms_as_the_oracles_read_does(answer: str) -> None:
+    # confirm (spark-llm.sh 198): `read -r -p ... a` then `[[ "$a" =~ ^[Yy]$ ]]`; cases._confirms decides the owner of
+    # a cleanup without --yes from the case's input
+    script = 'read -r a; [[ "$a" =~ ^[Yy]$ ]]'
+    bash = subprocess.run(["/bin/bash", "-c", script], input=answer, text=True, capture_output=True, check=False)
+
+    assert cases._confirms(answer) == (bash.returncode == 0)
 
 
 def test_the_oracles_cleanup_all_stops_when_home_is_unset(tmp_path: Path) -> None:

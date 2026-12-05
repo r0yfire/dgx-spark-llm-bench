@@ -262,9 +262,9 @@ def _refused_before_the_engine(case: Case) -> bool:
 
 
 def _confirms(answer: str) -> bool:
-    """Whether the case's input answers confirm's `[y/N]` with yes: its first line is `y` or `Y` (`read -r -p` takes
-    one line, `[[ "$a" =~ ^[Yy]$ ]]`), whether or not a newline ends it."""
-    return answer.split("\n", 1)[0] in ("y", "Y")
+    """Whether the case's input answers confirm's `[y/N]` with yes: its first line, without the spaces and tabs
+    `read -r -p` trims at both ends, is `y` or `Y` (`[[ "$a" =~ ^[Yy]$ ]]`), whether or not a newline ends it."""
+    return answer.split("\n", 1)[0].strip(" \t") in ("y", "Y")
 
 
 def _port_stays_busy(case: Case) -> bool:
