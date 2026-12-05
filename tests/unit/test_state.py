@@ -376,3 +376,18 @@ def test_readers_of_active_json_read_it() -> None:
         "vllm-myllmbox",
         "Qwen3.8-Flash-Next-Uncensored",
     ]
+
+
+def test_read_takes_a_folder_at_active_for_one_with_content(tmp_path: Path) -> None:
+    # `[ -s "$ACTIVE" ] || die ...` (spark-llm.sh 1619): `-s` is true for a folder, so the oracle goes on: its read
+    # fails (`|| true`), the fields are empty, and it dies saying the file names nothing it can read. Its read's and
+    # cat's own complaints on stderr come before (listed: differences.toml, active-file-is-a-folder).
+    m = machine()
+    m.files.add_dir(ACTIVE)
+    [(status, output)] = oracle_calls(['( mkdir "$ACTIVE"; read_active ) 2>&1'], env={"SPARK_LLM_HOME": str(tmp_path)})
+
+    with pytest.raises(SparkLlmError) as raised:
+        ActiveState(m.ctx).read()
+
+    assert status == 1
+    assert f"error: {raised.value}" == output.split("\n")[-1].replace(str(tmp_path), str(HOME))

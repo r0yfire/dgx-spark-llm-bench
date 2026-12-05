@@ -25,8 +25,8 @@ def _read_only(env: Mapping[str, str]) -> Mapping[str, str]:
     return MappingProxyType(dict(env))
 
 
-def _absolute(path: Path) -> Path:
-    if not path.is_absolute():
+def _absolute(path: Path | None) -> Path | None:
+    if path is not None and not path.is_absolute():
         raise ValueError("home and cwd must be absolute paths (from_env makes a relative home absolute)")
     return path
 
@@ -38,8 +38,9 @@ class Settings(BaseModel):
     nothing is checked when they are read, as in the script, which runs any command with any of them: a start calls
     `check_bind`, PORT is never checked, and the engines that check CTX check it at their start, each with its own
     message. `home` is always absolute, so every port can require absolute paths. `cwd` is the folder the run started
-    in, read once: where a relative SPARK_LLM_HOME is, and where the oracle globs an engine's unquoted *_EXTRA words
-    (`${LLAMA_EXTRA:-...}` holding `x*` names the files of the current folder)."""
+    in when it was read (a relative SPARK_LLM_HOME is read against it), else None; `folder()` gives it, looking it up
+    only when it is needed: where the oracle globs an engine's unquoted *_EXTRA words (`${LLAMA_EXTRA:-...}` holding
+    `x*` names the files of the current folder)."""
 
     # env may hold secrets (HF_TOKEN, API keys): repr=False keeps it out of repr() and str(), exclude=True out of
     # model_dump() and model_dump_json(), and hide_input_in_errors keeps pydantic from printing the input of a failed
@@ -47,7 +48,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     home: Annotated[Path, AfterValidator(_absolute)]
-    cwd: Annotated[Path, AfterValidator(_absolute)]
+    cwd: Annotated[Path | None, AfterValidator(_absolute)] = None
     port: str = DEFAULT_PORT
     bind: str = DEFAULT_BIND
     ctx: str = DEFAULT_CTX
@@ -74,9 +75,9 @@ class Settings(BaseModel):
             home = f"{env['HOME']}/spark-llm"
         path = Path(home)
         ctx = env.get("CTX", "")
-        cwd = Path(os.getcwd())
+        cwd = None if path.is_absolute() else Path(os.getcwd())  # read only for a relative home
         return cls(
-            home=path if path.is_absolute() else cwd / path,
+            home=path if cwd is None else cwd / path,
             cwd=cwd,
             port=env.get("PORT") or DEFAULT_PORT,
             bind=env.get("BIND") or DEFAULT_BIND,
@@ -86,6 +87,16 @@ class Settings(BaseModel):
             dry_run=dry_run,
             env=env,
         )
+
+    def folder(self) -> Path | None:
+        """The folder the run is in: `cwd` when it was read, else looked up now; None when it is gone (a removed
+        folder), where a glob, as bash's, finds nothing."""
+        if self.cwd is not None:
+            return self.cwd
+        try:
+            return Path(os.getcwd())
+        except OSError:
+            return None
 
     def check_bind(self) -> None:
         """The oracle's check_bind, which only a start runs (start_model): SparkLlmError (exit 1) unless BIND looks

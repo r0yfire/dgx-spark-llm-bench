@@ -6,7 +6,7 @@ import fnmatch
 import re
 from pathlib import Path
 
-from spark_llm.ports import Files, collation_key
+from spark_llm.ports import Files, collation_key, has_content
 
 _SPLIT = re.compile(r"(.*)-00001-of-([0-9]{5})\.gguf")
 
@@ -53,9 +53,4 @@ def gguf_shards(first: Path) -> list[Path]:
 
 def missing_shards(files: Files, first: Path) -> list[str]:
     """missing_shards: `GGUF shard <name>` for each shard that is not there or is empty (`[ -s ]`)."""
-    return [f"GGUF shard {shard.name}" for shard in gguf_shards(first) if not _has_content(files, shard)]
-
-
-def _has_content(files: Files, path: Path) -> bool:
-    """`[ -s path ]`: there (links followed) and not empty; a folder counts as not empty."""
-    return files.exists(path) and (files.is_dir(path) or files.size(path) > 0)
+    return [f"GGUF shard {shard.name}" for shard in gguf_shards(first) if not has_content(files, shard)]

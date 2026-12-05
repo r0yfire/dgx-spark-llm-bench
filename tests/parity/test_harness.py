@@ -503,6 +503,18 @@ def test_ps_repo_reaches_the_run_config_of_a_polystrata_start(tmp_path: Path) ->
     assert '"ps_repo": "https://example.invalid/PolyStrata.git"' in str(result.tree["{BASE}/.active.json"]["content"])
 
 
+def test_the_oracles_cleanup_all_stops_when_home_is_unset(tmp_path: Path) -> None:
+    # Bash 5.2 leaves HOME unset when the environment has none, and set -u stops the oracle's `cleanup all` at its
+    # guard (spark-llm.sh 1838) before anything is removed: what tests/unit/test_lifecycle.py's
+    # test_cleanup_all_refuses_home_when_home_is_unset holds the package to (the Mac's bash 3.2 goes on there).
+    case = cases.Case(scenario="installed", action="eval", args=("unset HOME; YES=1; cleanup all",))
+    result = harness.run_bash(case, tmp_path).check()
+
+    assert result.status == 1
+    assert result.stderr.endswith(": HOME: unbound variable\n")
+    assert (result.stdout, result.records, result.tree) == ("", [], {})
+
+
 def test_the_oracles_leaked_mktemp_file_is_an_intentional_difference(tmp_path: Path) -> None:
     # aider-polyglot.sh 223-224: `tmp=$(mktemp)`, then model_settings dies on a refused setting and leaves the file
     case = next(c for c in cases.all_cases() if c.id == AIDER_REFUSED)

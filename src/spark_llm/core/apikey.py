@@ -6,6 +6,7 @@ import secrets
 
 from spark_llm.core.context import Ctx
 from spark_llm.errors import SparkLlmError
+from spark_llm.ports import has_content
 
 PREFIX = "sk-local-"
 MODE = 0o600
@@ -27,7 +28,7 @@ class ApiKey:
             raise SparkLlmError("internal: ensure_key under --dry-run")
         files, key_file = self._ctx.files, self._ctx.paths.key_file
         files.mkdir(self._ctx.paths.home)
-        if files.is_file(key_file) and files.size(key_file) > 0:  # [ -s "$KEYFILE" ]
+        if has_content(files, key_file):  # [ -s "$KEYFILE" ] (a folder too: it is left alone)
             return
         files.write_text(key_file, f"{PREFIX}{secrets.token_hex(16)}\n", mode=MODE)
 

@@ -288,12 +288,32 @@ def test_env_never_appears_in_a_dump() -> None:
     assert settings.model_dump()["port"] == "8100"
 
 
-def test_from_env_keeps_the_folder_the_run_started_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # The oracle globs an unquoted ${LLAMA_EXTRA:-...} word (`x*`) in its current folder: the run keeps that folder,
-    # read once, as it reads a relative SPARK_LLM_HOME against it.
+def test_the_runs_folder_is_looked_up_only_when_needed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The oracle globs an unquoted ${LLAMA_EXTRA:-...} word (`x*`) in its current folder, and reads a relative
+    # SPARK_LLM_HOME against it; with an absolute one, nothing looks at the folder until a word has to be globbed.
     monkeypatch.chdir(tmp_path)
+    looked: list[int] = []
+    real = os.getcwd
+    monkeypatch.setattr(os, "getcwd", lambda: looked.append(1) or real())
 
-    assert load().cwd == Path(os.getcwd())
+    absolute = load()
+    assert (absolute.cwd, looked) == (None, [])
+    assert absolute.folder() == Path(real())
+    assert load({"SPARK_LLM_HOME": "state"}).cwd == Path(real())
+
+
+def test_from_env_and_the_folder_in_a_removed_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # `cd d && rmdir ../d && spark-llm --dry-run stop`: the oracle never looks at the folder; a glob there matches
+    # nothing (its word stays as written), so the folder is None rather than an error
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    settings = load()
+
+    assert settings.home == Path("/home/ada/spark-llm")
+    assert settings.folder() is None
 
 
 def test_a_relative_cwd_given_directly_is_refused() -> None:

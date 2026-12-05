@@ -18,6 +18,7 @@ from spark_llm.schema import Build
 from spark_llm.settings import Settings
 from tests.fakes import ConsoleLine
 from tests.unit.machine import HOME, Machine, machine, registry
+from tests.unit.oracle_shell import BASE as ORACLE_BASE
 from tests.unit.oracle_shell import oracle_calls, oracle_rows
 
 BUILDS = [(row[0], row[1]) for row in oracle_rows()]
@@ -431,8 +432,31 @@ def test_cleanup_all_refuses_home(home: str) -> None:
     with pytest.raises(SparkLlmError) as raised:
         Lifecycle(m.ctx, spies(m, [])).cleanup("all")
 
-    # The state folder is a Path since Task 2: a trailing slash of SPARK_LLM_HOME is not kept in what it prints.
+    # The state folder is a Path since Task 2: a trailing slash of SPARK_LLM_HOME is not kept in what it prints
+    # (listed: differences.toml, home-trailing-slash).
     assert str(raised.value) == "refusing to delete '/home/ada': point SPARK_LLM_HOME at a folder of its own"
+    assert m.commands.calls == [] and m.console.lines == []
+
+
+@pytest.mark.parametrize("home", ["/home/ada", "/srv/spark-llm"])
+def test_cleanup_all_refuses_home_when_home_is_unset(home: str) -> None:
+    # A non-interactive bash leaves HOME unset when the environment has none (checked on the Spark's bash 5.2.21:
+    # `env -u HOME bash -c 'echo "[$HOME]"; env | grep -c ^HOME='` prints `[]` and 0, and a child sees no HOME), so the
+    # oracle's guard `case "${BASE%/}" in ""|"${HOME%/}")` (spark-llm.sh 1838) stops on `HOME: unbound variable`
+    # (set -u, status 1 in the script) before anything is deleted, whatever the state folder: the parity tier runs
+    # that on bash 5.2 (tests/parity/test_harness.py, test_the_oracles_cleanup_all_stops_when_home_is_unset). The
+    # Mac's bash 3.2 expands an unbound variable in a case pattern to nothing and goes on, so it is not the reference
+    # here. The package refuses there too (listed: differences.toml, cleanup-all-home-unset: the message, status 1).
+    m = machine({"SPARK_LLM_HOME": home})
+    env = {name: value for name, value in m.ctx.settings.env.items() if name != "HOME"}
+    object.__setattr__(m.ctx, "settings", m.ctx.settings.model_copy(update={"env": env}))
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, spies(m, [])).cleanup("all")
+
+    assert (
+        str(raised.value) == f"refusing to delete '{home}': HOME is not set, so it cannot be told from your home folder"
+    )
     assert m.commands.calls == [] and m.console.lines == []
 
 
@@ -629,3 +653,49 @@ def test_cleanup_without_a_level_asks_for_one(answer: str | None, level: str | N
     assert m.console.texts("info")[:1] == ["  1) stop      stop model servers"]
     assert status == (1 if answer is None else 0)  # read fails at the end of the input: set -e, status 1
     assert ("stop_all" in steps) == (level is not None)
+
+
+@pytest.mark.parametrize(("model", "engine"), [("inkling2mini-heretic", "sglang"), ("flashnext-abl", "vllm-flash")])
+def test_an_unwired_install_stops_before_the_lock_and_any_download(model: str, engine: str) -> None:
+    # The review of Task 13, F-f: an engine without its engine.py says it is not wired into install_model before
+    # anything is locked, installed or downloaded (no 135 GB download for an install that cannot finish). The
+    # preflight before it is every engine's (spark-llm.sh 286): Docker, the state folders and the free space, with
+    # the oracle's own messages (the low-disk parity cases of every engine are Task 13's for that reason).
+    m = machine({"PATH": "/usr/bin"}, which={"docker": "/usr/bin/docker"})
+    m.commands.answer(["docker", "info"])
+    m.commands.answer(["df", "-BG", "--output=avail", str(HOME)], "Avail\n 900G\n")
+    events: list[str] = []
+    engines = [UnwiredEngine(m.ctx, spec) for spec in registry().engines.values()]
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, engines, lock=SpyLock(events)).install(model, engine)
+
+    assert str(raised.value) == f"engine '{engine}' is not wired into install_model"
+    assert [call.argv for call in m.commands.queries] == [
+        ["docker", "info"],
+        ["df", "-BG", "--output=avail", str(HOME)],
+    ]
+    assert (m.commands.runs, m.console.lines, events) == ([], [], [])  # no lock, no venv, no hf download
+
+
+def test_an_unwired_install_keeps_the_preflights_refusal() -> None:
+    m = machine({"PATH": "/usr/bin"}, which={"docker": "/usr/bin/docker"})
+    m.commands.answer(["docker", "info"])
+    m.commands.answer(["df", "-BG", "--output=avail", str(HOME)], "Avail\n 20G\n")
+    engines = [UnwiredEngine(m.ctx, spec) for spec in registry().engines.values()]
+
+    with pytest.raises(SparkLlmError, match=rf"^need ~175 GB free in {HOME} \(have 20 GB\)$"):
+        Lifecycle(m.ctx, engines).install("flashnext-abl", "vllm-flash")
+
+
+@pytest.mark.parametrize("level", [None, ""])
+def test_cleanup_with_no_or_an_empty_level_shows_the_oracles_menu(level: str | None, steps: list[str]) -> None:
+    # `local level="${1:-}"; if [ -z "$level" ]` (spark-llm.sh 1828-1829): `cleanup ""` asks too; at the end of the
+    # input its read fails and set -e ends the run, status 1
+    m = machine()
+    m.console.script_ask("Level [1-4]: ", None)
+    [(status, oracle)] = oracle_calls([f"cleanup {'' if level is None else chr(34) * 2} < /dev/null"])
+
+    assert Lifecycle(m.ctx, spies(m, steps)).cleanup(level) == status == 1
+    assert m.console.texts("info") == oracle.replace(ORACLE_BASE, str(HOME)).split("\n")
+    assert steps == []

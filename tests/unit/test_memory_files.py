@@ -324,3 +324,21 @@ def test_memory_files_keep_the_mtime_in_whole_nanoseconds() -> None:
         files.add_file(Path("/m/c.gguf"), mtime=1.0, mtime_ns=1)
     with pytest.raises(FileNotFoundError):
         files.mtime_ns(Path("/m/missing"))
+
+
+def test_has_content_is_test_s() -> None:
+    # `[ -s path ]`: there (through links), and not empty; a folder counts (its size is never zero to `test`)
+    from spark_llm.ports import has_content
+
+    files = MemoryFiles()
+    files.add_file(Path("/m/full"), b"x")
+    files.add_file(Path("/m/empty"), b"")
+    files.add_dir(Path("/m/folder"))
+    files.add_symlink(Path("/m/link"), Path("/m/full"))
+    files.add_symlink(Path("/m/dangling"), Path("/m/gone"))
+
+    found = {
+        name: has_content(files, Path("/m") / name) for name in ("full", "empty", "folder", "link", "dangling", "none")
+    }
+
+    assert found == {"full": True, "empty": False, "folder": True, "link": True, "dangling": False, "none": False}

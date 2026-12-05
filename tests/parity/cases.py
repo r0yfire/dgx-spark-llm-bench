@@ -250,11 +250,21 @@ def _refused_before_the_engine(case: Case) -> bool:
     needs Task 13 only): an install whose static disk need is more than the scenario's free space (preflight,
     spark-llm.sh 252-255; strata computes its need in its own code, st_need_gb), or a start with a variant's invalid
     setting, which every start's settings check refuses (check_options, 1357-1373; the target's own CTX check before
-    it passes at the default CTX)."""
+    it passes at the default CTX; VG_PORT and SG_PORT only on a start of their own engine)."""
     model, engine = case.args
     if case.action == "install":
         return engine != "strata" and _disk_gb(model, engine) > case.scenario_spec().free_gb
-    return any(is_invalid(name, value) for name, value in case.env.items())
+    # VG_PORT and SG_PORT are checked only when their own engine starts (1367-1372)
+    return any(
+        is_invalid(name, value) and (name not in ("VG_PORT", "SG_PORT") or INVALID[name][1] == engine)
+        for name, value in case.env.items()
+    )
+
+
+def _confirms(answer: str) -> bool:
+    """Whether the case's input answers confirm's `[y/N]` with yes: its first line is `y` or `Y` (`read -r -p` takes
+    one line, `[[ "$a" =~ ^[Yy]$ ]]`), whether or not a newline ends it."""
+    return answer.split("\n", 1)[0] in ("y", "Y")
 
 
 def _port_stays_busy(case: Case) -> bool:
@@ -282,8 +292,8 @@ def owner(case: Case) -> int:
             needed.add(13)
         case "start" | "install":
             needed |= {13, ENGINE_TASK[case.args[1]], *(ENGINE_TASK[e] for e in _engines_running(case))}
-        case "cleanup" if not case.yes:
-            needed.add(13)  # no --yes and no answer: `aborted` before anything is stopped (1838)
+        case "cleanup" if not case.yes and not _confirms(case.input):
+            needed.add(13)  # no --yes and no `y`: `aborted` before anything is stopped (1841)
         case "cleanup" if not case.dry_run and _port_stays_busy(case):
             # stop_all ends the run waiting for PORT (1481-1482) before any level's own removals
             needed |= {13, *(ENGINE_TASK[e] for e in _engines_running(case))}

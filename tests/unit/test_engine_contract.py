@@ -22,7 +22,7 @@ from spark_llm.environment import Environment
 from spark_llm.errors import SparkLlmError
 from tests.fakes import ConsoleLine
 from tests.parity.cases import INVALID
-from tests.unit.machine import HOME, machine, registry
+from tests.unit.machine import HOME, Machine, machine, registry
 from tests.unit.oracle_shell import call, oracle_calls, oracle_lines, oracle_variables, run_oracle
 
 ENGINE_FILES = sorted((Path(spark_llm.__file__).parent / "engines").glob("*/engine.py"))
@@ -74,35 +74,89 @@ def test_check_settings_reads_the_settings_as_the_run_has_them() -> None:
 EXTRA = "--a 'b c'  x*  \"*\""
 
 
-@pytest.mark.parametrize(
-    "text",
-    [EXTRA, "", "   ", "a\tb\nc  d", "x?.txt", "nomatch*", "[x]1.txt", "x[12].txt", ".h*", "*", "sub/*", "a=b\\c"],
-)
-def test_shell_words_split_and_glob_as_bash_does(text: str, tmp_path: Path) -> None:
-    # An unquoted ${LLAMA_EXTRA:-...} in the oracle's command (spark-llm.sh 1518): split on blanks, each word with a
-    # wildcard globbed in the current folder, a word naming nothing kept as written.
+WORK_FILES = ("x1.txt", "x2.txt", ".hidden", "sub/a", "sub/b", "xa/f", "1a")
+
+
+def mirrored(tmp_path: Path) -> tuple[Path, Machine]:
+    """The run's folder on disk (for the oracle) and in the fakes at the same path (for the package)."""
     work = tmp_path / "work"
-    for name in ("x1.txt", "x2.txt", ".hidden", "sub/a", "sub/b"):
+    m = machine()
+    for name in WORK_FILES:
         (work / name).parent.mkdir(parents=True, exist_ok=True)
         (work / name).write_text("")
-    m = machine({"V": text})
-    m.files.add_dir(Path("/work"))
-    for name in ("x1.txt", "x2.txt", ".hidden", "sub/a", "sub/b"):
-        m.files.add_file(Path("/work") / name)
-    ctx = m.ctx
-    object.__setattr__(ctx, "settings", ctx.settings.model_copy(update={"cwd": Path("/work")}))
+        m.files.add_file(work / name)
+    object.__setattr__(m.ctx, "settings", m.ctx.settings.model_copy(update={"cwd": work}))
+    return work, m
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        EXTRA, "", "   ", "a\tb\nc  d", "x?.txt", "nomatch*", "[x]1.txt", "x[12].txt", ".h*", "*", "sub/*", "a=b\\c",
+        # the review of Task 13's table (F-b): a dot part, a trailing slash, braces, a JSON value with a bracket list
+        "./x*", "x*/", "sub/./*", "./sub/../x?.txt", "{a,b}*", '{"type":"array","items":["a","b"]}', "x[^2].txt",
+        "x[!2].txt", "sub//a*", "*/",
+    ],
+)  # fmt: skip
+def test_shell_words_split_and_glob_as_bash_does(text: str, tmp_path: Path) -> None:
+    # An unquoted ${LLAMA_EXTRA:-...} in the oracle's command (spark-llm.sh 1518): split on blanks, each word with a
+    # wildcard globbed in the current folder, a word naming nothing kept as written. Braces are plain characters in
+    # an expansion's words (brace expansion comes before parameter expansion).
+    work, m = mirrored(tmp_path)
 
     [(status, oracle)] = oracle_calls([f'cd {work} && for w in ${{V:-}}; do printf "<%s>" "$w"; done'], {"V": text})
 
     assert status == 0
-    assert "".join(f"<{word}>" for word in shell_words(ctx, text)) == oracle
+    assert "".join(f"<{word}>" for word in shell_words(m.ctx, text)) == oracle
 
 
-def test_shell_words_refuse_a_pattern_bash_would_read_otherwise() -> None:
+@pytest.mark.parametrize("pattern", ["//{work}/x*", "{work}/x*/", "{work}//sub/*", "{work}/sub/../x?.txt"])
+def test_shell_words_keep_an_absolute_words_slashes_as_written(pattern: str, tmp_path: Path) -> None:
+    work, m = mirrored(tmp_path)
+    text = pattern.format(work=str(work).lstrip("/") if pattern.startswith("//") else work)
+
+    [(status, oracle)] = oracle_calls(['for w in ${V:-}; do printf "<%s>" "$w"; done'], {"V": text})
+
+    assert status == 0
+    assert "".join(f"<{word}>" for word in shell_words(m.ctx, text)) == oracle
+
+
+def test_shell_words_up_from_a_sub_folder(tmp_path: Path) -> None:
+    work, m = mirrored(tmp_path)
+    object.__setattr__(m.ctx, "settings", m.ctx.settings.model_copy(update={"cwd": work / "sub"}))
+
+    [(status, oracle)] = oracle_calls([f'cd {work}/sub && for w in ${{V:-}}; do printf "<%s>" "$w"; done'],
+                                      {"V": "../x* ../sub/? .."})  # fmt: skip
+
+    assert status == 0
+    assert "".join(f"<{word}>" for word in shell_words(m.ctx, "../x* ../sub/? ..")) == oracle
+
+
+def test_shell_words_in_a_removed_folder_match_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # bash's glob cannot read a folder that is gone: the word stays as written
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    m = machine()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    [(status, oracle)] = oracle_calls([f'mkdir {gone} && cd {gone} && rmdir {gone} && for w in ${{V:-}}; do '
+                                       'printf "<%s>" "$w"; done'], {"V": "x* --a"})  # fmt: skip
+
+    assert m.ctx.settings.cwd is None
+    assert (status, "".join(f"<{word}>" for word in shell_words(m.ctx, "x* --a"))) == (0, oracle) == (0, "<x*><--a>")
+
+
+@pytest.mark.parametrize("word", ["[[:digit:]]*", "x\\*"])
+def test_shell_words_refuse_a_pattern_bash_would_read_otherwise(word: str) -> None:
+    # bash globs these (a character class: `1a`; a backslash escaping the star); the package refuses them rather
+    # than pass them on differently: listed, tests/parity/differences.toml extra-word-class-or-backslash
     m = machine()
 
-    with pytest.raises(SparkLlmError, match=r"^cannot expand the word 'x\\\*' as bash would"):
-        shell_words(m.ctx, "--ok x\\*")
+    with pytest.raises(SparkLlmError) as raised:
+        shell_words(m.ctx, f"--ok {word}")
+
+    assert str(raised.value) == f"cannot expand the word '{word}' as bash would (a *_EXTRA value)"
 
 
 # ---------------------------------------------------------------- CTX limits

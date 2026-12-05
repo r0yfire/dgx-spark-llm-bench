@@ -14,7 +14,7 @@ from spark_llm.core.apikey import ApiKey
 from spark_llm.core.containers import Containers
 from spark_llm.core.context import Ctx
 from spark_llm.core.downloads import Downloads, make_dirs
-from spark_llm.core.engine import Engine, Prepared
+from spark_llm.core.engine import Engine, Prepared, UnwiredEngine
 from spark_llm.core.serving import wait_ready
 from spark_llm.core.state import ActiveState
 from spark_llm.errors import SparkLlmError
@@ -83,6 +83,8 @@ class Lifecycle:
         engine = self.engine(build.engine)
         downloads = Downloads(ctx)
         downloads.preflight(engine.spec, engine.need_gb(build))
+        if isinstance(engine, UnwiredEngine):  # (until every engine has its engine.py) nothing is locked or fetched
+            engine.install(build)  # its "not wired into install_model"
         self._take_lock()  # after preflight's make_dirs: the oracle has made the state folder by then
         downloads.ensure_hf_cli()
         engine.download(build)
@@ -225,7 +227,7 @@ class Lifecycle:
         `rm -rf`; `all` deletes the state folder. Shows the usage and asks first (unless --yes). Without a level, it
         asks for one. Returns the run's status (1 when no level could be read)."""
         ctx = self.ctx
-        if level is None:
+        if not level:  # level="${1:-}"; [ -z "$level" ]: an empty level asks too
             try:
                 level = self._ask_level()
             except EOFError:  # read fails at the end of the input: set -e ends the script, saying nothing
@@ -234,10 +236,15 @@ class Lifecycle:
                 return 0
         if level not in LEVELS:
             raise SparkLlmError(f"unknown cleanup level '{level}' (stop, containers, weights or all)")
-        home = ctx.settings.env.get("HOME", "")
         base = str(ctx.paths.home)
-        if level == "all" and base.removesuffix("/") in ("", home.removesuffix("/")):  # ${BASE%/}, ${HOME%/}
-            raise SparkLlmError(f"refusing to delete '{base}': point SPARK_LLM_HOME at a folder of its own")
+        if level == "all":
+            home = ctx.settings.env.get("HOME")
+            if base.removesuffix("/") in ("", (home or "").removesuffix("/")):  # ${BASE%/}, ${HOME%/}
+                raise SparkLlmError(f"refusing to delete '{base}': point SPARK_LLM_HOME at a folder of its own")
+            if home is None:  # a non-interactive bash leaves HOME unset; set -u stops the oracle here
+                raise SparkLlmError(
+                    f"refusing to delete '{base}': HOME is not set, so it cannot be told from your home folder"
+                )
         ctx.console.say("Current usage:")
         usage = ctx.cmd.query(["du", "-sh", base, *self._contents(ctx.paths.home)]).stdout  # 2>/dev/null
         for line in _lines(usage):

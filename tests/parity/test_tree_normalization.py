@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from tests.parity import cases, compare, harness, materialize, package_runner, trace
+from tests.parity import scenario as scenarios
 
 CASE = cases.Case(scenario="empty-home", action="list")
 
@@ -80,3 +81,37 @@ def test_a_large_file_differing_only_in_size_still_shows(tmp_path: Path) -> None
 
     assert [line.split(":", 1)[0] for line in found.tree] == ["{BASE}/shard.gguf"]
     assert f'"size": {size}' in found.tree[0] and f'"size": {size + 1}' in found.tree[0]
+
+
+# ---------------------------------------------------------------- what the content's normalization maps many to one
+# The content is decoded (U+FFFD for bytes that are not UTF-8) and normalized ({KEY}, {TS}): different bytes can show
+# the same text. Their sizes, the folder paths replaced in the raw bytes and nothing else, still tell them apart.
+
+
+def writes(name: str, data: bytes) -> Write:
+    def write(side: materialize.Side) -> None:
+        (side.base / name).write_bytes(data)
+
+    return write
+
+
+def test_a_key_file_differing_only_in_length_shows(tmp_path: Path) -> None:
+    # both texts are their side's key, so both show as {KEY}
+    found = sides(tmp_path, writes(".api_key", b"sk-local-" + b"a" * 32 + b"\n"), writes(".api_key", b"abc\n"))
+
+    assert [line.split(":", 1)[0] for line in found.tree] == ["{BASE}/.api_key"], found.report()
+
+
+def test_a_started_time_in_the_other_of_the_oracles_formats_shows(tmp_path: Path) -> None:
+    iso = f'{{"started": "{scenarios.NOW}"}}'.encode()
+    stamp = f'{{"started": "{scenarios.NOW_STAMP}"}}'.encode()  # both are {TS}
+    found = sides(tmp_path, writes(".active.json", iso), writes(".active.json", stamp))
+
+    assert [line.split(":", 1)[0] for line in found.tree] == ["{BASE}/.active.json"], found.report()
+
+
+def test_invalid_utf8_runs_of_different_lengths_show(tmp_path: Path) -> None:
+    # a truncated three-byte sequence and a lone first byte both decode to one U+FFFD
+    found = sides(tmp_path, writes("blob.bin", b"a\xe2\x82b"), writes("blob.bin", b"a\xe2b"))
+
+    assert [line.split(":", 1)[0] for line in found.tree] == ["{BASE}/blob.bin"], found.report()

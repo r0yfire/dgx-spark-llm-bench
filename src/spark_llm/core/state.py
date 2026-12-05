@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.context import Ctx
 from spark_llm.errors import SparkLlmError
+from spark_llm.ports import has_content
 from spark_llm.schema import Build
 
 # What `date +%Y-%m-%dT%H:%M:%S%z` prints: the oracle's `started`, which the package takes from its clock
@@ -109,9 +110,10 @@ class ActiveState:
         is split on spaces and tabs as `read -r M E B _` splits it; an empty bind is 0.0.0.0."""
         ctx = self._ctx
         path = ctx.paths.active
-        if not ctx.files.is_file(path) or ctx.files.size(path) == 0:  # [ -s "$ACTIVE" ]
+        if not has_content(ctx.files, path):  # [ -s "$ACTIVE" ]
             raise SparkLlmError("no model is running (use --start)")
-        text = ctx.files.read_bytes(path).decode("utf-8", "replace")
+        # a folder there: `read` and `cat` read nothing (and say so on stderr), so it names nothing
+        text = "" if ctx.files.is_dir(path) else ctx.files.read_bytes(path).decode("utf-8", "replace")
         fields = _FIELDS.split(text.split("\n", 1)[0].strip(" \t"))
         model, engine, bind = [*fields, "", "", ""][:3]
         found = ctx.registry.models.get(model)

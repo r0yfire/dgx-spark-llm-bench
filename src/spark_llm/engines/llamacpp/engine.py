@@ -11,6 +11,7 @@ from spark_llm.core.containers import LABEL, Containers
 from spark_llm.core.engine import Engine, ImageRole, Launch, Prepared
 from spark_llm.core.gguf import first_gguf, missing_shards
 from spark_llm.errors import EngineExited
+from spark_llm.ports import has_content
 from spark_llm.schema import Build
 
 KEY_MOUNT = "/run/secrets/spark-llm-api-key"  # where the key file is mounted in the container
@@ -63,16 +64,11 @@ class LlamaCpp(Engine):
         first = first_gguf(self.ctx.files, folder)
         found = missing_shards(self.ctx.files, first) if first is not None else [f"GGUF weights ({folder})"]
         draft = self._draft_model(build)
-        if draft is not None and not self._has_content(folder / draft):
+        if draft is not None and not has_content(self.ctx.files, folder / draft):
             found.append(f"MTP draft model ({folder}/{draft})")
         if not Containers(self.ctx).image_present(self.image()):
             found.append(f"image {self.image()}")
         return found
-
-    def _has_content(self, path: Path) -> bool:
-        """`[ -s path ]`."""
-        files = self.ctx.files
-        return files.exists(path) and (files.is_dir(path) or files.size(path) > 0)
 
     def install(self, build: Build) -> None:
         """`run docker pull "$LLAMA_IMAGE"`, every time."""

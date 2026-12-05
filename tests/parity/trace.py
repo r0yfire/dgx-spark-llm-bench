@@ -46,6 +46,9 @@ class Tokens:
     plain: tuple[tuple[str, str], ...]  # (value, placeholder), longest value first
     pids: Mapping[str, str] = field(default_factory=dict)  # PID -> token
     starts: Mapping[str, str] = field(default_factory=dict)  # start time -> token
+    # The paths that differ between the sides by construction (their folders, the harness's stub core, the package's
+    # copy of auth-proxy.py), as bytes, longest first: what a file's size is measured after (sized).
+    folders: tuple[tuple[bytes, bytes], ...] = ()
 
     @classmethod
     def of(
@@ -62,13 +65,26 @@ class Tokens:
         # side's (tests/oracle), so it gets a placeholder of its own on both sides; longest first, it wins over {REPO}.
         values[str(materialize.STUB_CORE.parent)] = "{STUBS}"
         values[str(PACKAGE_PROXY)] = "{REPO}/auth-proxy.py"  # the package's copy, named as the oracle names its own
+        folders = tuple(
+            (value.encode(), name.encode()) for value, name in sorted(values.items(), key=lambda item: -len(item[0]))
+        )
         if key:
             values[key] = "{KEY}"
         values[scenarios.HOSTIP] = "{HOSTIP}"
         values[scenarios.NOW] = "{TS}"
         values[scenarios.NOW_STAMP] = "{TS}"
         plain = tuple(sorted(values.items(), key=lambda item: -len(item[0])))
-        return cls(plain, dict(pids or {}), dict(starts or {}))
+        return cls(plain, dict(pids or {}), dict(starts or {}), folders)
+
+    def sized(self, data: bytes, *, pid_file: bool = False) -> int:
+        """The size of a file's bytes with only the paths that differ by construction replaced (its folders), on the
+        bytes themselves: what a key, a time or bytes that are not UTF-8 add to it still counts. In a PID file the
+        harness's dummy PID and start time are replaced too: each side's dummy has its own."""
+        for value, name in self.folders:
+            data = data.replace(value, name)
+        if pid_file:
+            data = self.pid_file(data.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
+        return len(data)
 
     def normalize(self, text: str) -> str:
         """`text` with this side's values as placeholders. A dummy's PID only where the tools print a PID (`pid N`,
@@ -258,10 +274,10 @@ def _shown(path: str, item: materialize.Item, tokens: Tokens) -> dict[str, objec
             shown[name] = (
                 tokens.pid_file(value) if name == "content" and path.endswith(".pid") else tokens.normalize(value)
             )
-    if isinstance(shown.get("content"), str):
-        # A file whose bytes are compared needs no size: equal normalized bytes are the same file, and any difference
-        # in them shows in the content. Its raw size would not compare: a file naming the case folder is longer by
-        # the folder name's length on the package side (`package`, the oracle's is `bash`). A file too large to read
-        # (materialize.SMALL) is compared by its raw size alone.
-        del shown["size"]
+    if item.content is not None:
+        # The content is normalized many to one ({KEY}, {TS}, U+FFFD for any run of bytes that are not UTF-8), so the
+        # size still counts; but not the raw size, which differs by construction for a file naming the case folder
+        # (`package` is longer than the oracle's `bash`): the size after only the folders are replaced. A file too
+        # large to read (materialize.SMALL) has no content and keeps its raw size.
+        shown["size"] = tokens.sized(item.content, pid_file=path.endswith(".pid"))
     return shown

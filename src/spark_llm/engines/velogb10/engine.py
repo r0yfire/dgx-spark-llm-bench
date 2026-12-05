@@ -16,6 +16,7 @@ from spark_llm.core.proxy import KeyProxySidecar
 from spark_llm.core.pythons import system_python3
 from spark_llm.core.serving import answered, probe_host, show_log_tail
 from spark_llm.errors import EngineExited
+from spark_llm.ports import has_content
 from spark_llm.schema import Build
 
 LABEL = "veloGB10"
@@ -85,20 +86,15 @@ class VeloGB10(Engine):
         folder = self.model_dir(build)
         script = self.proxy().script()
         found = []
-        if not self._has_content(folder / "config.json"):
+        if not has_content(self.ctx.files, folder / "config.json"):
             found.append(f"weights ({folder})")
         if not files.is_executable(self.binary):
             found.append(f"veloGB10 {self.version}")
-        if not self._has_content(script):
+        if not has_content(self.ctx.files, script):
             found.append(f"auth-proxy.py (beside this script: {script})")
         if system_python3(self.ctx) is None:
             found.append("python3 (auth-proxy.py runs on it)")
         return found
-
-    def _has_content(self, path: Path) -> bool:
-        """`[ -s path ]`."""
-        files = self.ctx.files
-        return files.exists(path) and (files.is_dir(path) or files.size(path) > 0)
 
     def install(self, build: Build) -> None:
         """vg_install: nothing when the release is there; else curl and sha256sum must be, and the pinned tarball is

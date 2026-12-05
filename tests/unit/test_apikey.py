@@ -132,3 +132,14 @@ def test_api_key_shows_no_key() -> None:
 
     shown = key in repr(api_key) or key in str(api_key)
     assert not shown
+
+
+def test_ensure_takes_a_folder_at_the_key_file_for_one_with_content() -> None:
+    # `[ -s "$KEYFILE" ] || ( umask 077; ... > "$KEYFILE" )` (spark-llm.sh 206): `-s` is true for a folder, so the
+    # oracle writes nothing there; neither does the package (the read that follows fails, in both)
+    m = machine()
+    m.files.add_dir(HOME / ".api_key")
+
+    ApiKey(m.ctx).ensure()
+
+    assert m.files.is_dir(HOME / ".api_key")

@@ -24,6 +24,7 @@ from spark_llm.core.context import Ctx
 from spark_llm.core.pythons import system_path, system_python3
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.ports import has_content
 from spark_llm.schema import EngineSpec
 
 # Where a hashed file's result is kept, beside the file: one line "SHA-256 size mtime name" per file.
@@ -139,7 +140,7 @@ class Downloads:
         if hf_home is None:  # HOME unset: no token file to look at (bash would stop on `HOME: unbound variable`)
             return False
         token = Path(f"{hf_home}/token")
-        return self._ctx.files.is_file(token) and self._ctx.files.size(token) > 0  # [ -s ]
+        return has_content(self._ctx.files, token)  # [ -s ]
 
     # ---------------------------------------------------------------- curl
 

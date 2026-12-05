@@ -256,3 +256,13 @@ def test_need_names_the_missing_program() -> None:
     Downloads(m.ctx).need("curl")
     with pytest.raises(SparkLlmError, match=r"^missing: sha256sum$"):
         Downloads(m.ctx).need("curl", "sha256sum", "git")
+
+
+def test_a_token_folder_is_a_token_for_the_gated_note() -> None:
+    # `[ -s "${HF_HOME:-$HOME/.cache/huggingface}/token" ]` (spark-llm.sh 273) is true for a folder: no note
+    m = machine({"HOME": str(USER)})
+    m.files.add_dir(USER / ".cache" / "huggingface" / "token")
+
+    Downloads(m.ctx).hf_download("org/repo", None, [], HOME / "models" / "x")
+
+    assert GATED_NOTE not in m.console.texts("say")

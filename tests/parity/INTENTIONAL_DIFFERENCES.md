@@ -54,6 +54,36 @@ Tolerated: nothing (the cases avoid it).
 
 ## need-docker-user-unset
 
-With USER unset and a Docker that does not answer, the oracle stops at `USER: unbound variable` (set -u, in need_docker's message; bash's own status, 127), where the package prints `error: cannot talk to Docker (is in the docker group?)` with status 1. Nothing is tolerated: every case runs with USER set (harness.case_env).
+With USER unset and a Docker that does not answer, the oracle stops at `<script>: line 247: USER: unbound variable` (set -u, in need_docker's message; status 1, checked on the Spark's bash 5.2.21 with a script file), where the package prints `error: cannot talk to Docker (is in the docker group?)`, status 1. Nothing is tolerated: every case runs with USER set (harness.case_env).
+
+Tolerated: nothing (the cases avoid it).
+
+## home-trailing-slash
+
+A SPARK_LLM_HOME that ends in a slash (`/srv/spark-llm/`) is kept as written by the oracle ($BASE), so it prints and runs `/srv/spark-llm//models/...`, `Removed /srv/spark-llm/` and `refusing to delete '/home/ada/'`; the package's state folder has been a Path since Task 2 (Settings.home), so it names `/srv/spark-llm/models/...`, `Removed /srv/spark-llm`. The same folders either way. Nothing is tolerated: no case sets a trailing slash.
+
+Tolerated: nothing (the cases avoid it).
+
+## ctx-overflow-test-message
+
+A CTX of digits too large for bash's integers (`99999999999999999999`) passes the oracle's `^[0-9]+$` and then makes `[ "$CTX" -le <max> ]` print bash's own `<script>: line <n>: [: <CTX>: integer expression expected` on stderr before the engine's `error: CTX=<CTX>: ...` line (spark-llm.sh 1526-1539); the package (check_max_ctx) prints only the error line, with the same status 1. Nothing is tolerated: no case sets such a CTX.
+
+Tolerated: nothing (the cases avoid it).
+
+## cleanup-all-home-unset
+
+With HOME unset (a non-interactive bash does not set it from the password database: checked on the Spark's bash 5.2.21), the oracle's `cleanup all` stops at its guard on `<script>: line 1838: HOME: unbound variable` (set -u), status 1, and the oracle with SPARK_LLM_HOME unset too stops at once on the same message (line 37, status 1; both checked there); the package refuses with `error: refusing to delete '<BASE>': HOME is not set, so it cannot be told from your home folder`, and `error: cannot find the state folder: set SPARK_LLM_HOME or HOME`, status 1. Neither deletes anything. Nothing is tolerated: every case runs with HOME set (harness.case_env).
+
+Tolerated: nothing (the cases avoid it).
+
+## extra-word-class-or-backslash
+
+An *_EXTRA word (LLAMA_EXTRA, TIEL_EXTRA, VG_EXTRA) with a wildcard and a bash character class (`[[:digit:]]*`) or a backslash (`x\*`) is globbed by the oracle's unquoted expansion; fnmatch cannot read either as bash does, so the package refuses the word: `error: cannot expand the word '<word>' as bash would (a *_EXTRA value)`, status 1, before anything is stopped. Nothing is tolerated: no variant uses one.
+
+Tolerated: nothing (the cases avoid it).
+
+## active-file-is-a-folder
+
+A folder at {BASE}/.active passes the oracle's `[ -s "$ACTIVE" ]` (read_active, spark-llm.sh 1619): its `read` and `cat` then fail and say so on stderr (`read error: ...: Is a directory`, `cat: ...: Is a directory`) before its `<path> says '', which this version cannot read ...` error; the package gives the same error line and status without the two complaints. Nothing is tolerated: no scenario has such a folder.
 
 Tolerated: nothing (the cases avoid it).

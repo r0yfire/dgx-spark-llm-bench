@@ -333,6 +333,13 @@ def collation_key(text: str) -> tuple[str, str]:
     return locale.strxfrm(text), text
 
 
+def has_content(files: Files, path: Path) -> bool:
+    """`[ -s path ]`: something is there (links followed) and its size is not zero; a folder counts, as it does for
+    `test`. The one place the package spells it: engines (missing files), core (GGUF shards, the key file, `.active`,
+    the Hugging Face token)."""
+    return files.exists(path) and (files.is_dir(path) or files.size(path) > 0)
+
+
 def glob_sort_key(path: Path) -> tuple[str, str]:
     """The order of `Files.glob` and `Files.iterdir` results, over the whole path as bash sorts a glob's expansions
     (collation_key). The real adapter and MemoryFiles both use this function, so they cannot disagree."""
