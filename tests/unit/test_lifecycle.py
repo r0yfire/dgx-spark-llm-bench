@@ -709,7 +709,6 @@ def test_cleanup_with_no_or_an_empty_level_shows_the_oracles_menu(level: str | N
 UNWIRED_PID_FILES = [
     ("polystrata", ".polystrata.pid"),
     ("strata", ".strata.pid"),
-    ("tensorfold", ".tensorfold.pid"),
 ]
 
 
@@ -731,8 +730,8 @@ def docker_machine(*, dry_run: bool = False) -> Machine:
 def test_stop_all_refuses_before_anything_while_an_unwired_engine_may_run(
     engine: str, pid_file: str, dry_run: bool
 ) -> None:
-    # The oracle's stop_all stops PolyStrata, Strata and TensorFold by their PID files (spark-llm.sh
-    # 1474-1476); until their engines are wired the package cannot, so it refuses before touching
+    # The oracle's stop_all stops PolyStrata and Strata by their PID files (spark-llm.sh 1474-1475); until
+    # their engines are wired the package cannot, so it refuses before touching
     # anything (no container sweep, no .active removal, no port wait). The PID file is laid out on the files, as a
     # state folder another tool left holds it.
     m = docker_machine(dry_run=dry_run)
@@ -803,7 +802,7 @@ def test_stop_all_stops_a_wired_engines_pid_file_laid_out_on_the_files(dry_run: 
 def test_a_start_refuses_at_stop_all_while_an_unwired_engine_may_run(dry_run: bool) -> None:
     # every start goes through stop_all, a dry one too: the refusal comes there, before anything is launched
     m = machine(dry_run=dry_run)
-    m.files.add_file(HOME / ".tensorfold.pid", "4242 777\n")
+    m.files.add_file(HOME / ".strata.pid", "4242 777\n")
     events: list[str] = []
     engines = [
         Spy(m, spec.name, events) if spec.name == "velogb10" else app.engine_class(spec)(m.ctx, spec)
@@ -813,7 +812,7 @@ def test_a_start_refuses_at_stop_all_while_an_unwired_engine_may_run(dry_run: bo
     with pytest.raises(SparkLlmError) as raised:
         Lifecycle(m.ctx, engines).start("flashnext-abl", "velogb10")
 
-    assert str(raised.value) == refusal("tensorfold", ".tensorfold.pid")
+    assert str(raised.value) == refusal("strata", ".strata.pid")
     assert "start" not in events and ("prepare" in events) == (not dry_run)
 
 
@@ -821,19 +820,19 @@ def test_a_start_refuses_at_stop_all_while_an_unwired_engine_may_run(dry_run: bo
 @pytest.mark.parametrize("level", ["stop", "containers", "weights", "all"])
 def test_every_cleanup_level_refuses_at_stop_all_while_an_unwired_engine_may_run(level: str, dry_run: bool) -> None:
     m = yes_machine(dry_run=dry_run)
-    m.files.add_file(HOME / ".tensorfold.pid", "4242 777\n")
+    m.files.add_file(HOME / ".strata.pid", "4242 777\n")
 
     with pytest.raises(SparkLlmError) as raised:
         Lifecycle(m.ctx, app.engines(m.ctx)).cleanup(level)
 
-    assert str(raised.value) == refusal("tensorfold", ".tensorfold.pid")
-    assert m.commands.runs == [] and m.files.exists(HOME / ".tensorfold.pid")
+    assert str(raised.value) == refusal("strata", ".strata.pid")
+    assert m.commands.runs == [] and m.files.exists(HOME / ".strata.pid")
     assert m.console.texts("say") == ["Current usage:"]
 
 
 # ---------------------------------------------------------------- cleanup levels while engines are unwired (F7)
 
-UNWIRED = "polystrata, strata, tensorfold"
+UNWIRED = "polystrata, strata"
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])

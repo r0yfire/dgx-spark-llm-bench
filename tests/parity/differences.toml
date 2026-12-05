@@ -134,14 +134,14 @@ anything. Nothing is tolerated: every case runs with HOME set (harness.case_env)
 
 [[difference]]
 id = "extra-word-class-or-backslash"
-reason = """An *_EXTRA word (LLAMA_EXTRA, TIEL_EXTRA, VLLM_EXTRA, QWEN_EXTRA, VG_EXTRA, SG_EXTRA; TF_EXTRA once Task 18 \
-wires tensorfold) with a wildcard and a bash character class (`[[:digit:]]*`) or a backslash (`x\\*`) is globbed by \
-the oracle's unquoted expansion in its start function, after stop_all; fnmatch cannot read either as bash does, so the \
+reason = """An *_EXTRA word (LLAMA_EXTRA, TIEL_EXTRA, VLLM_EXTRA, QWEN_EXTRA, VG_EXTRA, SG_EXTRA, TF_EXTRA) with a \
+wildcard and a bash character class (`[[:digit:]]*`) or a backslash (`x\\*`) is globbed by the oracle's unquoted \
+expansion in its start function, after stop_all; fnmatch cannot read either as bash does, so the \
 package refuses the word: `error: cannot expand the word '<word>' as bash would (a *_EXTRA value)`, status 1, in a \
 real run and a dry run alike, after the missing-files verdict (said, in a dry run) and before anything is stopped or \
-written (Lifecycle.start, shellwords.check_words): the serving model keeps serving. So velogb10's dry run refuses such \
-a VG_EXTRA word too, where the oracle's dry branch returns first (vg_start, spark-llm.sh 954) and never expands it. \
-Nothing is tolerated: no variant uses one."""
+written (Lifecycle.start, shellwords.check_words): the serving model keeps serving. So the dry runs of velogb10 and \
+tensorfold refuse such a VG_EXTRA or TF_EXTRA word too, where the oracle's dry branch returns first (vg_start, \
+spark-llm.sh 954; tf_start, 898) and never expands it. Nothing is tolerated: no variant uses one."""
 [difference.tolerates]
 
 [[difference]]
@@ -154,10 +154,10 @@ status without the two complaints. Nothing is tolerated: no scenario has such a 
 
 [[difference]]
 id = "unwired-engine-pid-file"
-reason = """Transitional: it goes away when every engine is wired (Task 20). The oracle's stop_all stops PolyStrata, \
-Strata and TensorFold by their PID files (spark-llm.sh 1474-1476) whatever PORT says, as it stops veloGB10 and the \
-key proxies of veloGB10 and SGLang (wired: Tasks 13 and 15); until those three engines are wired the package cannot, \
-so while one of the PID files their engine.toml declares (every `paths` key ending in pid_file) has something in it, \
+reason = """Transitional: it goes away when every engine is wired (Task 20). The oracle's stop_all stops PolyStrata \
+and Strata by their PID files (spark-llm.sh 1474-1475) whatever PORT says, as it stops TensorFold, veloGB10 and the \
+key proxies of veloGB10 and SGLang (wired: Tasks 13, 15 and 18); until those two engines are wired the package \
+cannot, so while one of the PID files their engine.toml declares (every `paths` key ending in pid_file) has something in it, \
 stop_all refuses before it touches anything (no container sweep, no .active removal, no port wait), in a dry run \
 too: `error: engine '<name>' may be running (its PID file <path> is there) and is not wired into this version yet: \
 stop it with spark-llm.sh --stop`, status 1. A stop, every start and every cleanup level go through stop_all. \
@@ -269,14 +269,19 @@ VG_MARK, spark-llm.sh 784-785: `/srv/x/` gives `/srv/x//velogb10/velogb10/gb10_i
 plain substring of its command line (native_pid, 811-821); the package builds them from its normalized state folder \
 (Settings.home) and compares a marker with a command line after collapsing runs of `/` and `/./` parts in both \
 (ports.marker_in). So the package finds a server the oracle started under another spelling of the same absolute \
-home (a trailing slash, `//`, `/./`), where the oracle finds a server the package started only when SPARK_LLM_HOME is \
-written in its normalized form; otherwise the oracle's stop says `<label>: not running (removing the stale PID file \
-<path>)`, removes it and leaves the server running. Where the marker still is not in the command line (a relative \
-home, or a spelling with `..`) and the PID file's START is the live process's start time, the oracle calls the file \
-stale and removes it as above, where the package's stop keeps the file, signals nothing (the processes its engine \
-stops before that one are stopped) and fails, in a dry run too: `error: <label>: PID <pid> is the process its PID \
-file was written for, but its command line does not name <marker>: left running; stop it by hand`, status 1. A PID \
-file without a START field is judged by the marker alone on both sides. Nothing is tolerated: no case sets a home \
+home (a trailing slash, `//`, `/./`), where the oracle finds a server the package started only when its marker for \
+the home as written is in the package's normalized path: the normalized form, or a relative SPARK_LLM_HOME with both \
+tools run from the same folder (the oracle's `sl/velogb10/velogb10/gb10_inference` is part of the package's \
+`<folder>/sl/velogb10/velogb10/gb10_inference`); otherwise the oracle's stop says `<label>: not running (removing the \
+stale PID file <path>)`, removes it and leaves the server running. Where the package's marker is not in the command \
+line (a server the oracle started under a relative home, or a spelling with `..`) and the PID file's START is the \
+live process's start time, the oracle calls the file stale and removes it as above, where the package's stop keeps \
+the file, signals nothing and fails, in a dry run too: `error: <label>: PID <pid> is the process its PID file was \
+written for, but its command line does not name <marker>: left running; stop it by hand`, status 1. That refusal \
+ends stop_all where it comes: the container sweep and what the engines before it in registry order stop are done \
+(veloGB10's key proxy too, which it stops before veloGB10), and nothing after it is (a later engine's processes, \
+SGLang's key proxy among them, the removal of .active and .active.json, the port wait), where the oracle goes on and \
+stops them. A PID file without a START field is judged by the marker alone on both sides. Nothing is tolerated: no case sets a home \
 spelled another way (each case's SPARK_LLM_HOME is the case folder's normalized absolute path)."""
 [difference.tolerates]
 
@@ -294,8 +299,8 @@ starts the build asked for) and a dry run alike. Nothing is tolerated: the parit
 [[difference]]
 id = "unwired-engine-status"
 reason = """Transitional: it goes away when every engine is wired (Task 20). The oracle's status says \
-`PolyStrata: running (pid <pid>)` or `PolyStrata: not running`, and likewise Strata and TensorFold (native_status, \
-spark-llm.sh 1635), and counts their folders in its `du` (1641). Until those engines are wired the package cannot \
+`PolyStrata: running (pid <pid>)` or `PolyStrata: not running`, and likewise Strata (native_status, spark-llm.sh \
+1635), and counts their folders in its `du` (1641). Until those engines are wired the package cannot \
 tell whether their servers run, so its status says nothing of them unless one of the PID files their engine.toml \
 declares (every `paths` key ending in pid_file) has something in it (`[ -s ]`, a folder too): then, among the \
 engines' lines in registry order, `<engine>: PID file <path> present (not wired in this version: see spark-llm.sh \

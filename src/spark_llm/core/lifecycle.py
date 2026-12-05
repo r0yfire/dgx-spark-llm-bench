@@ -14,7 +14,7 @@ from spark_llm.core.apikey import ApiKey
 from spark_llm.core.containers import Containers
 from spark_llm.core.context import Ctx
 from spark_llm.core.downloads import Downloads, make_dirs
-from spark_llm.core.engine import Engine, Prepared, UnwiredEngine
+from spark_llm.core.engine import Engine, Prepared, UnwiredEngine, dflash2_drafter
 from spark_llm.core.serving import wait_ready
 from spark_llm.core.shellwords import check_words
 from spark_llm.core.state import ActiveState
@@ -73,14 +73,23 @@ class Lifecycle:
         if self._lock is not None:
             self._lock.acquire()
 
+    def _resolve(self, model: str, engine_name: str | None) -> Build:
+        """The build an install or a start is for (norm, engine_for), refused before anything else happens when it
+        has half a DFlash2 drafter (dflash2_drafter): nothing in the schema ties the two options together, and the
+        engine would otherwise meet it only where it reads its drafter (an install's extra downloads come after the
+        whole download of the weights)."""
+        build = self.ctx.registry.resolve(model, engine_name)
+        dflash2_drafter(self.ctx, build)
+        return build
+
     # ---------------------------------------------------------------- install
 
     def install(self, model: str, engine_name: str | None = None) -> None:
-        """install_model: resolve, the disk need, the preflight (Docker for a docker engine, the state folders, the
-        free space), then, holding the lock, the Hugging Face CLI, the build's download, each extra download, the
-        engine's own install, and `Installed M (E)`."""
+        """install_model: resolve (a build with half a DFlash2 drafter refused there), the disk need, the preflight
+        (Docker for a docker engine, the state folders, the free space), then, holding the lock, the Hugging Face CLI,
+        the build's download, each extra download, the engine's own install, and `Installed M (E)`."""
         ctx = self.ctx
-        build = ctx.registry.resolve(model, engine_name)
+        build = self._resolve(model, engine_name)
         engine = self.engine(build.engine)
         downloads = Downloads(ctx)
         downloads.preflight(engine.spec, engine.need_gb(build))
@@ -98,17 +107,18 @@ class Lifecycle:
     # ---------------------------------------------------------------- start
 
     def start(self, model: str, engine_name: str | None = None) -> None:
-        """start_model, in the oracle's order: resolve, check_bind, the engine's context (its CTX checks), Docker for
-        a docker engine, every engine's settings check in registry order, the missing files and the model's
-        arguments, then the verdict: a real run fails on anything missing, before stopping what serves; a dry run
-        says it and goes on. A word of the engine's *_EXTRA text that cannot be expanded as bash would is refused
-        next, in both modes (shellwords.check_words; the oracle globs it after stop_all). Then the state folders and,
-        in a real run only, the lock, the key and the engine's prepare step; stop_all; a dry run previews the start
-        and ends there; a real run launches, waits for the server (its liveness checked each round, the key check
-        after), runs the engine's after-ready check and writes the active state."""
+        """start_model, in the oracle's order: resolve (a build with half a DFlash2 drafter refused there),
+        check_bind, the engine's context (its CTX checks), Docker for a docker engine, every engine's settings check in
+        registry order, the missing files and the model's arguments, then the verdict: a real run fails on anything
+        missing, before stopping what serves; a dry run says it and goes on. A word of the engine's *_EXTRA text that
+        cannot be expanded as bash would is refused next, in both modes (shellwords.check_words; the oracle globs it
+        after stop_all). Then the state folders and, in a real run only, the lock, the key and the engine's prepare
+        step; stop_all; a dry run previews the start and ends there; a real run launches, waits for the server (its
+        liveness checked each round, the key check after), runs the engine's after-ready check and writes the active
+        state."""
         ctx = self.ctx
         dry_run = ctx.settings.dry_run
-        build = ctx.registry.resolve(model, engine_name)
+        build = self._resolve(model, engine_name)
         ctx.settings.check_bind()
         engine = self.engine(build.engine)
         context = engine.context(build)

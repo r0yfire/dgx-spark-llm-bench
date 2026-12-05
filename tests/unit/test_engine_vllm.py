@@ -12,12 +12,14 @@ import pytest
 from spark_llm import app
 from spark_llm.core import vllm
 from spark_llm.core.engine import ExtraDownload, Launch, Prepared
+from spark_llm.core.lifecycle import Lifecycle
 from spark_llm.core.state import ActiveState
 from spark_llm.engines.vllm.engine import Vllm
 from spark_llm.errors import EngineExited, SparkLlmError
 from spark_llm.schema import Build
 from tests.fakes import ConsoleLine
 from tests.fakes.http import HiddenKey
+from tests.unit.half_drafter import Lock, half_a_drafter
 from tests.unit.machine import Machine, registry
 from tests.unit.oracle_shell import call, oracle_calls
 from tests.unit.test_engine_llamacpp import home_machine, oracle_env, ready, rendered
@@ -449,19 +451,29 @@ def test_active_json_is_write_actives(build: Build, env: dict[str, str], version
 # ---------------------------------------------------------------- a build whose drafter is half declared
 
 
+@pytest.mark.parametrize("action", ["install", "start", "dry-install", "dry-start"])
+@pytest.mark.parametrize("spec", list(SPECS))
 @pytest.mark.parametrize("kept", ["drafter", "drafter_repo"])
-def test_a_build_with_half_a_drafter_is_refused_at_install_and_start(kept: str, tmp_path: Path) -> None:
-    # Nothing in the schema ties drafter to drafter_repo: a build with one and not the other is refused wherever the
-    # engine reads its drafter (the install's extra downloads, the start's missing items), with or without dflash.
-    build = BUILDS[1]
-    others = {name: value for name, value in build.options.items() if name not in ("drafter", "drafter_repo")}
-    lone = build.model_copy(update={"options": {**others, kept: build.options[kept]}})
-    for spec in SPECS.values():
-        m = home_machine(tmp_path, spec_env(spec))
-        m.commands.answer(["docker", "image", "inspect", IMAGE], repeat=True)
-        for hook in (engine(m).extra_downloads, engine(m).missing):
-            with pytest.raises(SparkLlmError, match=f"^the vllm build of qwen27b has the option {kept} but not "):
-                hook(lone)
+def test_a_build_with_half_a_drafter_is_refused_at_install_and_start(
+    kept: str, spec: str, action: str, tmp_path: Path
+) -> None:
+    # Nothing in the schema ties drafter to drafter_repo: a build of a model file with one and not the other is
+    # refused at the first step of an install or a start, with or without dflash (Task 14 review, F2): before the
+    # preflight (Docker included), the lock, the Hugging Face CLI, any download or anything stopped. The engine's own
+    # reads of its drafter (the install's extra downloads, the start's missing items) refuse it too.
+    m = home_machine(tmp_path, spec_env(SPECS[spec]), dry_run=action.startswith("dry"))
+    lone = half_a_drafter(m, tmp_path, BUILDS[1], kept)
+    lock = Lock()
+
+    with pytest.raises(SparkLlmError) as raised:
+        getattr(Lifecycle(m.ctx, app.engines(m.ctx), lock=lock), action.removeprefix("dry-"))("qwen27b", "vllm")
+
+    assert str(raised.value).startswith(f"the vllm build of qwen27b has the option {kept} but not ")
+    assert (m.commands.calls, m.console.lines, lock.taken) == ([], [], 0)
+    m.commands.answer(["docker", "image", "inspect", IMAGE], repeat=True)
+    for hook in (engine(m).extra_downloads, engine(m).missing):
+        with pytest.raises(SparkLlmError, match=f"^the vllm build of qwen27b has the option {kept} but not "):
+            hook(lone)
 
 
 def test_a_build_without_a_drafter_downloads_and_mounts_none(tmp_path: Path) -> None:

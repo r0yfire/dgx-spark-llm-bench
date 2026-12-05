@@ -81,7 +81,8 @@ def dflash2_drafter(ctx: Ctx, build: Build) -> ExtraDownload | None:
     288-291; engine map S19): the download an install makes, `hf download <repo> --local-dir <state
     folder>/models/<option drafter>` from the repo the setting its option drafter_repo names holds, whose folder a start
     reads (`local_dir`). None for a build with neither option. Nothing in the schema ties the two together, so a build
-    with one and not the other is refused (SparkLlmError) wherever an engine asks for its drafter."""
+    with one and not the other is refused (SparkLlmError): by an install or a start as soon as it resolves the build
+    (Lifecycle), and wherever an engine asks for its drafter."""
     folder, setting = build.options.get("drafter"), build.options.get("drafter_repo")
     if folder is None and setting is None:
         return None
@@ -291,8 +292,8 @@ class UnwiredEngine(Engine):
     messages are the oracle's for every engine), before the lock, the Hugging Face CLI and any download
     (Lifecycle.install).
 
-    It cannot stop the native processes the oracle stops for it (stop_all 1474-1476: PolyStrata, Strata and
-    TensorFold by their PID files), so a stop refuses while one may run: `check_stoppable`, which Lifecycle.stop_all
+    It cannot stop the native processes the oracle stops for it (stop_all 1474-1475: PolyStrata and Strata by their
+    PID files), so a stop refuses while one may run: `check_stoppable`, which Lifecycle.stop_all
     asks of every unwired engine before it touches anything (listed: differences.toml, unwired-engine-pid-file, until
     every engine is wired)."""
 

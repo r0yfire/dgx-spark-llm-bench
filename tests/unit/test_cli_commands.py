@@ -229,9 +229,10 @@ def test_status_names_an_unwired_engines_pid_file(fakes: Fakes) -> None:
     fakes.commands.answer(["free", "-g"], "  total used\nMem: 119 12\n")
 
     assert cli.main(["status"], env=ENV, ports=fakes.ports) == 0
-    assert fakes.console.texts("say")[:4] == [
+    assert fakes.console.texts("say")[:5] == [
         "Containers",
         f"polystrata: PID file {HOME}/.polystrata.pid present (not wired in this version: see spark-llm.sh --status)",
+        "TensorFold: not running",
         "veloGB10: not running",
         "veloGB10's key proxy: not running",
     ]

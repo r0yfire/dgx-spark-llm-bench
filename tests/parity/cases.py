@@ -42,7 +42,7 @@ TASKS: dict[int, str] = {
     23: "aider",
     26: "the menu",
 }
-LANDED: frozenset[int] = frozenset({5, 13, 14, 15, 16, 17})  # add a task's number when it lands
+LANDED: frozenset[int] = frozenset({5, 13, 14, 15, 16, 17, 18})  # add a task's number when it lands
 
 ENGINE_TASK = {
     "llamacpp": 13,
