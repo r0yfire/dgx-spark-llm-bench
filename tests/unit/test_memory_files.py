@@ -285,3 +285,25 @@ def test_memory_files_chmod_follows_links() -> None:
     assert files.mode(Path("/m/key")) == 0o600
     with pytest.raises(FileNotFoundError):
         files.chmod(Path("/m/missing"), 0o600)
+
+
+# A modification time whose float rounds up to the next second: CPython builds st_mtime as sec + nsec * 1e-9 in a
+# double, whose step near 1.7e9 s is about 2.4e-7 s (review of Task 11, F1).
+ROUNDS_UP_NS = 1_700_000_000_999_999_900
+
+
+def test_memory_files_keep_the_mtime_in_whole_nanoseconds() -> None:
+    files = MemoryFiles()
+    files.add_file(Path("/m/a.gguf"), b"x", mtime_ns=ROUNDS_UP_NS)
+    files.add_file(Path("/m/b.gguf"), b"x", mtime=1_700_000_000.5)
+    files.add_symlink(Path("/m/link.gguf"), Path("a.gguf"))
+
+    assert files.mtime_ns(Path("/m/link.gguf")) == ROUNDS_UP_NS  # follows the link, as stat -L
+    assert files.mtime_ns(Path("/m/a.gguf")) // 1_000_000_000 == 1_700_000_000  # what `stat -c %Y` prints
+    assert files.mtime(Path("/m/a.gguf")) == 1_700_000_001.0  # the float, as os.stat's st_mtime rounds it
+    assert files.mtime_ns(Path("/m/b.gguf")) == 1_700_000_000_500_000_000
+    assert files.mtime(Path("/m/b.gguf")) == 1_700_000_000.5
+    with pytest.raises(ValueError, match="mtime"):
+        files.add_file(Path("/m/c.gguf"), mtime=1.0, mtime_ns=1)
+    with pytest.raises(FileNotFoundError):
+        files.mtime_ns(Path("/m/missing"))

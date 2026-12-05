@@ -152,7 +152,14 @@ class Files(Protocol):
         ...
 
     def mtime(self, path: Path) -> float:
-        """Seconds since the epoch; `stat -L -c %Y` is its whole part."""
+        """Seconds since the epoch, as a float (os.stat's st_mtime). Its whole part is not always what `stat -L -c %Y`
+        prints: near 1.7e9 s a float's step is about 2.4e-7 s, so a time just before a whole second rounds up to it.
+        Whole seconds come from `mtime_ns`."""
+        ...
+
+    def mtime_ns(self, path: Path) -> int:
+        """Nanoseconds since the epoch, exact (st_mtime_ns): `mtime_ns(path) // 1_000_000_000` is what `stat -L -c
+        %Y` prints (spark-llm.sh 591, the verified cache's mtime field)."""
         ...
 
     def read_text(self, path: Path) -> str:

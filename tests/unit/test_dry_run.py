@@ -123,6 +123,7 @@ def test_dry_run_files_read_through() -> None:
     assert files.is_symlink(ROOT / "current")
     assert files.size(ROOT / "current" / "config.json") == 4
     assert files.mtime(ROOT / "current" / "config.json") == inner.mtime(ROOT / "current" / "config.json")
+    assert files.mtime_ns(ROOT / "current" / "config.json") == inner.mtime_ns(ROOT / "current" / "config.json")
     assert files.read_text(ROOT / "current" / "config.json") == "{}\r\n"
     assert files.read_bytes(ROOT / "current" / "config.json") == b"{}\r\n"
     assert files.resolve(ROOT / "current" / "config.json") == ROOT / "models" / "a" / "config.json"

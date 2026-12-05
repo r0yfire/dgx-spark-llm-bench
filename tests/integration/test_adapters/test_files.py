@@ -5,6 +5,7 @@ import locale
 import os
 import stat
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -202,3 +203,29 @@ def test_glob_sorts_as_bash_does_under_en_us(tmp_path: Path, en_us_collation: st
     names = [path.name for path in found]
     assert names.index("qwen-nvfp4") > names.index("qwen27b-mtp")  # codepoint order puts it first
     assert files.iterdir(root) == found
+
+
+ROUNDS_UP_NS = 1_700_000_000_999_999_900  # its float rounds up to the next second (review of Task 11, F1)
+
+
+@pytest.mark.parametrize("kind", ["LocalFiles", "MemoryFiles"])
+def test_mtime_ns_gives_the_whole_seconds_stat_prints(tmp_path: Path, kind: str) -> None:
+    # `stat -L -c %Y` (spark-llm.sh 591) prints the whole seconds of the time, truncated; the float st_mtime can be a
+    # second above it, so whole seconds come from the nanoseconds.
+    path = tmp_path.resolve() / "shard.gguf"
+    files: Files
+    if kind == "LocalFiles":
+        path.write_text("x")
+        os.utime(path, ns=(ROUNDS_UP_NS, ROUNDS_UP_NS))
+        files = LocalFiles()
+        form = ["-c", "%Y"] if sys.platform == "linux" else ["-f", "%m"]  # GNU stat, or BSD stat on the Mac
+        printed = subprocess.run(["stat", "-L", *form, str(path)], capture_output=True, text=True, check=True).stdout
+        assert printed == "1700000000\n"
+    else:
+        memory = MemoryFiles()
+        memory.add_file(path, b"x", mtime_ns=ROUNDS_UP_NS)
+        files = memory
+
+    assert files.mtime_ns(path) == ROUNDS_UP_NS
+    assert files.mtime_ns(path) // 1_000_000_000 == 1_700_000_000
+    assert int(files.mtime(path)) == 1_700_000_001  # the float rounds up: why the port has mtime_ns

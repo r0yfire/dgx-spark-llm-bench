@@ -10,6 +10,7 @@ import io
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tarfile
 import threading
@@ -292,6 +293,26 @@ def test_verify_hashes_once_then_trusts_size_and_time(real: Real) -> None:
     os.utime(shard, (1_700_000_200, 1_700_000_200))
     with pytest.raises(SparkLlmError, match=r"does not match its pinned SHA-256"):
         downloads.verify(folder, "a.gguf", sha, len(data))
+
+
+def test_verify_records_the_seconds_stat_prints(real: Real) -> None:
+    # The verified cache's mtime field is what `stat -L -c %Y` prints (spark-llm.sh 591), even for a time whose float
+    # rounds up to the next second (review of Task 11, F1).
+    folder = real.home / "models" / "set"
+    folder.mkdir(parents=True)
+    data = payload(1000)
+    shard = folder / "a.gguf"
+    shard.write_bytes(data)
+    rounds_up = 1_700_000_000_999_999_900
+    os.utime(shard, ns=(rounds_up, rounds_up))
+    form = ["-c", "%Y"] if sys.platform == "linux" else ["-f", "%m"]  # GNU stat on the Spark, BSD stat on the Mac
+    printed = subprocess.run(["stat", "-L", *form, str(shard)], capture_output=True, text=True, check=True).stdout
+    sha = hashlib.sha256(data).hexdigest()
+
+    Downloads(real.ctx).verify(folder, "a.gguf", sha, len(data))
+
+    assert printed == "1700000000\n"
+    assert (folder / VERIFIED).read_text() == f"{sha} {len(data)} {printed.strip()} a.gguf\n"
 
 
 def test_link_or_fetch_links_a_verified_sibling_and_fetches_the_rest(real: Real) -> None:

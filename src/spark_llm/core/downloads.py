@@ -144,13 +144,18 @@ class Downloads:
 
     def fetch(self, url: str, dest: Path, *, resume: bool = False, size: int | None = None) -> bool:
         """Download `url` to `dest` with curl. Plain: `curl -fsSL -o <dest> <url>` once (a `run` line under dry run),
-        True when curl exits 0; the caller fails with its own message otherwise. With `resume` and the pinned `size`
-        (the two go together), st_curl: curl -C - into `<dest>.part` until it has `size` bytes, pausing 20 s after
-        each transfer that breaks off and giving up after 40 transfers; a `.part` larger than `size` is refused;
-        then the `.part` becomes `dest`. Under dry run only its description (spark-llm.sh 617). Messages name the
-        file by `dest`'s name."""
-        if resume != (size is not None):
-            raise ValueError("a resumable fetch needs the pinned size, and only a resumable fetch takes one")
+        True when curl exits 0; the caller fails with its own message otherwise. With the pinned `size`, st_curl
+        (`resume` changes nothing then: st_curl always resumes): curl -C - into `<dest>.part` until it has `size`
+        bytes, pausing 20 s after each transfer that breaks off and giving up after 40 transfers; a `.part` larger
+        than `size` is refused; then the `.part` becomes `dest`, and the result is True. Under dry run only its
+        description (spark-llm.sh 617). Messages name the file by `dest`'s name. `resume` without `size` is a
+        ValueError: the oracle's one resumable download is st_curl, always with the size (614-624; its other curls,
+        679, 863 and 933, are plain)."""
+        if resume and size is None:
+            raise ValueError(
+                "a resumable fetch is st_curl's, which needs the pinned size (spark-llm.sh 614-624; the plain curls at "
+                "679, 863 and 933 never resume)"
+            )
         if size is not None:
             self._resumable(url, dest, size, dest.name)
             return True
@@ -192,7 +197,7 @@ class Downloads:
         if real is None:
             return False
         try:
-            got, mtime = self._ctx.files.size(real), int(self._ctx.files.mtime(real))
+            got, mtime = self._ctx.files.size(real), self._seconds(real)
             stamp = self._ctx.files.read_bytes(real.parent / VERIFIED)
         except OSError:
             return False
@@ -214,7 +219,7 @@ class Downloads:
         real = self._real_file(folder, name)
         if real is None:
             raise SparkLlmError(f"missing {shown}")
-        got_size, mtime = ctx.files.size(real), int(ctx.files.mtime(real))
+        got_size, mtime = ctx.files.size(real), self._seconds(real)
         if got_size != size:
             raise SparkLlmError(
                 f"{shown} is {got_size} bytes, the pinned file {size}: delete it and run --install again"
@@ -234,6 +239,11 @@ class Downloads:
         ctx.files.write_text(Path(f"{stamp}.new"), f"{kept}{sha256} {got_size} {mtime} {real.name}\n")
         ctx.files.rename(Path(f"{stamp}.new"), stamp)
         return False
+
+    def _seconds(self, path: Path) -> int:
+        """st_stat's mtime, `stat -L -c %Y`: the whole seconds of the exact nanoseconds, never a float rounded up to
+        the next second (both tools read and write the same `.spark-llm-verified`)."""
+        return self._ctx.files.mtime_ns(path) // 1_000_000_000
 
     def _real_file(self, folder: Path, name: str) -> Path | None:
         """st_real, then `[ -f ]`: the file `<folder>/<name>` names, every link followed; None when there is no

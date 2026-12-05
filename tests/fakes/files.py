@@ -1,8 +1,10 @@
 """MemoryFiles: the Files port as an in-memory tree of files, folders and symbolic links."""
 
 import errno
+import math
 import os
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -15,13 +17,13 @@ class _File:
     data: bytes | None  # None: a placeholder of `size` bytes without contents
     size: int
     mode: int
-    mtime: float
+    mtime_ns: int
 
 
 @dataclass
 class _Dir:
     mode: int
-    mtime: float
+    mtime_ns: int
 
 
 @dataclass
@@ -32,6 +34,20 @@ class _Link:
 type _Node = _File | _Dir | _Link
 
 _ROOT = Path("/")
+_NS = 1_000_000_000
+
+
+def _ns(seconds: float) -> int:
+    """A time given as a float, in whole nanoseconds (exactly, rounded down)."""
+    return math.floor(Fraction(seconds) * _NS)
+
+
+def _seconds(ns: int) -> float:
+    """A time in nanoseconds as os.stat's st_mtime gives it: sec + nsec * 1e-9 in a double, as CPython builds it, so a
+    time just before a whole second can round up to it."""
+    return ns // _NS + (ns % _NS) * 1e-9
+
+
 _MAX_LINKS = 40  # Linux's limit on the links followed in one lookup
 
 
@@ -51,7 +67,7 @@ class MemoryFiles:
 
     def __init__(self, *, clock: Clock | None = None) -> None:
         self._clock = clock
-        self._nodes: dict[Path, _Node] = {_ROOT: _Dir(0o755, 0.0)}  # keyed by paths whose folders are not links
+        self._nodes: dict[Path, _Node] = {_ROOT: _Dir(0o755, 0)}  # keyed by paths whose folders are not links
 
     # -- setting up
 
@@ -63,13 +79,17 @@ class MemoryFiles:
         size: int | None = None,
         mode: int = 0o644,
         mtime: float | None = None,
+        mtime_ns: int | None = None,
     ) -> None:
         """A file holding `content`, or, with `size`, a placeholder of that size whose contents cannot be read (a
-        model shard)."""
+        model shard). Its modification time is `mtime` (seconds) or `mtime_ns` (nanoseconds, exact), else the
+        clock's."""
         if size is not None and content:
             raise ValueError("a file gets contents or a placeholder size, not both")
+        if mtime is not None and mtime_ns is not None:
+            raise ValueError("a file gets mtime or mtime_ns, not both")
         data = content.encode() if isinstance(content, str) else content
-        stamp = self._now() if mtime is None else mtime
+        stamp = mtime_ns if mtime_ns is not None else self._now() if mtime is None else _ns(mtime)
         file = _File(None, size, mode, stamp) if size is not None else _File(data, len(data), mode, stamp)
         self._add(path, file)
 
@@ -122,9 +142,12 @@ class MemoryFiles:
         return node.size
 
     def mtime(self, path: Path) -> float:
+        return _seconds(self.mtime_ns(path))
+
+    def mtime_ns(self, path: Path) -> int:
         node = self._existing(path)
         assert not isinstance(node, _Link)
-        return node.mtime
+        return node.mtime_ns
 
     def read_bytes(self, path: Path) -> bytes:
         node = self._existing(path)
@@ -181,7 +204,7 @@ class MemoryFiles:
         if isinstance(node, _Dir):
             raise _oserror(IsADirectoryError, errno.EISDIR, path)
         if isinstance(node, _File):
-            node.data, node.size, node.mtime = data, len(data), self._now()
+            node.data, node.size, node.mtime_ns = data, len(data), self._now()
             node.mode = node.mode if mode is None else mode
             return
         self._parent_dir(physical, path)
@@ -247,8 +270,9 @@ class MemoryFiles:
 
     # -- the tree
 
-    def _now(self) -> float:
-        return self._clock.now().timestamp() if self._clock is not None else 0.0
+    def _now(self) -> int:
+        """The clock's time in nanoseconds (0 without a clock)."""
+        return _ns(self._clock.now().timestamp()) if self._clock is not None else 0
 
     def _walk(self, path: Path, *, follow: bool) -> tuple[Path, _Node | None]:
         """The path with its links followed (the last one only with `follow`), and its node or None. Once a part is

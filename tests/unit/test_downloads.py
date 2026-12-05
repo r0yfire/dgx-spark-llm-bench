@@ -32,13 +32,16 @@ HF = str(HOME / "venv" / "bin" / "hf")
 SAY = re.compile(r"\x1b\[1m(.*)\x1b\[0m")
 PYTHON3 = Path("/usr/bin/python3")
 # GNU `stat -L -c '%s %Y'` and `stat -c %s` for the oracle's functions, on any machine (the Mac's stat is BSD's).
-STAT = r"""stat(){ "$PY" -c 'import os, sys; s = os.stat(sys.argv[-1]); print(s.st_size, int(s.st_mtime))' "$@" \
+STAT = r"""stat(){ "$PY" -c 'import os, sys; s = os.stat(sys.argv[-1]); print(s.st_size, s.st_mtime_ns // 10**9)' "$@" \
   | { if [ "$2" = %s ] || [ "$3" = %s ]; then cut -d" " -f1; else cat; fi; }; }"""
 STAT_ENV = {"PY": sys.executable}
 # bash 3.2 (the Mac's) reads an empty array as unbound under `set -u` ("${pats[@]}" for a build without include
 # patterns); bash 4.4 and later, the Spark's included, do not. Turned off only around the oracle's `download`.
 EMPTY_ARRAYS = "set +u; "
 SHA = "a" * 64
+# A modification time whose float rounds up to the next second (review of Task 11, F1): `stat -c %Y` prints
+# 1700000000 for it, int(st_mtime) gives 1700000001.
+ROUNDS_UP_NS = 1_700_000_000_999_999_900
 
 
 def shown(m: Machine) -> list[tuple[str, str]]:
@@ -316,7 +319,7 @@ def test_need_names_the_missing_program() -> None:
 # ---------------------------------------------------------------- the verified cache
 
 
-def _stamp_case(tmp_path: Path, linked: bool) -> tuple[Path, Path, bytes, str]:
+def _stamp_case(tmp_path: Path, linked: bool, mtime_ns: int) -> tuple[Path, Path, bytes, str]:
     """A file on real disk as the oracle needs it: (the folder it is named in, the file itself, its bytes, its
     SHA-256). With `linked`, the name is a link to a file of another name in another folder."""
     data = b"a pinned shard\n" * 7
@@ -324,7 +327,7 @@ def _stamp_case(tmp_path: Path, linked: bool) -> tuple[Path, Path, bytes, str]:
     store.mkdir()
     real = store / ("a-real.gguf" if linked else "a.gguf")
     real.write_bytes(data)
-    os.utime(real, (1_700_000_000.5, 1_700_000_000.5))
+    os.utime(real, ns=(mtime_ns, mtime_ns))
     folder = store
     if linked:
         folder = tmp_path / "set"
@@ -342,9 +345,10 @@ EARLIER = (
 )
 
 
+@pytest.mark.parametrize("mtime_ns", [1_700_000_000_500_000_000, ROUNDS_UP_NS], ids=["mtime", "mtime-rounds-up"])
 @pytest.mark.parametrize("linked", [False, True], ids=["file", "link"])
-def test_verified_cache_line_format_matches_oracle(tmp_path: Path, linked: bool) -> None:
-    folder, real, data, sha = _stamp_case(tmp_path, linked)
+def test_verified_cache_line_format_matches_oracle(tmp_path: Path, linked: bool, mtime_ns: int) -> None:
+    folder, real, data, sha = _stamp_case(tmp_path, linked, mtime_ns)
     earlier = EARLIER.format(zero="0" * 64, one="1" * 64, two="2" * 64, three="3" * 64, four="4" * 64, name=real.name)
     stamp = real.parent / VERIFIED
     stamp.write_text(earlier)
@@ -352,7 +356,7 @@ def test_verified_cache_line_format_matches_oracle(tmp_path: Path, linked: bool)
     oracle_stamp = stamp.read_bytes()
     # The package, on a machine holding the same file, link and earlier lines.
     m = machine()
-    m.files.add_file(real, data, mtime=1_700_000_000.5)
+    m.files.add_file(real, data, mtime_ns=mtime_ns)
     if linked:
         m.files.add_symlink(folder / "a.gguf", Path("..") / "store" / "a-real.gguf")
     m.files.add_file(stamp, earlier)
@@ -369,6 +373,24 @@ def test_verified_cache_line_format_matches_oracle(tmp_path: Path, linked: bool)
     ok_status, _ = oracle_run(call("st_ok", str(folder), sha, str(len(data)), "a.gguf"), STAT_ENV, STAT)
     assert ok_status == 0
     assert Downloads(m.ctx).verified(folder, "a.gguf", sha, len(data))
+
+
+def test_verified_cache_takes_whole_seconds_as_stat_does() -> None:
+    # The field is `stat -L -c %Y`: whole seconds of the nanoseconds, truncated, never a rounded float; otherwise the
+    # two tools never accept each other's line for such a file (review of Task 11, F1).
+    m = machine()
+    shard = HOME / "models" / "set" / "a.gguf"
+    m.files.add_file(shard, size=1000, mtime_ns=ROUNDS_UP_NS)
+    m.files.add_file(shard.parent / VERIFIED, f"{SHA} 1000 1700000000 a.gguf\n")  # as the oracle writes it
+    m.commands.answer(["sha256sum"], f"{SHA}  -\n", input_file=shard)
+    downloads = Downloads(m.ctx)
+
+    trusted = downloads.verified(shard.parent, "a.gguf", SHA, 1000)
+    m.files.remove(shard.parent / VERIFIED)
+    downloads.verify(shard.parent, "a.gguf", SHA, 1000)
+
+    assert trusted
+    assert m.files.read_text(shard.parent / VERIFIED) == f"{SHA} 1000 1700000000 a.gguf\n"
 
 
 def test_verified_cache_rehashes_after_mtime_change() -> None:
@@ -506,12 +528,33 @@ def test_fetch_is_one_curl() -> None:
     assert [run.check for run in m.commands.runs] == [False, False]
 
 
-def test_fetch_resume_and_size_go_together() -> None:
+def test_fetch_with_a_size_is_st_curl_with_or_without_resume() -> None:
+    # The Interfaces: `fetch(url, dest, *, resume=False, size=None)`, "with size: as st_curl" (review of Task 11, F2).
     m = machine()
-    with pytest.raises(ValueError, match="size"):
+    dest = HOME / "models" / "shared" / "engram.gguf"
+    m.files.add_dir(dest.parent)
+    url = "https://example.org/engram.gguf"
+    part = Path(f"{dest}.part")
+    m.commands.run_returns(resumable_argv(dest, url), 0, effect=_grow(m.files, part, 10))
+    m.commands.run_returns(resumable_argv(dest, url), 0, effect=_grow(m.files, part, 20))
+
+    by_size = Downloads(m.ctx).fetch(url, dest, size=10)
+    m.files.remove(dest)
+    by_both = Downloads(m.ctx).fetch(url, dest, resume=True, size=20)
+
+    assert (by_size, by_both) == (True, True)
+    assert [run.argv for run in m.commands.runs] == [resumable_argv(dest, url)] * 2
+    assert m.files.size(dest) == 20 and not m.files.exists(part)
+
+
+def test_fetch_refuses_resume_without_a_size() -> None:
+    # The oracle's one resumable download is st_curl (`curl ... -C -`, spark-llm.sh 620), always with the pinned size;
+    # its other downloads (679, 863, 933) are plain `curl -fsSL -o`. A resume without a size has no oracle form.
+    m = machine()
+
+    with pytest.raises(ValueError, match=r"pinned size.*spark-llm\.sh 614-624"):
         Downloads(m.ctx).fetch("https://example.org/a", HOME / "a", resume=True)
-    with pytest.raises(ValueError, match="size"):
-        Downloads(m.ctx).fetch("https://example.org/a", HOME / "a", size=10)
+    assert m.commands.calls == []
 
 
 def _grow(files: MemoryFiles, part: Path, size: int) -> Callable[[], None]:

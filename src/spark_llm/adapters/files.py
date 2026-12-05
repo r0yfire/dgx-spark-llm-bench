@@ -39,6 +39,9 @@ class LocalFiles:
     def mtime(self, path: Path) -> float:
         return os.stat(path).st_mtime
 
+    def mtime_ns(self, path: Path) -> int:
+        return os.stat(path).st_mtime_ns
+
     def read_text(self, path: Path) -> str:
         return self.read_bytes(path).decode("utf-8")  # bytes first: no newline translation
 
@@ -136,6 +139,9 @@ class DryRunFiles:
 
     def mtime(self, path: Path) -> float:
         return self._inner.mtime(path)
+
+    def mtime_ns(self, path: Path) -> int:
+        return self._inner.mtime_ns(path)
 
     def read_text(self, path: Path) -> str:
         return self._inner.read_text(path)
