@@ -7,6 +7,8 @@ Each query is the exact argv the Bash script runs, so the parity tests' world (w
 the recording of the Spark answer it. The script calls these directly (not through `run`), so they run under dry run
 too; the changes (docker rm, docker pull) go through `run`."""
 
+from collections.abc import Callable
+
 from spark_llm.core.context import Ctx
 from spark_llm.errors import CommandFailed, EngineExited, SparkLlmError
 from spark_llm.ports import Quiet, collation_key
@@ -62,12 +64,27 @@ class Containers:
         argv = ["docker", "inspect", "--type", "container", "-f", "{{.State.Running}}", name]
         return _captured(self._ctx.cmd.query(argv).stdout) == "true"
 
-    def check_running(self, name: str) -> None:
-        """wait_ready's liveness check of a container that is left in place when it is gone (vllm and llamacpp,
-        spark-llm.sh 1435): it runs, else EngineExited(`container <name> exited`), whose tail is the container's last
-        60 log lines (show_logs) and which has no cleanup. It shows and removes nothing itself (engine map G5, S7)."""
-        if not self.running(name):
-            raise EngineExited(f"container {name} exited", lambda: self.show_logs(name, LOG_TAIL))
+    def check_running(self, name: str, *, remove: bool = False, cleanup: Callable[[], None] | None = None) -> None:
+        """wait_ready's liveness check of a container (spark-llm.sh 1435-1444): it runs, else EngineExited, whose tail
+        is the container's last 60 log lines (show_logs). By default (vllm, llamacpp: 1435) the container is left in
+        place: `container <name> exited`, and no cleanup. With `remove` (vllm-myllmbox, sglang: 1438-1444) the
+        cleanup removes it, as `docker rm -f "$c" >/dev/null 2>&1 || true` does (silent, a failure ignored), then
+        runs `cleanup`, what else the engine stops (sglang's key proxy), and the message is `container <name> exited
+        (removed)`. It shows, removes and stops nothing itself (engine map G5, S7)."""
+        if self.running(name):
+            return
+
+        def show_tail() -> None:
+            self.show_logs(name, LOG_TAIL)
+
+        def removed() -> None:
+            self.remove(name, silent=True)
+            if cleanup is not None:
+                cleanup()
+
+        if remove:
+            raise EngineExited(f"container {name} exited (removed)", show_tail, removed)
+        raise EngineExited(f"container {name} exited", show_tail, cleanup)
 
     def state(self, name: str) -> str:
         """Container `name`'s status and restart count, as `docker inspect --type container -f '{{.State.Status}}

@@ -399,3 +399,30 @@ def test_check_running_is_the_liveness_check_of_a_container_left_in_place() -> N
     assert m.console.lines == [ConsoleLine("out", "loading\nCUDA error")]
     shown = m.commands.queries[-1]
     assert (shown.argv, shown.stderr_to_stdout, shown.show_stdout) == (logs, True, True)
+
+
+@pytest.mark.parametrize("engine_cleanup", [True, False], ids=["and-the-engines", "alone"])
+def test_check_running_with_remove_removes_the_container_after_its_logs_then_cleans_up(engine_cleanup: bool) -> None:
+    # wait_ready for vllm-myllmbox and sglang (spark-llm.sh 1438-1444): after the logs, `docker rm -f "$c" >/dev/null
+    # 2>&1 || true` (nothing shown, a failure ignored), then what else the engine stops (sg_stop_proxy), then
+    # `container $c exited (removed)`. The check itself still shows, removes and stops nothing.
+    m = machine()
+    inspect = ["docker", "inspect", "--type", "container", "-f", "{{.State.Running}}", "llm-x"]
+    rm = ["docker", "rm", "-f", "llm-x"]
+    events: list[str] = []
+    m.commands.answer(inspect, "false\n")
+    m.commands.answer(["docker", "logs", "--tail", "60", "llm-x"], "loading\n")
+    m.commands.run_returns(rm, 1, effect=lambda: events.append("rm"))  # a failing removal is ignored
+    cleanup = (lambda: events.append("engine")) if engine_cleanup else None
+
+    with pytest.raises(EngineExited) as raised:
+        Containers(m.ctx).check_running("llm-x", remove=True, cleanup=cleanup)
+    assert raised.value.message == "container llm-x exited (removed)"
+    assert (m.console.lines, m.commands.runs, events) == ([], [], [])
+    assert raised.value.show_tail is not None and raised.value.cleanup is not None
+    raised.value.show_tail()
+    raised.value.cleanup()
+
+    assert m.console.lines == [ConsoleLine("out", "loading\n")]
+    assert m.commands.runs == [RunCall(rm, None, None, None, None, False, Quiet.ALL, False)]
+    assert events == (["rm", "engine"] if engine_cleanup else ["rm"])

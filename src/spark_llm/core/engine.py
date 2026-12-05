@@ -126,6 +126,13 @@ class NativeServer:
         return f"{self.identity.label}: not running" if pid is None else f"{self.identity.label}: running (pid {pid})"
 
 
+def weights_missing(ctx: Ctx, folder: Path, marker: str = "config.json") -> list[str]:
+    """missing_for's weights item (engine map S16; spark-llm.sh 1303, 1329, 1333, 1338, 1344, 1350): `[ -s
+    <folder>/<marker> ] || echo "weights (<folder>)"`, as a list of none or that one item. The marker is the file a
+    complete download of the build holds: config.json for most, model.safetensors.index.json for vllm-myllmbox."""
+    return [] if has_content(ctx.files, folder / marker) else [f"weights ({folder})"]
+
+
 def check_max_ctx(context: str, limit: int, message: str) -> None:
     """`[[ "$CTX" =~ ^[0-9]+$ ]] && [ "$CTX" -le LIMIT ] || die "<message>"` (spark-llm.sh 1526-1539): the engine's
     own message when CTX is not a whole number of at most `limit` tokens."""
@@ -277,10 +284,10 @@ class UnwiredEngine(Engine):
     it stops right after the preflight (whose checks and messages are the oracle's for every engine), before the lock,
     the Hugging Face CLI and any download (Lifecycle.install).
 
-    It cannot stop the native processes the oracle stops for it (stop_all 1474-1478: PolyStrata, Strata and
-    TensorFold by their PID files, SGLang's key proxy), so a stop refuses while one may run: `check_stoppable`, which
-    Lifecycle.stop_all asks of every unwired engine before it touches anything (listed: differences.toml,
-    unwired-engine-pid-file, until every engine is wired)."""
+    It cannot stop the native processes the oracle stops for it (stop_all 1474-1476: PolyStrata, Strata and
+    TensorFold by their PID files), so a stop refuses while one may run: `check_stoppable`, which Lifecycle.stop_all
+    asks of every unwired engine before it touches anything (listed: differences.toml, unwired-engine-pid-file, until
+    every engine is wired)."""
 
     def pid_files(self) -> list[Path]:
         """The PID files its engine.toml declares: every `paths` key ending in `pid_file`, under the state folder."""

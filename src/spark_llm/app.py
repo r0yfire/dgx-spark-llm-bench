@@ -50,10 +50,12 @@ def lifecycle(ctx: Ctx, *, lock: BenchLock | None = None) -> Lifecycle:
 
 
 class LockedRunCommands:
-    """The run's Commands, giving each program that gets the run's own environment the lock's `held_env` as well
-    (SPARK_LLM_LOCK_HELD, while the run holds the benchmark lock), so a spark-llm run started under it does not wait
-    for its own lock (core.lock). A program given an environment of its own (an allow-list: a native server's, a
-    recipe script's) gets it exactly as given; the native servers are started by Processes, never through here."""
+    """The run's Commands, giving each program that gets the run's own environment (no `env` given) the lock's
+    `held_env` as well (SPARK_LLM_LOCK_HELD, while the run holds the benchmark lock), so a spark-llm run started under
+    it does not wait for its own lock (core.lock). A program given an explicit environment gets it exactly as given,
+    with no SPARK_LLM_LOCK_HELD: an allow-list (a recipe script's), or the run's own environment plus a key (the vLLM
+    docker run: the run's environment plus VLLM_API_KEY). The native servers are started by Processes, never through
+    here."""
 
     def __init__(self, inner: Commands, env: Environment) -> None:
         self._inner = inner

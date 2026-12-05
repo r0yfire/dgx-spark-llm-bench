@@ -284,9 +284,10 @@ from tests.parity import cases, package_runner, world
 from tests.parity import scenario as scenarios
 from tests.parity.test_parity import run_case
 
-# sglang (Task 15): its owner has not landed, so a strict xfail that only a ParityMismatch satisfies; the oracle's start
-# reaches stop_all's `docker ps -a --format {{.Names}}`, which STUB_FAULT answers with an effect outside the case
-CASE = cases.Case(scenario="installed", action="start", args=("inkling2mini-heretic", "sglang"))
+# cleanup containers (Task 22, the last task whose cases reach stop_all): its owner has not landed, so a strict xfail
+# that only a ParityMismatch satisfies; the oracle's cleanup (with --yes) reaches stop_all's `docker ps -a --format
+# {{.Names}}`, which STUB_FAULT answers with an effect outside the case
+CASE = cases.Case(scenario="installed", action="cleanup", args=("containers",))
 assert CASE.mark() is not None
 
 

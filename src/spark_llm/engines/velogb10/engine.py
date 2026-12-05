@@ -11,7 +11,7 @@ from pathlib import Path
 from spark_llm.core.allowlists import native_env
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.downloads import Downloads
-from spark_llm.core.engine import Engine, Identity, Launch, NativeServer, Prepared, check_max_ctx
+from spark_llm.core.engine import Engine, Identity, Launch, NativeServer, Prepared, check_max_ctx, weights_missing
 from spark_llm.core.proxy import KeyProxySidecar
 from spark_llm.core.pythons import system_python3
 from spark_llm.core.serving import answered, probe_host, show_log_tail
@@ -23,7 +23,6 @@ LABEL = "veloGB10"
 PROXY_LABEL = "veloGB10's key proxy"
 PROXY_LOG = "velogb10-proxy.log"
 ENGINE_TAIL = 40  # tail -40 of the engine's log when it is gone
-PROXY_TAIL = 20  # tail -20 of the proxy's
 MODELS_TIMEOUT_S = 10  # vg_served_ctx: kcurl --max-time 10
 
 
@@ -85,9 +84,7 @@ class VeloGB10(Engine):
         files = self.ctx.files
         folder = self.model_dir(build)
         script = self.proxy().script()
-        found = []
-        if not has_content(self.ctx.files, folder / "config.json"):
-            found.append(f"weights ({folder})")
+        found = weights_missing(self.ctx, folder)
         if not files.is_executable(self.binary):
             found.append(f"veloGB10 {self.version}")
         if not has_content(self.ctx.files, script):
@@ -146,9 +143,7 @@ class VeloGB10(Engine):
         if not NativeServer(self.ctx, self.engine_identity()).alive():
             log = self.log(build)
             raise EngineExited("veloGB10 exited", lambda: show_log_tail(self.ctx, log, ENGINE_TAIL), self.stop)
-        proxy = self.proxy()
-        if not proxy.alive():
-            raise EngineExited("auth-proxy.py exited", lambda: proxy.show_log_tail(PROXY_TAIL), self.stop)
+        self.proxy().check_alive(self.stop)
 
     def served_ctx(self) -> str:
         """vg_served_ctx: `max_model_len` of the first model /v1/models lists, as python's print gives it, or ""

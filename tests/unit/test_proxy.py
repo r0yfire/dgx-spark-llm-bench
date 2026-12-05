@@ -10,7 +10,7 @@ import pytest
 from spark_llm.core.allowlists import native_env
 from spark_llm.core.proxy import SCRIPT, KeyProxySidecar
 from spark_llm.core.pythons import PACKAGE_BIN
-from spark_llm.errors import SparkLlmError
+from spark_llm.errors import EngineExited, SparkLlmError
 from tests.fakes import ConsoleLine, StopCall
 from tests.parity import materialize, trace
 from tests.unit.machine import HOME, Machine, machine
@@ -114,6 +114,28 @@ def test_proxy_show_log_tail_is_tail_itself_on_the_terminal() -> None:
         ConsoleLine("out", "a\nb"),
         ConsoleLine("err", f"tail: cannot open '{LOG}' for reading: No such file or directory\n"),
     ]
+
+
+def test_proxy_check_alive_is_the_proxy_half_of_either_gone() -> None:
+    # wait_ready for a server behind the proxy (spark-llm.sh 1434, 1443-1444): `native_alive <proxy pid file>
+    # "$VG_PROXY_MARK" || { tail -20 <proxy log>; <stop both>; die "auth-proxy.py exited"; }`. The check shows and
+    # stops nothing itself: the tail is the EngineExited's, and the cleanup is the engine's (both halves stopped)
+    proxy, m = sidecar({"PATH": "/usr/bin"})
+    proxy.start()
+    stopped: list[str] = []
+
+    proxy.check_alive(lambda: stopped.append("both"))
+    m.processes.exit(PID_FILE)
+    with pytest.raises(EngineExited) as raised:
+        proxy.check_alive(lambda: stopped.append("both"))
+    assert (raised.value.message, m.commands.queries, m.console.lines, stopped) == ("auth-proxy.py exited", [], [], [])
+    assert raised.value.show_tail is not None and raised.value.cleanup is not None
+    m.commands.answer(["tail", "-20", str(LOG)], "the end\n")
+    raised.value.show_tail()
+    raised.value.cleanup()
+
+    assert m.console.lines == [ConsoleLine("out", "the end\n")]
+    assert stopped == ["both"] and m.processes.stops == []
 
 
 def test_proxy_script_and_its_sha256() -> None:

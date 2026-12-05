@@ -19,6 +19,7 @@ from spark_llm.core.engine import (
     UnwiredEngine,
     check_max_ctx,
     dflash2_drafter,
+    weights_missing,
 )
 from spark_llm.core.shellwords import shell_words
 from spark_llm.environment import Environment
@@ -223,6 +224,36 @@ def test_check_max_ctx_is_the_oracles_test(context: str, ok: bool) -> None:
         with pytest.raises(SparkLlmError, match=r"^too big$"):
             check_max_ctx(context, 262144, "too big")
     assert (status == 0) == ok
+
+
+# ---------------------------------------------------------------- the weights item of missing_for (S16)
+
+
+@pytest.mark.parametrize("marker", ["config.json", "model.safetensors.index.json"])
+@pytest.mark.parametrize("state", ["content", "empty", "absent", "folder", "no-folder"])
+def test_weights_missing_is_the_oracles_weights_item(marker: str, state: str, tmp_path: Path) -> None:
+    # missing_for's `[ -s "$d/<marker>" ] || echo "weights ($d)"` (spark-llm.sh 1303, 1329, 1333, 1338, 1344, 1350):
+    # a file with something in it is there, and so is a folder (`[ -s ]` takes one); an empty or absent one is not
+    folder = tmp_path / "models" / "x"
+    m = machine()
+    if state != "no-folder":
+        folder.mkdir(parents=True)
+        m.files.add_dir(folder)
+    path = folder / marker
+    if state in ("content", "empty"):
+        data = b"{}" if state == "content" else b""
+        path.write_bytes(data)
+        m.files.add_file(path, data)
+    elif state == "folder":
+        path.mkdir()
+        m.files.add_dir(path)
+    [(status, oracle)] = oracle_calls([f'[ -s "$D/{marker}" ] || echo "weights ($D)"'], {"D": str(folder)})
+
+    assert status == 0
+    assert weights_missing(m.ctx, folder, marker) == ([] if oracle == "" else [oracle])
+    assert (oracle == "") == (state in ("content", "folder"))
+    if marker == "config.json":  # the marker most engines check, by default
+        assert weights_missing(m.ctx, folder) == weights_missing(m.ctx, folder, marker)
 
 
 # ---------------------------------------------------------------- native servers

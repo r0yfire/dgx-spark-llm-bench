@@ -4,6 +4,7 @@ serves BIND:PORT, reads the key from the key file (never from an argv) and answe
 GET /health. It is a native process of its own, started and stopped as spark-llm.sh does (kp_start, native_stop)."""
 
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
 
@@ -11,7 +12,7 @@ from spark_llm.core.allowlists import native_env
 from spark_llm.core.context import Ctx
 from spark_llm.core.pythons import system_path
 from spark_llm.core.serving import show_log_tail
-from spark_llm.errors import SparkLlmError
+from spark_llm.errors import EngineExited, SparkLlmError
 
 # The package's byte copy of the oracle's auth-proxy.py. It keeps its name: the marker below is a piece of its
 # command line, and both tools find each other's proxies by it.
@@ -24,6 +25,7 @@ class KeyProxySidecar:
     passes "$3"). The engine ties the two together: either one gone, both stopped (spark-llm.sh 1432-1444)."""
 
     MARKER: ClassVar[str] = "auth-proxy.py --listen"  # VG_PROXY_MARK
+    LOG_TAIL: ClassVar[int] = 20  # tail -20 of its log when it is gone
 
     def __init__(self, ctx: Ctx, *, pid_name: str, log_name: str, upstream_port: int | str) -> None:
         self._ctx = ctx
@@ -61,6 +63,13 @@ class KeyProxySidecar:
     def stop(self, label: str) -> None:
         """native_stop, its messages naming `label` (`veloGB10's key proxy`, `SGLang's key proxy`)."""
         self._ctx.procs.stop(self.pid_file, label, self.MARKER)
+
+    def check_alive(self, cleanup: Callable[[], None]) -> None:
+        """wait_ready's check of the proxy (spark-llm.sh 1434, 1443-1444): it runs, else EngineExited(`auth-proxy.py
+        exited`), whose tail is the last 20 lines of its log and whose `cleanup` is the engine's: either half gone,
+        both are stopped (engine map S1, S2). It shows and stops nothing itself."""
+        if not self.alive():
+            raise EngineExited("auth-proxy.py exited", lambda: self.show_log_tail(self.LOG_TAIL), cleanup)
 
     def show_log_tail(self, lines: int) -> None:
         """`tail -<lines>` of the proxy's log, printed by tail itself (serving.show_log_tail): what the oracle shows

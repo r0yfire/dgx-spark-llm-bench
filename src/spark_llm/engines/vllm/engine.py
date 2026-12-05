@@ -11,7 +11,7 @@ decoding settings (VLLM_SPEC: unset is the MTP default, empty is off) and the DF
 from spark_llm.core import vllm
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.containers import LABEL, Containers
-from spark_llm.core.engine import Engine, ExtraDownload, ImageRole, Launch, Prepared, dflash2_drafter
+from spark_llm.core.engine import Engine, ExtraDownload, ImageRole, Launch, Prepared, dflash2_drafter, weights_missing
 from spark_llm.environment import Environment
 from spark_llm.ports import has_content
 from spark_llm.schema import Build
@@ -67,9 +67,7 @@ class Vllm(Engine):
         VLLM_SPEC names dflash."""
         drafter = self.drafter(build)
         folder = self.model_dir(build)
-        found = []
-        if not has_content(self.ctx.files, folder / "config.json"):
-            found.append(f"weights ({folder})")
+        found = weights_missing(self.ctx, folder)
         if not Containers(self.ctx).image_present(self.image()):
             found.append(f"image {self.image()}")
         if drafter is not None and not has_content(self.ctx.files, drafter.local_dir / "config.json"):
