@@ -102,13 +102,22 @@ class LockedRunCommands:
         cwd: Path | None = None,
         env: Environment | None = None,
         input: str | None = None,
+        input_file: Path | None = None,
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
         check: bool = True,
     ) -> int:
         return self._inner.run(
-            argv, cwd=cwd, env=self._env_for(env), input=input, log=log, append=append, quiet=quiet, check=check
+            argv,
+            cwd=cwd,
+            env=self._env_for(env),
+            input=input,
+            input_file=input_file,
+            log=log,
+            append=append,
+            quiet=quiet,
+            check=check,
         )
 
     def describe(self, text: str) -> None:

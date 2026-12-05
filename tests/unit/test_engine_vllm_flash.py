@@ -573,6 +573,34 @@ def test_a_home_with_white_space_is_refused_after_stop_all(dry_run: bool, tmp_pa
     assert m.commands.unused() == []
 
 
+@pytest.mark.parametrize("locale", ["en_US.UTF-8", "C"])
+@pytest.mark.parametrize("char", ["\u3000", "\u2003", "\u2028", "\u1680"], ids=lambda c: f"U+{ord(c):04X}")
+def test_a_unicode_space_in_the_home_is_refused_as_the_oracle_does(char: str, locale: str, tmp_path: Path) -> None:
+    # 1146 reads bash's [[:space:]] in the run's locale (R17-9): a Unicode space is white space under a UTF-8 locale
+    # only. Checked against vf_start's dry run on the Mac's bash, which agrees with the Spark's glibc class on these
+    # (it also counts the no-break spaces, which the Spark's does not: tests/unit/test_recipes.py has the Spark's)
+    home = tmp_path / f"spark{char}llm"
+    m = machine({"SPARK_LLM_HOME": str(home), "PATH": "/usr/bin", "LC_ALL": locale}, dry_run=True,
+                which={"docker": "/usr/bin/docker", "git": "/usr/bin/git"})  # fmt: skip
+    m.commands.answer(["docker", "image", "inspect", "-f", ENV_FORMAT, IMAGE], ENVLINES)
+    raised: SparkLlmError | None = None
+
+    try:
+        engine(m).launch(BUILD, Prepared("262144", []))
+    except SparkLlmError as error:
+        raised = error
+    [(status, oracle)] = oracle_calls(
+        [f"DRY=1; {call('vf_start', BUILD.model, NAME)}"],
+        {"SPARK_LLM_HOME": str(home), "LC_ALL": locale, "ENVLINES": ENVLINES},
+        prelude=PRELUDE,
+    )
+
+    assert (raised is not None) == (locale == "en_US.UTF-8") and status == int(raised is not None)
+    error = [] if raised is None else [f"error: {raised}"]
+    assert "\n".join(filter(None, [rendered(m.console.lines), *error])) == oracle
+    assert m.commands.unused() == []
+
+
 # ---------------------------------------------------------------- a real start
 
 

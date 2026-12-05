@@ -246,46 +246,61 @@ class SubprocessCommands:
         cwd: Path | None = None,
         env: Environment | None = None,
         input: str | None = None,
+        input_file: Path | None = None,
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
         check: bool = True,
     ) -> int:
         check_output_options(log, append, quiet)
+        if input is not None and input_file is not None:
+            raise ValueError("a program reads input or input_file on its stdin, not both")
         if cwd is not None and (error := _folder_error(cwd)) is not None:
             raise error
-        # `> log 2>&1` or `>> log 2>&1`: opened here, before the program starts, which then writes into it as it runs
-        with open(log, "ab" if append else "wb") if log is not None else contextlib.nullcontext() as output:
+        # `> log 2>&1` or `>> log 2>&1`: opened here, before the program starts, which then writes into it as it runs;
+        # then `< "$f"`, as the shell opens its redirections, left to right
+        with (
+            open(log, "ab" if append else "wb") if log is not None else contextlib.nullcontext() as output,
+            contextlib.ExitStack() as stack,
+        ):
             stdout = output if output is not None else subprocess.DEVNULL if quiet in _NO_STDOUT else None
             stderr = subprocess.STDOUT if output is not None else subprocess.DEVNULL if quiet in _NO_STDERR else None
-            message = ""
-            try:
-                process = subprocess.Popen(
-                    argv,
-                    cwd=cwd,
-                    env=self._environment(env),
-                    stdin=None if input is None else subprocess.PIPE,
-                    stdout=stdout,
-                    stderr=stderr,
-                )
-            except OSError as error:  # the shell prints this where the program's stderr would have gone
-                status, message = _cannot_start(argv[0], error)
+            status, message = 0, ""
+            stdin: int | None = None if input is None else subprocess.PIPE
+            if input_file is not None:
+                try:
+                    stdin = stack.enter_context(open(input_file, "rb")).fileno()
+                except OSError as error:  # the redirection fails: the program never runs
+                    status, message = 1, f"{input_file}: {error.strerror}\n"
+            if not message:
+                try:
+                    process = subprocess.Popen(
+                        argv,
+                        cwd=cwd,
+                        env=self._environment(env),
+                        stdin=stdin,
+                        stdout=stdout,
+                        stderr=stderr,
+                    )
+                except OSError as error:
+                    status, message = _cannot_start(argv[0], error)
+                else:
+                    with process:
+                        try:
+                            process.communicate(None if input is None else input.encode())
+                        except KeyboardInterrupt:  # Ctrl-C: the program finishes handling it first, as under bash
+                            _settle(process, own_group=False, deadline=None)
+                            raise
+                        except BaseException:
+                            process.kill()
+                            raise
+                    status = _status(process.returncode)
+            if message:  # the shell prints it where the program's stderr would have gone
                 if output is not None:
                     output.write(message.encode())
                 elif quiet not in _NO_STDERR:
                     sys.stderr.write(message)
                     sys.stderr.flush()
-            else:
-                with process:
-                    try:
-                        process.communicate(None if input is None else input.encode())
-                    except KeyboardInterrupt:  # Ctrl-C: the program finishes handling it first, as under bash
-                        _settle(process, own_group=False, deadline=None)
-                        raise
-                    except BaseException:
-                        process.kill()
-                        raise
-                status = _status(process.returncode)
         if check and status != 0:
             raise CommandFailed(list(argv), status, message, shown=True)  # message: written above
         return status
@@ -338,12 +353,17 @@ class DryRunCommands:
         cwd: Path | None = None,
         env: Environment | None = None,
         input: str | None = None,
+        input_file: Path | None = None,
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
         check: bool = True,
     ) -> int:
         check_output_options(log, append, quiet)
+        if input is not None and input_file is not None:
+            raise ValueError("a program reads input or input_file on its stdin, not both")
+        # The line never shows a stdin file: no `run` of the oracle has one (run.sh's `< /dev/null` is a direct call,
+        # made only in a real run).
         redirect = "" if log is None else f" {'>>' if append else '>'} {log}"
         self._console.info("+ " + " ".join(argv) + redirect)
         return 0

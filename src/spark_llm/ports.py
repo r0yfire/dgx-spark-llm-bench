@@ -106,6 +106,7 @@ class Commands(Protocol):
         cwd: Path | None = None,
         env: Environment | None = None,
         input: str | None = None,
+        input_file: Path | None = None,
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
@@ -117,7 +118,11 @@ class Commands(Protocol):
         whose dry-run line must show its folder keeps `env -C <folder>` or `git -C <folder>` in the argv instead, as
         every `run` in the Bash script does. Output goes to the terminal less what
         `quiet` drops or, with `log`, stdout and stderr both stream to `log` (truncated, or appended with `append`).
-        `log` with a `quiet` other than NONE, or `append` without `log`, is a ValueError. A `cwd` that is not a
+        `log` with a `quiet` other than NONE, or `append` without `log`, is a ValueError. Its stdin is the caller's,
+        or the text `input`, or with `input_file` (absolute) that file (`< "$f"`: run.sh's `< /dev/null`, spark-llm.sh
+        1238), opened after the log as the shell opens its redirections; one it cannot open gives status 1 and
+        `<path>: <reason>` where the program's stderr goes (the log, the terminal, or nowhere under Quiet.ALL), and
+        the program never runs. `input` and `input_file` together are a ValueError. A `cwd` that is not a
         folder, or a `log` whose folder is missing, raises what subprocess and open() raise, before the program
         starts (the state folders come from the caller's own mkdir, Bash `make_dirs`). Raises CommandFailed when
         `check` and the status is not 0, always with shown=True: its `stderr` is "" for a program that ran (its stderr

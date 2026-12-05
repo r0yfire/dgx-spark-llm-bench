@@ -417,3 +417,18 @@ def test_fake_commands_shown_shell_messages_and_no_console() -> None:
 def test_fake_commands_refuse_stderr_both_shown_and_folded() -> None:
     with pytest.raises(ValueError, match="stderr"):
         FakeCommands().query(["true"], show_stderr=True, stderr_to_stdout=True)
+
+
+def test_fake_commands_run_takes_its_stdin_from_a_file() -> None:
+    # A run whose stdin is a file (`< /dev/null`, as run.sh gets it): recorded, and scripted by that file as a query is
+    commands = FakeCommands()
+    null = Path("/dev/null")
+    commands.run_returns(["./run.sh", "cfg"], 3, input_file=null)
+
+    assert commands.run(["./run.sh", "cfg"], check=False) == 0  # the terminal's stdin: not the scripted run
+    assert commands.unused() == [("run", ["./run.sh", "cfg"], None, null)]
+    assert commands.run(["./run.sh", "cfg"], input_file=null, check=False) == 3
+    assert [call.input_file for call in commands.runs] == [None, null]
+    with pytest.raises(ValueError, match="not both"):
+        commands.run(["cat"], input="x", input_file=null)
+    assert len(commands.runs) == 2

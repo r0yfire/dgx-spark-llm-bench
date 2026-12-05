@@ -180,6 +180,7 @@ class GuardedCommands:
         cwd: Path | None = None,
         env: Environment | None = None,
         input: str | None = None,
+        input_file: Path | None = None,
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
@@ -189,7 +190,17 @@ class GuardedCommands:
             if check:
                 raise CommandFailed(list(argv), 126, "", shown=True)
             return 126
-        return self._inner.run(argv, cwd=cwd, env=env, input=input, log=log, append=append, quiet=quiet, check=check)
+        return self._inner.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            input=input,
+            input_file=input_file,
+            log=log,
+            append=append,
+            quiet=quiet,
+            check=check,
+        )
 
     def describe(self, text: str) -> None:
         self._inner.describe(text)

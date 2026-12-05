@@ -117,10 +117,10 @@ def test_refuse_whitespace_is_the_oracles_space_test(text: str) -> None:
     message = "vllm-flash: SPARK_LLM_HOME must not contain whitespace (serve.sh splits its Docker flags on it)"
 
     if status == 0:
-        refuse_whitespace(text, message)
+        refuse_whitespace(text, message, {"LC_ALL": "C"})
     else:
         with pytest.raises(SparkLlmError) as raised:
-            refuse_whitespace(text, message)
+            refuse_whitespace(text, message, {"LC_ALL": "C"})
         assert str(raised.value) == message
     assert oracle_function("vf_start").count("*[[:space:]]*") == 1
     assert oracle_function("vm_start").count("*[[:space:]]*") == 1
@@ -135,3 +135,57 @@ def test_the_kits_checkout_has_its_own_names() -> None:
 
     assert recipe.missing() == [f"myllmbox's recipe at {REF} ({HOME}/myllmbox/recipe)"]
     assert Path(recipe.folder) == HOME / "myllmbox" / "recipe"
+
+
+# Bash's [[:space:]] as the Spark's bash 5.2.21 (glibc) reads it, every code point checked there (Task 17 report): the C
+# locale's six ASCII characters, and in a UTF-8 locale these Unicode spaces as well. Neither class holds the other
+# characters Python calls white space (U+001C-U+001F, U+0085), nor the no-break spaces U+00A0, U+2007 and U+202F.
+UTF8_SPACES = "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2008\u2009\u200a\u2028\u2029\u205f\u3000"
+NEVER_SPACES = "\x1c\x1d\x1e\x1f\x85\xa0\u2007\u202f\u180e\u200b\ufeff"
+# Which class a bash started with these variables reads (checked there: LC_ALL, then LC_CTYPE, then LANG, an empty
+# value counting as unset; a name whose codeset is UTF-8 in any spelling).
+LOCALES = {
+    "lang-utf8": ({"LANG": "en_US.UTF-8"}, True),
+    "lang-c": ({"LANG": "C"}, False),
+    "none": ({}, False),
+    "lc-all-c-over-lc-ctype": ({"LC_ALL": "C", "LC_CTYPE": "en_US.UTF-8"}, False),
+    "lc-ctype-over-lang": ({"LC_CTYPE": "en_US.UTF-8", "LANG": "C"}, True),
+    "lc-ctype-c-over-lang": ({"LC_CTYPE": "C", "LANG": "en_US.UTF-8"}, False),
+    "empty-lc-all": ({"LC_ALL": "", "LC_CTYPE": "C", "LANG": "en_US.UTF-8"}, False),
+    "empty-lc-ctype": ({"LC_CTYPE": "", "LANG": "en_US.UTF-8"}, True),
+    "utf8-spelling": ({"LC_ALL": "en_US.utf8"}, True),
+    "c-utf8": ({"LC_ALL": "C.UTF-8"}, True),
+    "posix": ({"LC_ALL": "POSIX"}, False),
+}
+
+
+@pytest.mark.parametrize(("env", "utf8"), list(LOCALES.values()), ids=list(LOCALES))
+@pytest.mark.parametrize("char", list(UTF8_SPACES + NEVER_SPACES + " \t\n\v\f\r_"), ids=lambda c: f"U+{ord(c):04X}")
+def test_refuse_whitespace_reads_the_class_of_the_runs_locale(char: str, env: dict[str, str], utf8: bool) -> None:
+    # vm_start 1225 in the run's locale (Task 16 review, F2): a Unicode space is refused only under a UTF-8 locale
+    message = "vllm-myllmbox: SPARK_LLM_HOME must not contain whitespace (run.sh splits its Docker flags on it)"
+    text = f"/srv/spark{char}llm"
+    refused = char in " \t\n\v\f\r" or (utf8 and char in UTF8_SPACES)
+
+    if refused:
+        with pytest.raises(SparkLlmError) as raised:
+            refuse_whitespace(text, message, env)
+        assert str(raised.value) == message
+    else:
+        refuse_whitespace(text, message, env)
+
+
+def test_the_c_class_is_the_oracles_in_the_c_locale() -> None:
+    # every ASCII character but NUL, and the UTF-8 spaces as the bytes a C locale sees, against bash's own test
+    chars = [chr(code) for code in range(1, 128)] + list(UTF8_SPACES + NEVER_SPACES)
+    answers = oracle_calls([f'[[ "$T{i}" != *[[:space:]]* ]]' for i in range(len(chars))],
+                           {f"T{i}": f"a{char}b" for i, char in enumerate(chars)})  # fmt: skip
+
+    refused = [char for char, (status, _) in zip(chars, answers, strict=True) if status != 0]
+    assert refused == list("\t\n\v\f\r ")
+    for char in chars:
+        if char in refused:
+            with pytest.raises(SparkLlmError):
+                refuse_whitespace(f"a{char}b", "no", {"LC_ALL": "C"})
+        else:
+            refuse_whitespace(f"a{char}b", "no", {"LC_ALL": "C"})

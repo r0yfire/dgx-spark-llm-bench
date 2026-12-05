@@ -246,6 +246,30 @@ def test_run_input_env_and_cwd(tmp_path: Path) -> None:
     assert "SPARK_LLM_TEST_BASE" not in (tmp_path / "env2.txt").read_text()
 
 
+def test_run_reads_its_stdin_from_a_file_as_a_redirection_does(tmp_path: Path) -> None:
+    # `./run.sh "$cfg" > "$log" 2>&1 < /dev/null` (spark-llm.sh 1238): the program reads the file, here /dev/null
+    commands = SubprocessCommands(PATH_ONLY)
+    log, notes, ran = tmp_path / "run.log", tmp_path / "notes.txt", tmp_path / "ran"
+    notes.write_text("from the file\n")
+    script = "if [ /dev/stdin -ef /dev/null ]; then echo null; fi; cat"
+
+    assert commands.run(["sh", "-c", script], input_file=Path("/dev/null"), log=log) == 0
+    assert log.read_text() == "null\n"
+    commands.run(["sh", "-c", script], input_file=notes, log=log)
+    assert log.read_text() == "from the file\n"
+    # one it cannot open: the redirection's message where the program's stderr goes (the log here), status 1, and
+    # the program never runs
+    missing = tmp_path / "missing"
+    assert commands.run(["touch", str(ran)], input_file=missing, log=log, check=False) == 1
+    assert log.read_text() == f"{missing}: No such file or directory\n" and not ran.exists()
+    with pytest.raises(CommandFailed) as raised:
+        commands.run(["touch", str(ran)], input_file=missing, log=log)
+    assert (raised.value.returncode, raised.value.shown) == (1, True)
+    with pytest.raises(ValueError, match="not both"):
+        commands.run(["cat"], input="x", input_file=notes)
+    assert not ran.exists()
+
+
 def test_run_refuses_a_missing_folder_before_starting(tmp_path: Path) -> None:
     commands = SubprocessCommands(PATH_ONLY)
     touch = ["touch", str(tmp_path / "ran")]

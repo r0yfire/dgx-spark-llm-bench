@@ -239,6 +239,7 @@ class VllmFlash(Engine):
         refuse_whitespace(
             f"{ctx.paths.home}{source}",
             f"{self.name}: SPARK_LLM_HOME must not contain whitespace (serve.sh splits its Docker flags on it)",
+            settings.env,
         )
         name = self.container_name(build)
         argv = [

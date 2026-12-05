@@ -172,6 +172,15 @@ def test_the_run_commands_give_children_the_held_lock_once_it_is_held() -> None:
                     Environment({"PATH": "/bin"})]  # fmt: skip
 
 
+def test_the_run_commands_pass_a_runs_stdin_file_on() -> None:
+    inner = FakeCommands()
+    commands = app.LockedRunCommands(inner, Environment({"PATH": "/usr/bin"}))
+
+    commands.run(["./run.sh", "cfg"], input_file=Path("/dev/null"), check=False)
+
+    assert [(call.argv, call.input_file) for call in inner.runs] == [(["./run.sh", "cfg"], Path("/dev/null"))]
+
+
 def test_every_commands_wrapper_takes_the_ports_whole_signature() -> None:
     # A wrapper that drops an option (the parity harness's GuardedCommands did, Task 10 and 11) would answer a query
     # differently from the adapter it wraps: each takes and passes on every option of the port.

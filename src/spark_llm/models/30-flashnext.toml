@@ -136,3 +136,8 @@ revision = "572e216abdc523306fa9e1ded741b26b59d1169e"
 folder = "flashnext-abl-hibrid48"
 served = "Qwen3.8-Flash-Next-Uncensored"
 disk_gb = 165  # 105 GB of hibrid48, the image (25 GB), the kit's table map and caches (~31 GB)
+
+[models.builds.options]
+# The line of myllmbox's recipe.yaml (at the kit's pinned commit) that names the model the kit was made for; the
+# recipe copy replaces it with this build's repo (spark-llm.sh vm_recipe, which matches it as a regular expression).
+recipe_model_line = "  model: nvidia/Qwen3.8-Flash-Next-FP4-Local"

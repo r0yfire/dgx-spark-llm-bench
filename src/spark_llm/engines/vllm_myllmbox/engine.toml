@@ -21,3 +21,8 @@ server = "myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d
 
 [paths]  # under the state folder
 folder = "myllmbox"  # recipe/ (the checkout), models/ (links to the model folders), cache/ (its table map, compile caches)
+
+[[options]]
+name = "recipe_model_line"  # the recipe's line naming the model the kit was made for, which the copy replaces (vm_recipe)
+type = "str"
+required = true

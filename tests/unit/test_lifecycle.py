@@ -833,7 +833,7 @@ def test_every_cleanup_level_refuses_at_stop_all_while_an_unwired_engine_may_run
 
 # ---------------------------------------------------------------- cleanup levels while engines are unwired (F7)
 
-UNWIRED = "polystrata, strata, tensorfold, vllm-myllmbox"
+UNWIRED = "polystrata, strata, tensorfold"
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])

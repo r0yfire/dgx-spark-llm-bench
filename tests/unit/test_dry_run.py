@@ -316,3 +316,16 @@ def test_dry_run_query_passes_every_option_on() -> None:
     first, second = inner.queries
     assert (first.input_file, first.show_stderr, first.timeout, first.show_stdout) == (stdin, True, 5.0, False)
     assert (second.show_stdout, second.stderr_to_stdout, second.show_stderr) == (True, True, False)
+
+
+def test_dry_run_prints_a_run_with_a_stdin_file_as_bash_run_does() -> None:
+    # The line is the argv (and its log); the stdin file is not shown, as no `run` of the oracle has one
+    inner, console = FakeCommands(), FakeConsole()
+    commands = DryRunCommands(inner, console)
+    null = Path("/dev/null")
+
+    assert commands.run(["env", "-C", "/r", "./run.sh", "cfg"], log=Path("/l/run.log"), input_file=null) == 0
+    assert console.lines == [ConsoleLine("info", "+ env -C /r ./run.sh cfg > /l/run.log")]
+    assert inner.calls == []
+    with pytest.raises(ValueError, match="not both"):
+        commands.run(["cat"], input="x", input_file=null)

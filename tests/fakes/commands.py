@@ -38,6 +38,7 @@ class RunCall:
     append: bool
     quiet: Quiet
     check: bool
+    input_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -95,9 +96,10 @@ class FakeCommands:
 
     With `files`, the MemoryFiles the other fakes of the test share, it acts on that machine: a query whose `cwd` is
     not a folder there fails as `cd` does (status 1, nothing scripted needed), a query whose `input_file` is not there
-    fails as a redirection does (status 1), a run raises what the real call raises, a run's log is created, truncated
-    or appended there with the scripted output, raising what the real calls raise when a folder is missing, and a
-    scripted run's `effect` changes it. Without it nothing is checked or written.
+    fails as a redirection does (status 1; a run's `input_file` is recorded and matched, never looked for), a run
+    raises what the real call raises, a run's log is created, truncated or appended there with the scripted output,
+    raising what the real calls raise when a folder is missing, and a scripted run's `effect` changes it. Without it
+    nothing is checked or written.
 
     A stream a query shows (`show_stdout`, `show_stderr`) is left out of its result, as with the real adapter, and,
     with `console` (the FakeConsole of the test), handed to it raw (`program_output`: "out" or "err", no newline
@@ -145,13 +147,15 @@ class FakeCommands:
         stderr: str = "",
         repeat: bool = False,
         effect: Callable[[], object] | None = None,
+        input_file: Path | None = None,
     ) -> None:
-        """Script one run of `argv` in `cwd` with `input` (in order, like `answer`): its exit status, the output a
-        log gets (`stdout` then `stderr`, with `files`) and its `effect`, called when the run is taken, before it
-        returns (what the program does to the machine: curl writing a file). As with the real adapter, a failing
-        run's CommandFailed has stderr "" and shown=True (the program's stderr went to the terminal or the log): code
-        that reads a failing program's stderr uses a query (`answer`)."""
-        self._runs.add((tuple(argv), cwd, input), (CommandResult(returncode, stdout, stderr), effect), repeat=repeat)
+        """Script one run of `argv` in `cwd` with `input` (or the file `input_file`) on stdin (in order, like `answer`):
+        its exit status, the output a log gets (`stdout` then `stderr`, with `files`) and its `effect`, called when the
+        run is taken, before it returns (what the program does to the machine: curl writing a file). As with the real
+        adapter, a failing run's CommandFailed has stderr "" and shown=True (the program's stderr went to the terminal
+        or the log): code that reads a failing program's stderr uses a query (`answer`)."""
+        key = (tuple(argv), cwd, _stdin(input, input_file))
+        self._runs.add(key, (CommandResult(returncode, stdout, stderr), effect), repeat=repeat)
 
     @property
     def queries(self) -> list[QueryCall]:
@@ -231,16 +235,18 @@ class FakeCommands:
         cwd: Path | None = None,
         env: Environment | None = None,
         input: str | None = None,
+        input_file: Path | None = None,
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
         check: bool = True,
     ) -> int:
         check_output_options(log, append, quiet)  # the adapter's own rules, before anything is recorded
-        self.calls.append(RunCall(list(argv), cwd, env, input, log, append, quiet, check))
+        stdin = _stdin(input, input_file)
+        self.calls.append(RunCall(list(argv), cwd, env, input, log, append, quiet, check, input_file))
         self._enter(cwd)
         before = self._open_log(log, append)
-        result, effect = self._runs.take((tuple(argv), cwd, input)) or (CommandResult(0, "", ""), None)
+        result, effect = self._runs.take((tuple(argv), cwd, stdin)) or (CommandResult(0, "", ""), None)
         if effect is not None:
             effect()
         if self._files is not None and log is not None and result.stdout + result.stderr:

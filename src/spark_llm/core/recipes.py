@@ -8,20 +8,40 @@ Core holds no recipe's value: the owner, the names, the repository, the commit a
 each engine passes for its own recipe, some from its declaration and some as constants of its own."""
 
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 from spark_llm.core.context import Ctx
 from spark_llm.core.downloads import Downloads
 from spark_llm.errors import SparkLlmError
 
-# Bash's [[:space:]] as the oracle's tests read it: space, tab, newline, vertical tab, form feed, carriage return.
-_WHITE_SPACE = re.compile(r"[ \t\n\v\f\r]")
+# Bash's [[:space:]], which depends on the locale (checked on the Spark's bash 5.2.21 and glibc, every code point): in
+# the C locale space, tab, newline, vertical tab, form feed and carriage return; in a UTF-8 locale also the Unicode
+# spaces below (not U+0085, nor the no-break spaces U+00A0, U+2007 and U+202F).
+_C_SPACE = re.compile(r"[ \t\n\v\f\r]")
+_UTF8_SPACE = re.compile(r"[ \t\n\v\f\r\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]")
 
 
-def refuse_whitespace(text: str, message: str) -> None:
+def ctype_locale(env: Mapping[str, str]) -> str:
+    """The locale whose character classes a bash started with `env` reads: LC_ALL, then LC_CTYPE, then LANG, the first
+    that is set and not empty, else C."""
+    return next((env[name] for name in ("LC_ALL", "LC_CTYPE", "LANG") if env.get(name)), "C")
+
+
+def is_utf8_locale(name: str) -> bool:
+    """Whether the locale `name` (`en_US.UTF-8`, `C.utf8`, `de_DE.UTF-8@euro`) names UTF-8 as its codeset."""
+    codeset = name.partition(".")[2].partition("@")[0]
+    return codeset.lower().replace("-", "") == "utf8"
+
+
+def refuse_whitespace(text: str, message: str, env: Mapping[str, str]) -> None:
     """`[[ "<text>" != *[[:space:]]* ]] || die "<message>"`: fail with `message` when `text` (the state folder, and the
-    model folder for vllm-flash) holds white space."""
-    if _WHITE_SPACE.search(text):
+    model folder for vllm-flash) holds white space, as bash's class has it in the locale the run's environment `env`
+    names (ctype_locale): the UTF-8 class for a UTF-8 locale, the C class otherwise. What the machine has is not
+    looked at: bash falls back to C for a locale the machine does not have, and reads a locale named without its
+    codeset by what it is there (listed: differences.toml, space-class-locale)."""
+    utf8 = is_utf8_locale(ctype_locale(env))
+    if (_UTF8_SPACE if utf8 else _C_SPACE).search(text):
         raise SparkLlmError(message)
 
 
