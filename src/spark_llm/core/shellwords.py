@@ -17,22 +17,38 @@ _SLASHES = re.compile(r"(/+)")
 _UNMATCHABLE = re.compile(r"\[:[A-Za-z]+:\]|\\")
 
 
+def _words(text: str) -> list[str]:
+    """`text` split as the default IFS splits an unquoted expansion: on runs of spaces, tabs and newlines."""
+    return [word for word in _IFS.split(text) if word]
+
+
+def _check(word: str) -> None:
+    """Refuse a word with a wildcard and a character class or a backslash, which fnmatch cannot read as bash does."""
+    if has_magic(word) and _UNMATCHABLE.search(word):
+        raise SparkLlmError(f"cannot expand the word '{word}' as bash would (a *_EXTRA value)")
+
+
+def check_words(text: str) -> None:
+    """Refuse `text` when shell_words would (a word with a wildcard and a character class or a backslash), from the
+    text alone: nothing is globbed or read. A start checks its engine's *_EXTRA text with it before anything is
+    stopped (core.lifecycle), so a word that cannot be passed on never takes the serving model down."""
+    for word in _words(text):
+        _check(word)
+
+
 def shell_words(ctx: Ctx, text: str) -> list[str]:
     """`text` as an unquoted `${VAR:-}` becomes arguments in the Bash script (`${LLAMA_EXTRA:-${TIEL_EXTRA:-}}`,
     `${VG_EXTRA:-}`): split on runs of spaces, tabs and newlines (the default IFS), and each word with a wildcard
     (`*`, `?`, `[`) replaced by the paths it names, as bash globs it (`_glob`), sorted as bash sorts them; a word that
     names nothing stays as it is. Quotes and braces in the text are plain characters, as in an expansion's words (no
     brace expansion after a parameter expansion). A word with a wildcard and a character class or a backslash is
-    refused rather than globbed differently (listed: differences.toml, extra-word-class-or-backslash)."""
+    refused rather than globbed differently (check_words; listed: differences.toml, extra-word-class-or-backslash)."""
     words: list[str] = []
-    for word in _IFS.split(text):
-        if not word:
-            continue
+    for word in _words(text):
         if not has_magic(word):
             words.append(word)
             continue
-        if _UNMATCHABLE.search(word):
-            raise SparkLlmError(f"cannot expand the word '{word}' as bash would (a *_EXTRA value)")
+        _check(word)
         found = _glob(ctx, word)
         words += sorted(found, key=collation_key) if found else [word]
     return words

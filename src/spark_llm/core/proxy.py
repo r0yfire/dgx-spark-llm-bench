@@ -10,9 +10,11 @@ from typing import ClassVar
 
 from spark_llm.core.allowlists import native_env
 from spark_llm.core.context import Ctx
+from spark_llm.core.engine import Identity
 from spark_llm.core.pythons import system_path
 from spark_llm.core.serving import show_log_tail
 from spark_llm.errors import EngineExited, SparkLlmError
+from spark_llm.ports import has_content
 
 # The package's byte copy of the oracle's auth-proxy.py. It keeps its name: the marker below is a piece of its
 # command line, and both tools find each other's proxies by it.
@@ -36,6 +38,17 @@ class KeyProxySidecar:
     def script(self) -> Path:
         """auth-proxy.py, the file the proxy runs (spark-llm.sh vg_proxy)."""
         return SCRIPT
+
+    def missing(self) -> list[str]:
+        """missing_for's item for the proxy (velogb10 1335, sglang 1352: the same line): `auth-proxy.py (beside this
+        script: <path>)` unless the script is there with something in it (`[ -s ]`)."""
+        script = self.script()
+        return [] if has_content(self._ctx.files, script) else [f"auth-proxy.py (beside this script: {script})"]
+
+    def identity(self, label: str) -> Identity:
+        """The proxy as a native process of its engine: its PID file, the marker its command line holds
+        (VG_PROXY_MARK) and `label`, the name native_stop and native_status say (`veloGB10's key proxy`)."""
+        return Identity(self.pid_file, self.MARKER, label)
 
     def sha256(self) -> str:
         """The SHA-256 of the script, as the run config records it (proxy_sha256)."""

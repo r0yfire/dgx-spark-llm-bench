@@ -92,6 +92,14 @@ def pythonpath_env(image_pythonpath: str) -> str:
     return f"PYTHONPATH={MOUNT}" + (f":{image_pythonpath}" if image_pythonpath else "")
 
 
+def key_gate_flags(ctx: Ctx, image_pythonpath: str) -> str:
+    """The key gate as one string of Docker flags, for a recipe script that splits its Docker flags on white space
+    (vf_start's DOCKER_EXTRA 1145, vm_recipe's docker_args 1197; engine map S9): the middleware's read-only mount, the
+    key by name only (copied from the script's environment) and PYTHONPATH with the image's own behind ours, in that
+    order: `-v $BASE/vllm-auth:/opt/spark-llm-auth:ro -e VLLM_API_KEY -e PYTHONPATH=/opt/spark-llm-auth${pp:+:$pp}`."""
+    return f"-v {auth_volume(ctx)} -e {KEY_VARIABLE} -e {pythonpath_env(image_pythonpath)}"
+
+
 def write_auth_module(ctx: Ctx) -> None:
     """vllm_auth_module: (re)write the middleware as `$BASE/vllm-auth/spark_llm_auth.py` (`mkdir -p`, then
     `cat >`). A start writes it before stopping what runs, and never under --dry-run."""

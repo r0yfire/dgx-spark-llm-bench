@@ -16,6 +16,7 @@ from spark_llm.errors import SparkLlmError
 from tests.fakes.http import HiddenKey
 from tests.unit.machine import HOME, Machine, machine, registry
 from tests.unit.oracle_shell import ORACLE, oracle_calls
+from tests.unit.test_allowlists import oracle_function
 
 KEY_FILE = HOME / ".api_key"
 STOCK = registry().resolve("qwen27b", "vllm")  # RedHatAI's NVFP4: the build that needs the correction
@@ -290,3 +291,16 @@ def test_config_fix_of_a_config_json_it_cannot_open_fails_with_its_name() -> Non
         vllm.config_fix(m.ctx, STOCK)
     assert str(raised.value) == f"cannot read {CONFIG}: Is a directory"
     assert m.console.lines == []
+
+
+@pytest.mark.parametrize("pythonpath", ["", "/workspace/lib"], ids=["none", "the-images"])
+def test_key_gate_flags_are_the_recipe_scripts_docker_flags(pythonpath: str) -> None:
+    # engine map S9: vf_start's DOCKER_EXTRA (1145) and vm_recipe's docker_args (1197) end with the same key gate, in
+    # one string: the middleware's read-only mount, the key by name, PYTHONPATH with the image's own behind ours.
+    gate = '-v $BASE/vllm-auth:/opt/spark-llm-auth:ro -e VLLM_API_KEY -e PYTHONPATH=/opt/spark-llm-auth${pp:+:$pp}"'
+    assert gate in oracle_function("vf_start") and gate in oracle_function("vm_recipe")
+    m = machine()
+    [(status, oracle)] = oracle_calls([f'BASE={HOME}; pp="$PP"; printf %s "{gate}'], {"PP": pythonpath})
+
+    assert status == 0
+    assert vllm.key_gate_flags(m.ctx, pythonpath) == oracle

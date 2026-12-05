@@ -64,14 +64,24 @@ class Containers:
         argv = ["docker", "inspect", "--type", "container", "-f", "{{.State.Running}}", name]
         return _captured(self._ctx.cmd.query(argv).stdout) == "true"
 
-    def check_running(self, name: str, *, remove: bool = False, cleanup: Callable[[], None] | None = None) -> None:
+    def check_running(
+        self,
+        name: str,
+        *,
+        remove: bool = False,
+        cleanup: Callable[[], None] | None = None,
+        restarts_allowed: int | None = None,
+    ) -> None:
         """wait_ready's liveness check of a container (spark-llm.sh 1435-1444): it runs, else EngineExited, whose tail
         is the container's last 60 log lines (show_logs). By default (vllm, llamacpp: 1435) the container is left in
-        place: `container <name> exited`, and no cleanup. With `remove` (vllm-myllmbox, sglang: 1438-1444) the
-        cleanup removes it, as `docker rm -f "$c" >/dev/null 2>&1 || true` does (silent, a failure ignored), then
-        runs `cleanup`, what else the engine stops (sglang's key proxy), and the message is `container <name> exited
-        (removed)`. It shows, removes and stops nothing itself (engine map G5, S7)."""
-        if self.running(name):
+        place: `container <name> exited`, and no cleanup. With `remove` (vllm-flash, vllm-myllmbox, sglang:
+        1437-1444) the cleanup removes it, as `docker rm -f "$c" >/dev/null 2>&1 || true` does (silent, a failure
+        ignored), then runs `cleanup`, what else the engine stops (sglang's key proxy), and the message is
+        `container <name> exited (removed)`. With `restarts_allowed` (vllm-flash: vf_alive 1159-1162, whose container
+        Docker restarts by its policy) a container that is restarting counts as running too, as long as Docker has
+        restarted it at most that many times (`restarted`). It shows, removes and stops nothing itself (engine map
+        G5, S7)."""
+        if self.running(name) if restarts_allowed is None else self.restarted(name, restarts_allowed):
             return
 
         def show_tail() -> None:
@@ -85,6 +95,16 @@ class Containers:
         if remove:
             raise EngineExited(f"container {name} exited (removed)", show_tail, removed)
         raise EngineExited(f"container {name} exited", show_tail, cleanup)
+
+    def restarted(self, name: str, at_most: int) -> bool:
+        """vf_alive: container `name` is running or restarting (its first and last words of `state`), restarted at
+        most `at_most` times (`[ "${s##* }" -le N ]`: a count that is not a whole number is not); a container Docker
+        cannot inspect is not."""
+        state = self.state(name)
+        if not state:
+            return False
+        status, count = state.split(" ")[0], state.split(" ")[-1]
+        return status in ("running", "restarting") and count.isascii() and count.isdigit() and int(count) <= at_most
 
     def state(self, name: str) -> str:
         """Container `name`'s status and restart count, as `docker inspect --type container -f '{{.State.Status}}

@@ -20,7 +20,6 @@ from spark_llm.core.engine import (
     weights_missing,
 )
 from spark_llm.core.proxy import KeyProxySidecar
-from spark_llm.ports import has_content
 from spark_llm.schema import Build
 
 PROXY_LABEL = "SGLang's key proxy"
@@ -67,13 +66,10 @@ class SGLang(Engine):
 
     def missing(self, build: Build) -> list[str]:
         """missing_for: the weights, the image and auth-proxy.py (no python3 item, unlike veloGB10's)."""
-        script = self.proxy().script()
         found = weights_missing(self.ctx, self.model_dir(build))
         if not Containers(self.ctx).image_present(self.image()):
             found.append(f"image {self.image()}")
-        if not has_content(self.ctx.files, script):
-            found.append(f"auth-proxy.py (beside this script: {script})")
-        return found
+        return found + self.proxy().missing()
 
     def install(self, build: Build) -> None:
         """sg_install: `Image <image> already pulled`, or `run docker pull <image>`."""
@@ -155,7 +151,7 @@ class SGLang(Engine):
         return {self.image(): "pulled"}
 
     def proxy_identity(self) -> Identity:
-        return Identity(self.proxy().pid_file, KeyProxySidecar.MARKER, PROXY_LABEL)
+        return self.proxy().identity(PROXY_LABEL)
 
     def identities(self) -> list[Identity]:
         return [self.proxy_identity()]

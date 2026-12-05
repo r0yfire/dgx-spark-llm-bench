@@ -16,7 +16,6 @@ from spark_llm.core.proxy import KeyProxySidecar
 from spark_llm.core.pythons import system_python3
 from spark_llm.core.serving import answered, probe_host, show_log_tail
 from spark_llm.errors import EngineExited
-from spark_llm.ports import has_content
 from spark_llm.schema import Build
 
 LABEL = "veloGB10"
@@ -52,6 +51,10 @@ class VeloGB10(Engine):
         """VG_PORT, as text."""
         return self.setting("VG_PORT")
 
+    def extra(self) -> str:
+        """`${VG_EXTRA:-}`: more server arguments, as text."""
+        return self.variable("VG_EXTRA")
+
     def prefix_cache(self) -> str:
         return self.setting("VG_PREFIX_CACHE")
 
@@ -64,7 +67,7 @@ class VeloGB10(Engine):
         )
 
     def proxy_identity(self) -> Identity:
-        return Identity(self.proxy().pid_file, KeyProxySidecar.MARKER, PROXY_LABEL)
+        return self.proxy().identity(PROXY_LABEL)
 
     def log(self, build: Build) -> Path:
         """The engine's log: logs/velogb10-<model>.log."""
@@ -81,14 +84,10 @@ class VeloGB10(Engine):
 
     def missing(self, build: Build) -> list[str]:
         """missing_for: the weights, the release, auth-proxy.py and the python3 it runs on."""
-        files = self.ctx.files
-        folder = self.model_dir(build)
-        script = self.proxy().script()
-        found = weights_missing(self.ctx, folder)
-        if not files.is_executable(self.binary):
+        found = weights_missing(self.ctx, self.model_dir(build))
+        if not self.ctx.files.is_executable(self.binary):
             found.append(f"veloGB10 {self.version}")
-        if not has_content(self.ctx.files, script):
-            found.append(f"auth-proxy.py (beside this script: {script})")
+        found += self.proxy().missing()
         if system_python3(self.ctx) is None:
             found.append("python3 (auth-proxy.py runs on it)")
         return found
@@ -132,7 +131,7 @@ class VeloGB10(Engine):
             "--model-dir", str(self.model_dir(build)), "--host", "127.0.0.1", "--port", self.port(),
             "--max-seq-len", prepared.context, "--max-batch", "1", "--mtp", "auto", "--ple-ram", "auto",
             "--prefix-cache", self.prefix_cache(), "--served-model-name", build.served, "--no-update-check",
-            *self.words(self.variable("VG_EXTRA")),
+            *self.words(self.extra()),
         ]  # fmt: skip
         NativeServer(ctx, self.engine_identity()).launch(argv, env=native_env(ctx.settings.env), log=self.log(build))
         proxy.start()
@@ -178,7 +177,7 @@ class VeloGB10(Engine):
             "served_ctx": self.served_ctx(),
             "engine_port": f"127.0.0.1:{self.port()}",
             "proxy_sha256": self.proxy().sha256(),
-            "extra": self.variable("VG_EXTRA"),
+            "extra": self.extra(),
         }
 
     def stop(self) -> None:

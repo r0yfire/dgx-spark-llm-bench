@@ -16,6 +16,7 @@ from spark_llm.core.context import Ctx
 from spark_llm.core.downloads import Downloads, make_dirs
 from spark_llm.core.engine import Engine, Prepared, UnwiredEngine
 from spark_llm.core.serving import wait_ready
+from spark_llm.core.shellwords import check_words
 from spark_llm.core.state import ActiveState
 from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.ports import Quiet
@@ -100,10 +101,11 @@ class Lifecycle:
         """start_model, in the oracle's order: resolve, check_bind, the engine's context (its CTX checks), Docker for
         a docker engine, every engine's settings check in registry order, the missing files and the model's
         arguments, then the verdict: a real run fails on anything missing, before stopping what serves; a dry run
-        says it and goes on. Then the state folders and, in a real run only, the lock, the key and the engine's
-        prepare step; stop_all; a dry run previews the start and ends there; a real run launches, waits for the
-        server (its liveness checked each round, the key check after), runs the engine's after-ready check and
-        writes the active state."""
+        says it and goes on. A word of the engine's *_EXTRA text that cannot be expanded as bash would is refused
+        next, in both modes (shellwords.check_words; the oracle globs it after stop_all). Then the state folders and,
+        in a real run only, the lock, the key and the engine's prepare step; stop_all; a dry run previews the start
+        and ends there; a real run launches, waits for the server (its liveness checked each round, the key check
+        after), runs the engine's after-ready check and writes the active state."""
         ctx = self.ctx
         dry_run = ctx.settings.dry_run
         build = ctx.registry.resolve(model, engine_name)
@@ -117,6 +119,7 @@ class Lifecycle:
         missing = engine.missing(build)
         prepared = Prepared(context, engine.model_args(build))
         self._verdict(build, missing)
+        check_words(engine.extra())  # a *_EXTRA word it cannot pass on as bash would: refused before any stop
         make_dirs(ctx)
         if not dry_run:
             self._take_lock()

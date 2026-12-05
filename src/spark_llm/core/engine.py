@@ -175,6 +175,12 @@ class Engine(ABC):
         """`text` as the unquoted words the Bash script passes (shell_words)."""
         return shell_words(self.ctx, text)
 
+    def extra(self) -> str:
+        """The engine's *_EXTRA text, more server arguments as the user wrote them (`${VG_EXTRA:-}`), which its start
+        passes on as words (`words`); "" for an engine that takes none. A start refuses a word of it that cannot be
+        expanded as bash would before anything is stopped (Lifecycle.start, shellwords.check_words)."""
+        return ""
+
     # ---------------------------------------------------------------- the contract
 
     def check_settings(self, target: Build) -> None:

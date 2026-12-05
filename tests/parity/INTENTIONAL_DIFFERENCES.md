@@ -42,7 +42,7 @@ Tolerated, on the bash side, only in `aider-run` cases: `tree "{SIDE}/tmp/tmp.??
 
 ## lock-held-env
 
-While the package holds the benchmark lock (install, start), every program it runs with the run's own environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a spark-llm run started under it does not wait for its own lock; the oracle has no lock. A program the package gives an explicit environment gets it exactly as given, with no SPARK_LLM_LOCK_HELD: native servers and recipe scripts their allow-listed environments, and the vLLM docker run the run's own environment plus VLLM_API_KEY. Tolerated: that one variable's name, on the package's program runs only, in a real install or start only (the runs that hold the lock; each benchmark's task adds its actions, Tasks 21-23): a stop, a status, a cleanup or a dry run that passed it on is reported.
+While the package holds the benchmark lock (install, start), every program it runs with the run's own environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a spark-llm run started under it does not wait for its own lock; the oracle has no lock. A program the package gives an explicit environment gets it exactly as given, with no SPARK_LLM_LOCK_HELD: native servers and recipe scripts their allow-listed environments (serve.sh's checked by tests/unit/test_engine_vllm_flash.py), and the vLLM docker run the run's own environment plus VLLM_API_KEY. Tolerated: that one variable's name, on the package's program runs only, in a real install or start only (the runs that hold the lock; each benchmark's task adds its actions, Tasks 21-23): a stop, a status, a cleanup or a dry run that passed it on is reported.
 
 Tolerated, on the package side, only in real `install` and `start` cases: `env_names {"kind": "exec", "pattern": "^SPARK_LLM_LOCK_HELD$"}`.
 
@@ -78,7 +78,7 @@ Tolerated: nothing (the cases avoid it).
 
 ## extra-word-class-or-backslash
 
-An *_EXTRA word (LLAMA_EXTRA, TIEL_EXTRA, VG_EXTRA) with a wildcard and a bash character class (`[[:digit:]]*`) or a backslash (`x\*`) is globbed by the oracle's unquoted expansion; fnmatch cannot read either as bash does, so the package refuses the word: `error: cannot expand the word '<word>' as bash would (a *_EXTRA value)`, status 1, before anything is stopped. Nothing is tolerated: no variant uses one.
+An *_EXTRA word (LLAMA_EXTRA, TIEL_EXTRA, VLLM_EXTRA, QWEN_EXTRA, VG_EXTRA, SG_EXTRA; TF_EXTRA once Task 18 wires tensorfold) with a wildcard and a bash character class (`[[:digit:]]*`) or a backslash (`x\*`) is globbed by the oracle's unquoted expansion in its start function, after stop_all; fnmatch cannot read either as bash does, so the package refuses the word: `error: cannot expand the word '<word>' as bash would (a *_EXTRA value)`, status 1, in a real run and a dry run alike, after the missing-files verdict (said, in a dry run) and before anything is stopped or written (Lifecycle.start, shellwords.check_words): the serving model keeps serving. Nothing is tolerated: no variant uses one.
 
 Tolerated: nothing (the cases avoid it).
 
@@ -115,6 +115,12 @@ Tolerated: nothing (the cases avoid it).
 ## file-error-message
 
 Where a file the run must make, write or remove cannot be (a file where {BASE}/logs should be, a folder at a PID file's path, a read-only state folder, a full disk), the oracle prints the failing tool's own line (`mkdir: cannot create directory '<path>': File exists`, `rm: cannot remove '<path>': Is a directory`, or bash's redirection error) and set -e ends it, status 1; the package prints `error: <reason>: <path>` (Python's reason for the OSError: `error: File exists: <BASE>/logs`), status 1, never a traceback, after the same changes as the oracle up to that point. Nothing is tolerated: no scenario holds such a tree.
+
+Tolerated: nothing (the cases avoid it).
+
+## fp8-index-unreadable
+
+After the fp8 conversion, the oracle's vf_install checks the converted index with `python3 -c` (spark-llm.sh 1130); an index that program cannot read (not there, not JSON, not an object holding a weight_map, a weight_map whose names are not text) makes python3 print its traceback on stderr before the install dies with `error: the converted index names no fp8 weight scales: the conversion did not take`, status 1. The package reads the index itself and dies with the same line and status, without the traceback; an index it reads and that names no scale gives the same line on both sides. Nothing is tolerated: the world's converter writes an index that names one.
 
 Tolerated: nothing (the cases avoid it).
 

@@ -426,3 +426,32 @@ def test_check_running_with_remove_removes_the_container_after_its_logs_then_cle
     assert m.console.lines == [ConsoleLine("out", "loading\n")]
     assert m.commands.runs == [RunCall(rm, None, None, None, None, False, Quiet.ALL, False)]
     assert events == (["rm", "engine"] if engine_cleanup else ["rm"])
+
+
+# vf_alive's docker, replaced: it prints STATE (the container's status and restart count) and exits RC.
+VF_PRELUDE = 'docker(){ [ -n "${STATE:-}" ] && printf "%s\\n" "$STATE"; return "${RC:-0}"; }'
+VF_STATES = ["running 0", "running 2", "running 3", "restarting 1", "restarting 2", "restarting 3", "exited 0",
+             "created 0", "gone"]  # fmt: skip
+
+
+@pytest.mark.parametrize("state", VF_STATES)
+def test_check_running_with_restarts_allowed_is_vf_alive(state: str) -> None:
+    # vllm-flash (spark-llm.sh 1159-1162, 1437): running or being restarted by its restart policy, at most twice; a
+    # container docker cannot inspect is gone. Gone: its logs, then removed (silently), `container <c> exited
+    # (removed)`.
+    m = machine()
+    inspect = ["docker", "inspect", "--type", "container", "-f", "{{.State.Status}} {{.RestartCount}}", "llm-x"]
+    gone = state == "gone"
+    m.commands.answer(inspect, "" if gone else f"{state}\n", returncode=1 if gone else 0)
+    [(status, _)] = oracle_calls(["vf_alive llm-x"], {"STATE": "" if gone else state, "RC": "1" if gone else "0"},
+                                 prelude=VF_PRELUDE)  # fmt: skip
+
+    if status == 0:
+        Containers(m.ctx).check_running("llm-x", remove=True, restarts_allowed=2)
+    else:
+        with pytest.raises(EngineExited) as raised:
+            Containers(m.ctx).check_running("llm-x", remove=True, restarts_allowed=2)
+        assert raised.value.message == "container llm-x exited (removed)"
+        assert raised.value.cleanup is not None
+    assert [call.argv for call in m.commands.queries] == [inspect]  # never {{.State.Running}}
+    assert state.split()[0] in ("running", "restarting") or status != 0

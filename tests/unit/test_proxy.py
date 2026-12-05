@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from spark_llm.core.allowlists import native_env
+from spark_llm.core.engine import Identity
 from spark_llm.core.proxy import SCRIPT, KeyProxySidecar
 from spark_llm.core.pythons import PACKAGE_BIN
 from spark_llm.errors import EngineExited, SparkLlmError
@@ -207,3 +208,24 @@ def test_parity_normalizes_the_package_copy_to_the_oracles_path(tmp_path: Path) 
     assert trace.Tokens.of(package_side).normalize(argv) == "python3 -I -u {REPO}/auth-proxy.py --listen 0.0.0.0:8000"
     oracle_argv = f"python3 -I -u {oracle_side.repo / 'auth-proxy.py'} --listen 0.0.0.0:8000"
     assert trace.Tokens.of(oracle_side).normalize(oracle_argv) == trace.Tokens.of(package_side).normalize(argv)
+
+
+@pytest.mark.parametrize("state", ["there", "empty", "absent"])
+def test_proxy_missing_is_missing_fors_item(state: str) -> None:
+    # missing_for 1335 (velogb10) and 1352 (sglang), the same line (engine map S1): `[ -s "$(vg_proxy)" ] || echo
+    # "auth-proxy.py (beside this script: $(vg_proxy))"`
+    proxy, m = sidecar()
+    if state != "absent":
+        m.files.add_file(SCRIPT, b"" if state == "empty" else (ORACLE / "auth-proxy.py").read_bytes())
+    item = '[ -s "$(vg_proxy)" ] || echo "auth-proxy.py (beside this script: $(vg_proxy))"'
+    lines = (ORACLE / "spark-llm.sh").read_text().splitlines()
+    assert [line.strip().removesuffix(" ;;") for line in lines if 'echo "auth-proxy.py' in line] == [item, item]
+    assert proxy.missing() == ([] if state == "there" else [f"auth-proxy.py (beside this script: {SCRIPT})"])
+
+
+def test_proxy_identity_is_its_pid_file_the_marker_and_the_label() -> None:
+    # the PID file the proxy's native_launch writes, VG_PROXY_MARK, and the name native_stop and native_status say
+    proxy, _ = sidecar()
+
+    label = "veloGB10's key proxy"
+    assert proxy.identity(label) == Identity(PID_FILE, "auth-proxy.py --listen", label)
