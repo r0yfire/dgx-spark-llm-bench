@@ -490,4 +490,14 @@ def test_a_recorded_scenario_runs_every_action_with_its_owner(recorded: tuple[Pa
                 assert f"{RECORDED}-default-{action}-{model}-{engine}-{mode}-en_US.UTF-8" in ids
     actions = {case.action for case in found}
     assert actions >= {"status", "stop", "cleanup", "speed", "parity", "cybench-setup", "cybench-run", "aider-run"}
-    assert [case.id for case in found if case.owner in cases.LANDED] == [f"{RECORDED}-default-list-real-en_US.UTF-8"]
+    landed_builds = ["cybertiel-llamacpp", "cybertiel-q8-llamacpp", "flashnext-llamacpp", "flashnext-abl-llamacpp",
+                     "flashnext-abl-velogb10"]  # fmt: skip
+    assert [case.id for case in found if case.owner in cases.LANDED] == [
+        f"{RECORDED}-default-list-real-en_US.UTF-8",
+        f"{RECORDED}-default-stop-real-en_US.UTF-8",
+        f"{RECORDED}-default-stop-dry-en_US.UTF-8",
+        *(f"{RECORDED}-default-{action}-{build}-{mode}-en_US.UTF-8"
+          for action in ("start", "install") for build in landed_builds for mode in ("real", "dry")),
+        f"{RECORDED}-default-cleanup-stop-real-en_US.UTF-8",
+        f"{RECORDED}-default-cleanup-stop-dry-en_US.UTF-8",
+    ]  # fmt: skip

@@ -7,8 +7,9 @@ import locale
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from typing import NoReturn
 
-from spark_llm import __version__
+from spark_llm import __version__, app
 from spark_llm.adapters import (
     DryRunCommands,
     DryRunFiles,
@@ -19,8 +20,11 @@ from spark_llm.adapters import (
     TerminalConsole,
     UrllibHttp,
 )
+from spark_llm.core.context import Ctx
+from spark_llm.core.lock import BenchLock
 from spark_llm.environment import Environment
-from spark_llm.errors import SparkLlmError, UsageError
+from spark_llm.errors import CommandFailed, SparkLlmError, UsageError
+from spark_llm.paths import StatePaths
 from spark_llm.ports import Clock, Commands, Console, Files, Http, Processes
 from spark_llm.registry import Registry
 from spark_llm.settings import Settings
@@ -78,14 +82,42 @@ def collation_name(env: Mapping[str, str]) -> str:
     return "C"
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse with the command line's one error format: a usage error is a UsageError (`error: <message>`, exit
+    2), not argparse's usage line and `<prog>: error:`. Subcommands' parsers are of this class too."""
+
+    def error(self, message: str) -> NoReturn:
+        raise UsageError(message)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    """The commands (design, Command line), the global options before the command (`spark-llm --dry-run install M
+    --engine E`)."""
+    parser = _Parser(
         prog=PROG, description="Install, serve, benchmark and clean up open-weight models on an NVIDIA DGX Spark."
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("-y", "--yes", action="store_true", help="no confirmations")
+    parser.add_argument("--dry-run", action="store_true", help="print what would run, change nothing")
+    parser.add_argument(
+        "--no-wait", action="store_true", help="fail at once when the benchmark lock is held, instead of waiting"
+    )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     listing = commands.add_parser("list", help="models and the engines each one runs on")
     listing.set_defaults(handler=_list)
+    for name, verb, handler in (
+        ("install", "download the weights and the engine of", _install),
+        ("start", "(re)start", _start),
+    ):
+        command = commands.add_parser(name, help=f"{verb} MODEL, on its first engine unless --engine names another")
+        command.add_argument("model", metavar="MODEL")
+        command.add_argument("--engine", metavar="E")
+        command.set_defaults(handler=handler)
+    commands.add_parser("stop", help="stop every model server").set_defaults(handler=_stop)
+    commands.add_parser("status", help="servers, the active model, memory and disk").set_defaults(handler=_status)
+    cleanup = commands.add_parser("cleanup", help="stop servers, remove images, weights, or everything")
+    cleanup.add_argument("level", metavar="LEVEL", nargs="?", help="stop, containers, weights or all")
+    cleanup.set_defaults(handler=_cleanup)
     return parser
 
 
@@ -94,6 +126,60 @@ def _list(_args: argparse.Namespace) -> int:
     for line in Registry.load().list_lines():
         print(line)
     return 0
+
+
+def _context(args: argparse.Namespace) -> tuple[Ctx, app.LockedRunCommands]:
+    """The run's context: its settings (built only now, so --help and --version need no state folder), its adapters
+    as the run uses them, and its commands, which give children the lock once it is held."""
+    settings = Settings.from_env(args.env, yes=args.yes, dry_run=args.dry_run)
+    ports = for_run(settings, args.ports(settings))
+    commands = app.LockedRunCommands(ports.commands, Environment.inherit(settings.env))
+    ports = dataclasses.replace(ports, commands=commands)
+    return Ctx.build(settings, StatePaths(settings.home), ports, Registry.load()), commands
+
+
+def _locked(args: argparse.Namespace) -> tuple[Ctx, BenchLock]:
+    """A run that takes the benchmark lock (install, start): the lock records its command line."""
+    ctx, commands = _context(args)
+    lock = BenchLock(ctx, [PROG, *args.argv], wait=not args.no_wait)
+    commands.hold(lock)
+    return ctx, lock
+
+
+def _install(args: argparse.Namespace) -> int:
+    ctx, lock = _locked(args)
+    try:
+        app.lifecycle(ctx, lock=lock).install(args.model, args.engine)
+    finally:
+        lock.release()
+    return 0
+
+
+def _start(args: argparse.Namespace) -> int:
+    ctx, lock = _locked(args)
+    try:
+        app.lifecycle(ctx, lock=lock).start(args.model, args.engine)
+    finally:
+        lock.release()
+    return 0
+
+
+def _stop(args: argparse.Namespace) -> int:
+    # Never takes the lock: a wedged server can always be stopped, even while a benchmark runs.
+    ctx, _ = _context(args)
+    app.lifecycle(ctx).stop_all()
+    return 0
+
+
+def _status(args: argparse.Namespace) -> int:
+    ctx, _ = _context(args)
+    app.lifecycle(ctx).status()
+    return 0
+
+
+def _cleanup(args: argparse.Namespace) -> int:
+    ctx, _ = _context(args)
+    return app.lifecycle(ctx).cleanup(args.level)
 
 
 def _dispatch(args: argparse.Namespace) -> int:
@@ -126,15 +212,24 @@ def main(
     nowhere else) and `ports` builds its adapters (default real_ports); a handler finds them as `args.env` and
     `args.ports`."""
     _set_collation(env)
+    arguments = sys.argv[1:] if argv is None else list(argv)
     parser = build_parser()
     try:
-        args = parser.parse_args(argv)
-    except SystemExit as exc:  # --help, --version and argparse's own usage errors (status 2)
-        return exc.code if isinstance(exc.code, int) else 0
-    args.env = os.environ if env is None else env
-    args.ports = real_ports if ports is None else ports
-    try:
+        try:
+            args = parser.parse_args(arguments)
+        except SystemExit as exc:  # --help and --version, which print and end the parse
+            return exc.code if isinstance(exc.code, int) else 0
+        args.argv = arguments
+        args.env = os.environ if env is None else env
+        args.ports = real_ports if ports is None else ports
         return _dispatch(args)
+    except CommandFailed as exc:
+        # A failed program ends the run as `set -e` ends the oracle: with its own status and only its own message,
+        # printed here when it was captured and nobody has seen it yet.
+        if exc.stderr and not exc.shown:
+            sys.stderr.write(exc.stderr)
+            sys.stderr.flush()
+        return exc.returncode
     except SparkLlmError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return exc.exit_code

@@ -76,10 +76,27 @@ def test_memory_files_glob_spans_levels() -> None:
     ]
 
 
-@pytest.mark.parametrize("pattern", ["", "/abs/*", "a//b", "../*", "./*", "[^a]*", "a\\*"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "", "/abs/*", "a//b", "../*", "./*", "[^a]*", "a\\*",
+        # a bash character class: fnmatch reads `[[:digit:]]` as the set `[[:digt]` followed by `]` (Checkpoint 1, F9)
+        "shard-[[:digit:]].gguf", "*[[:alpha:]]", "x[![:space:]]",
+        # brace expansion, which the shell does before globbing and fnmatch never does
+        "model-{1,2}.gguf", "{a,b}/*", "part-{01..04}",
+    ],
+)  # fmt: skip
 def test_memory_files_glob_refuses_patterns_the_shell_would_read_differently(pattern: str) -> None:
     with pytest.raises(ValueError, match="pattern"):
         MemoryFiles().glob(Path("/m"), pattern)
+
+
+@pytest.mark.parametrize("pattern", ["{literal}", "a{b", "c}d", "a:b", "x[:"])
+def test_memory_files_glob_takes_braces_and_colons_that_expand_nothing(pattern: str) -> None:
+    files = MemoryFiles()
+    files.add_file(Path("/m") / pattern)
+
+    assert files.glob(Path("/m"), pattern) == [Path("/m") / pattern]
 
 
 def test_memory_files_symlinks_have_shell_test_semantics() -> None:

@@ -60,3 +60,28 @@ file, on the oracle's side: an added `tmp.` plus mktemp's ten random characters 
 [difference.tolerates]
 side = "bash"
 tree = ["{SIDE}/tmp/tmp.??????????"]
+
+[[difference]]
+id = "lock-held-env"
+reason = """While the package holds the benchmark lock (install, start), every program it runs with the run's own \
+environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a spark-llm run started under it does \
+not wait for its own lock; the oracle has no lock. Native servers and recipe scripts get their allow-listed \
+environments exactly as before. Tolerated: that one variable's name, on the package's program runs only."""
+[difference.tolerates]
+side = "package"
+env_names = [{ kind = "exec", pattern = '^SPARK_LLM_LOCK_HELD$' }]
+
+[[difference]]
+id = "empty-key-file-mode"
+reason = """When the key file exists but is empty, the oracle's ensure_key writes the new key into it with a \
+redirection (`( umask 077; python3 -c ... > "$KEYFILE" )`), which keeps the file's own mode (a 644 file stays \
+readable by everyone, with the key in it); the package's ApiKey.ensure writes it with mode 600, as every new key \
+file gets. Nothing is tolerated: no scenario holds an empty key file (each that has one holds a key, or none)."""
+[difference.tolerates]
+
+[[difference]]
+id = "need-docker-user-unset"
+reason = """With USER unset and a Docker that does not answer, the oracle stops at `USER: unbound variable` (set -u, \
+in need_docker's message; bash's own status, 127), where the package prints `error: cannot talk to Docker (is  in the \
+docker group?)` with status 1. Nothing is tolerated: every case runs with USER set (harness.case_env)."""
+[difference.tolerates]

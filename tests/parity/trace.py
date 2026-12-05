@@ -13,9 +13,10 @@ Record kinds (canonical form, every value normalized):
   http    {"kind", "method", "url", "auth", "content_type", "body", "timeout", "proxy"}: a request to the model server.
   sleep   {"kind", "seconds"}.
 
-Placeholders: {BASE} {HOME} {WORK} {REPO} {SIDE} (the side's folders), {KEY} (its API key), {HOSTIP} (the host's
-address in the world), {TS} (the world's clock in any of the oracle's formats), {PID:token} and {START:token} (the
-harness's dummy processes). The package's own copy of auth-proxy.py (spark_llm/core/data/auth-proxy.py) shows as the
+Placeholders: {BASE} {HOME} {WORK} {REPO} {SIDE} (the side's folders), {STUBS} (the harness's stub core folder,
+tests/parity/stubs, which the stub nodes a world effect writes name), {KEY} (its API key), {HOSTIP} (the host's address
+in the world), {TS} (the world's clock in any of the oracle's formats), {PID:token} and {START:token} (the harness's
+dummy processes). The package's own copy of auth-proxy.py (spark_llm/core/data/auth-proxy.py) shows as the
 oracle's, {REPO}/auth-proxy.py: the one path where the two tools name the same file differently.
 """
 
@@ -57,6 +58,9 @@ class Tokens:
     ) -> Tokens:
         values = {value: name for name, value in side.placeholders().items()}
         values[str(side.root / "machine")] = ""  # the machine overlay (bash_runner.sh): its paths are the machine's
+        # The stub core a stub node sources: under the package side's {REPO} (the repository root) but not the oracle
+        # side's (tests/oracle), so it gets a placeholder of its own on both sides; longest first, it wins over {REPO}.
+        values[str(materialize.STUB_CORE.parent)] = "{STUBS}"
         values[str(PACKAGE_PROXY)] = "{REPO}/auth-proxy.py"  # the package's copy, named as the oracle names its own
         if key:
             values[key] = "{KEY}"
@@ -254,4 +258,10 @@ def _shown(path: str, item: materialize.Item, tokens: Tokens) -> dict[str, objec
             shown[name] = (
                 tokens.pid_file(value) if name == "content" and path.endswith(".pid") else tokens.normalize(value)
             )
+    if isinstance(shown.get("content"), str):
+        # A file whose bytes are compared needs no size: equal normalized bytes are the same file, and any difference
+        # in them shows in the content. Its raw size would not compare: a file naming the case folder is longer by
+        # the folder name's length on the package side (`package`, the oracle's is `bash`). A file too large to read
+        # (materialize.SMALL) is compared by its raw size alone.
+        del shown["size"]
     return shown

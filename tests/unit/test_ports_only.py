@@ -128,6 +128,12 @@ ALLOWED = (
     Allowed("cli.py", None, "the composition root: builds the adapters, takes os.environ once, prints `error:` lines"),
     Allowed("core/data/*.py", None, "standalone scripts the package runs as programs (auth-proxy.py), never imports"),
     Allowed(
+        "app.py",
+        frozenset({"importlib.import_module"}),
+        "finds each engine's class by its folder (spark_llm.engines.<folder>.engine, design: discovery by folder): "
+        "only modules under src/spark_llm/engines/, which this scan reads as files",
+    ),
+    Allowed(
         "registry.py",
         frozenset({"importlib.resources", "path-io"}),
         "reads the package's own declaration files (package data, through importlib.resources), never the machine",

@@ -52,10 +52,16 @@ noauth_status(){
 
 
 def render(lines: list[ConsoleLine], error: str | None = None) -> str:
-    """The package's console lines as the terminal shows them (say is bold), stdout and stderr in order, and the error
-    line cli prints: what the oracle's call prints with 2>&1."""
-    shown = [f"\033[1m{line.text}\033[0m" if line.kind == "say" else line.text for line in lines]
-    return "\n".join(shown + ([f"error: {error}"] if error is not None else []))
+    """The package's console lines as the terminal shows them (say is bold; what a program wrote, as written),
+    stdout and stderr in order, and the error line cli prints: what the oracle's call prints with 2>&1 (`$(...)`,
+    so without its trailing newlines)."""
+    text = ""
+    for line in lines:
+        if line.kind in ("out", "err"):
+            text += line.text
+        else:
+            text += (f"\033[1m{line.text}\033[0m" if line.kind == "say" else line.text) + "\n"
+    return (text + (f"error: {error}\n" if error is not None else "")).rstrip("\n")
 
 
 def run_oracle(call: str, env: dict[str, str], tmp_path: Path) -> tuple[int, str, list[list[str]]]:
@@ -114,6 +120,16 @@ def test_public_host_of_every_interface_is_the_first_address(bind: str, output: 
                                  env={"OUT": output, "RC": str(status), "B": bind})  # fmt: skip
 
     assert public_host(m.ctx) == oracle
+
+
+def test_public_host_leaves_hostnames_stderr_on_the_terminal() -> None:
+    # `hostname -I | awk '{print $1}'` (spark-llm.sh 1389): its stdout is read, its stderr is not
+    m = machine()
+    m.commands.answer(["hostname", "-I"], stdout="192.0.2.10 \n", stderr="hostname: warning\n")
+
+    assert public_host(m.ctx) == "192.0.2.10"
+    assert m.commands.queries[0].show_stderr
+    assert m.console.lines == [ConsoleLine("err", "hostname: warning\n")]
 
 
 def test_public_host_of_one_address_is_that_address() -> None:
@@ -330,9 +346,35 @@ def test_wait_ready_timeout_and_poll_are_settable() -> None:
     assert m.clock.sleeps == [4] * 8
 
 
-def test_exited_engine_prints_tail_before_cleanup(tmp_path: Path) -> None:
+LOG = HOME / "logs" / f"velogb10-{MODEL}.log"
+
+
+def test_show_log_tail_runs_tail_with_its_output_on_the_terminal() -> None:
+    # `tail -40 "$BASE/logs/velogb10-$m.log"` (spark-llm.sh 1433): the program itself prints the end of the log, so it
+    # comes out exactly as tail prints it (a last line without a newline stays without one, bytes that are not UTF-8
+    # stay as they are) and a missing log gets tail's own message on stderr.
+    m = machine()
+    m.commands.answer(["tail", "-40", str(LOG)], "loading\nCUDA error")
+    m.commands.answer(["tail", "-20", str(LOG)], stderr=f"tail: cannot open '{LOG}' for reading: No such file or "
+                      "directory\n", returncode=1)  # fmt: skip
+
+    serving.show_log_tail(m.ctx, LOG, 40)
+    serving.show_log_tail(m.ctx, LOG, 20)
+
+    assert [(call.argv, call.show_stdout, call.show_stderr) for call in m.commands.queries] == [
+        (["tail", "-40", str(LOG)], True, True),
+        (["tail", "-20", str(LOG)], True, True),
+    ]
+    assert m.console.lines == [
+        ConsoleLine("out", "loading\nCUDA error"),
+        ConsoleLine("err", f"tail: cannot open '{LOG}' for reading: No such file or directory\n"),
+    ]
+
+
+@pytest.mark.parametrize("tail", ["loading weights\nCUDA error: out of memory\n", "loading\nno newline at the end"])
+def test_exited_engine_prints_tail_before_cleanup(tmp_path: Path, tail: str) -> None:
     m = keyed_machine({"BIND": "127.0.0.1"})
-    tail = "loading weights\nCUDA error: out of memory\n"
+    m.commands.answer(["tail", "-40", str(LOG)], tail)
     cleanups: list[str] = []
 
     def cleanup() -> None:
@@ -341,7 +383,7 @@ def test_exited_engine_prints_tail_before_cleanup(tmp_path: Path) -> None:
         m.console.say("Stopping veloGB10")
 
     def check_alive() -> None:
-        raise EngineExited("veloGB10 exited", tail, cleanup)
+        raise EngineExited("veloGB10 exited", lambda: serving.show_log_tail(m.ctx, LOG, 40), cleanup)
 
     error = wait(m, check_alive)
     status, output, _ = run_oracle(
@@ -349,9 +391,9 @@ def test_exited_engine_prints_tail_before_cleanup(tmp_path: Path) -> None:
     )
 
     assert error == "veloGB10 exited"
-    assert render(m.console.lines, error) == output  # the tail, then what the cleanup says, then the error
+    assert render(m.console.lines, error) == output  # the tail as tail prints it, the cleanup's lines, the error
     assert m.console.lines[1:] == [
-        ConsoleLine("info", "loading weights\nCUDA error: out of memory"),
+        ConsoleLine("out", tail),
         ConsoleLine("say", "Stopping veloGB10's key proxy"),
         ConsoleLine("say", "Stopping veloGB10"),
     ]
@@ -364,7 +406,7 @@ def test_exited_engine_without_cleanup_or_tail() -> None:
     m = keyed_machine({"BIND": "127.0.0.1"})
 
     def check_alive() -> None:
-        raise EngineExited("container llm-x exited", "")
+        raise EngineExited("container llm-x exited")
 
     assert wait(m, check_alive) == "container llm-x exited"
     assert m.console.lines == [ConsoleLine("say", serving.WAITING)]
@@ -379,11 +421,11 @@ def test_exited_engine_found_on_a_later_round() -> None:
     def check_alive() -> None:
         rounds.append(1)
         if len(rounds) == 3:
-            raise EngineExited("auth-proxy.py exited", "Traceback\n")
+            raise EngineExited("auth-proxy.py exited", lambda: m.console.program_output("out", "Traceback\n"))
 
     assert wait(m, check_alive) == "auth-proxy.py exited"
     assert m.clock.sleeps == [10, 10]
-    assert m.console.lines[-1] == ConsoleLine("info", "Traceback")
+    assert m.console.lines[-1] == ConsoleLine("out", "Traceback\n")
 
 
 def test_wait_ready_lets_other_errors_of_check_alive_through() -> None:

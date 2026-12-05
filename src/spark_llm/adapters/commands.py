@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import TextIO
 
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
@@ -55,6 +56,19 @@ def _signal_group(process: subprocess.Popen[bytes], sig: signal.Signals) -> None
     group's ID cannot have been reused; a group already empty is fine."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, sig)
+
+
+def _flush() -> None:
+    """Flush the run's own streams, so a program writing to the same terminal comes after what was printed."""
+    for stream in (sys.stdout, sys.stderr):
+        stream.flush()
+
+
+def _show(stream: TextIO, text: str) -> None:
+    """Write a message the shell would print (on the stream the program's output goes to) and flush it."""
+    if text:
+        stream.write(text)
+        stream.flush()
 
 
 def _bytes(data: object) -> bytes:
@@ -160,18 +174,27 @@ class SubprocessCommands:
         timeout: float | None = None,
         stderr_to_stdout: bool = False,
         input_file: Path | None = None,
+        show_stdout: bool = False,
+        show_stderr: bool = False,
     ) -> CommandResult:
         if input is not None and input_file is not None:
             raise ValueError("a program reads input or input_file on its stdin, not both")
+        if show_stderr and stderr_to_stdout:
+            raise ValueError("a program's stderr goes to the terminal or into its stdout, not both")
 
         def result(status: int, stdout: str, stderr: str) -> CommandResult:
-            # 2>&1: whatever would be on stderr (a shell message too) is on stdout; the program's own output is
-            # already one stream (one pipe for both), in the order it wrote it.
-            return (
-                CommandResult(status, stdout + stderr, "")
-                if stderr_to_stdout
-                else CommandResult(status, stdout, stderr)
-            )
+            # The program's own output is already where it goes (a pipe read here, or the terminal); `stderr` here is
+            # what the shell would say (it cannot start the program, cd fails, the redirection fails), which goes
+            # where the program's stderr goes. 2>&1: whatever would be on stderr is on stdout.
+            if stderr_to_stdout:
+                stdout, stderr = stdout + stderr, ""
+            if show_stdout:
+                _show(sys.stdout, stdout)
+                stdout = ""
+            if show_stderr:
+                _show(sys.stderr, stderr)
+                stderr = ""
+            return CommandResult(status, stdout, stderr)
 
         if cwd is not None and (error := _folder_error(cwd)) is not None:
             return result(1, "", f"cd: {cwd}: {error.strerror}\n")
@@ -183,13 +206,14 @@ class SubprocessCommands:
                 except OSError as error:
                     return result(1, "", f"{input_file}: {error.strerror}\n")
             try:
+                _flush()  # what the run printed comes before what the program prints there
                 process = subprocess.Popen(
                     argv,
                     cwd=cwd,
                     env=self._environment(env),
                     stdin=stdin,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT if stderr_to_stdout else subprocess.PIPE,
+                    stdout=None if show_stdout else subprocess.PIPE,  # None: the run's own stdout, as given
+                    stderr=subprocess.STDOUT if stderr_to_stdout else None if show_stderr else subprocess.PIPE,
                     # With a timeout, a process group of its own, as timeout(1) gives the program it runs.
                     process_group=None if timeout is None else 0,
                 )
@@ -292,19 +316,20 @@ class DryRunCommands:
         timeout: float | None = None,
         stderr_to_stdout: bool = False,
         input_file: Path | None = None,
+        show_stdout: bool = False,
+        show_stderr: bool = False,
     ) -> CommandResult:
-        # Each option is passed on only when asked, so an inner Commands written before it existed (the parity
-        # harness's guard) still answers every other query.
-        inner = self._inner
-        if stderr_to_stdout and input_file is not None:
-            return inner.query(
-                argv, cwd=cwd, env=env, input=input, timeout=timeout, stderr_to_stdout=True, input_file=input_file
-            )
-        if stderr_to_stdout:
-            return inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout, stderr_to_stdout=True)
-        if input_file is not None:
-            return inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout, input_file=input_file)
-        return inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout)
+        return self._inner.query(
+            argv,
+            cwd=cwd,
+            env=env,
+            input=input,
+            timeout=timeout,
+            stderr_to_stdout=stderr_to_stdout,
+            input_file=input_file,
+            show_stdout=show_stdout,
+            show_stderr=show_stderr,
+        )
 
     def run(
         self,

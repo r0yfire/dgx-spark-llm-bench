@@ -142,17 +142,40 @@ def test_fake_processes_stop_under_dry_run_only_says_what_it_would_do() -> None:
 
 
 type Scenario = str
-SCENARIOS: list[Scenario] = ["running", "stale with survivors", "stale alone", "reused pid", "no pid file"]
+SCENARIOS: list[Scenario] = [
+    "running",
+    "stale with survivors",
+    "stale alone",
+    "reused pid",
+    "no pid file",
+    "started at another time",
+    "ignores SIGTERM",
+    "survives SIGKILL",
+]
 REAL_PID_FILE = ROOT / ".tensorfold.pid"
 
 
-def stop_on_linux_processes(scenario: Scenario, *, dry_run: bool) -> tuple[list[ConsoleLine], bool]:
-    """native_stop by the real adapter on stand-ins: what it says, and whether the PID file is left."""
+def stop_on_linux_processes(scenario: Scenario, *, dry_run: bool) -> tuple[list[ConsoleLine], bool, str]:
+    """native_stop by the real adapter on stand-ins: what it says, whether the PID file is left, and the error."""
     m = machine(dry_run=dry_run)
     if scenario == "running":
         seed_process(m.files, 4242, 777, SERVER)
         m.commands.answer(["pkill", "-TERM", "-s", "4242"])
         m.commands.answer(["pgrep", "-s", "4242"], returncode=1)
+    elif scenario == "started at another time":  # PID 4242 runs our server's command line, but started later
+        seed_process(m.files, 4242, 999, SERVER)
+    elif scenario == "ignores SIGTERM":
+        seed_process(m.files, 4242, 777, SERVER)
+        m.commands.answer(["pkill", "-TERM", "-s", "4242"])
+        m.commands.answer(["pkill", "-KILL", "-s", "4242"])
+        for _ in range(61):
+            m.commands.answer(["pgrep", "-s", "4242"], "4242\n")
+        m.commands.answer(["pgrep", "-s", "4242"], returncode=1)
+    elif scenario == "survives SIGKILL":
+        seed_process(m.files, 4242, 777, SERVER)
+        m.commands.answer(["pkill", "-TERM", "-s", "4242"])
+        m.commands.answer(["pkill", "-KILL", "-s", "4242"])
+        m.commands.answer(["pgrep", "-s", "4242"], "4242\n", repeat=True)
     elif scenario == "stale with survivors":
         m.commands.answer(["pgrep", "-s", "4242"], "4300\n4301\n")
     elif scenario == "stale alone":
@@ -161,23 +184,35 @@ def stop_on_linux_processes(scenario: Scenario, *, dry_run: bool) -> tuple[list[
         seed_process(m.files, 4242, 999, ["/usr/bin/other"])
     if scenario != "no pid file":
         m.files.write_text(REAL_PID_FILE, "4242 777\n")
-    m.processes.stop(REAL_PID_FILE, "TensorFold", TF_MARKER)
-    return m.console.lines, m.files.exists(REAL_PID_FILE)
+    try:
+        m.processes.stop(REAL_PID_FILE, "TensorFold", TF_MARKER)
+    except SparkLlmError as error:
+        return m.console.lines, m.files.exists(REAL_PID_FILE), str(error)
+    return m.console.lines, m.files.exists(REAL_PID_FILE), ""
 
 
-def stop_on_fake_processes(scenario: Scenario, *, dry_run: bool) -> tuple[list[ConsoleLine], bool]:
+def stop_on_fake_processes(scenario: Scenario, *, dry_run: bool) -> tuple[list[ConsoleLine], bool, str]:
     files, console = MemoryFiles(), FakeConsole()
     processes = FakeProcesses(files=files, console=console, dry_run=dry_run)
     if scenario == "running":
         processes.running(REAL_PID_FILE, SERVER, pid=4242)
+    elif scenario == "started at another time":
+        processes.running(REAL_PID_FILE, SERVER, pid=4242, pid_file_start="777")  # the process started at 999
+    elif scenario == "ignores SIGTERM":
+        processes.running(REAL_PID_FILE, SERVER, pid=4242, ignores_term=True)
+    elif scenario == "survives SIGKILL":
+        processes.running(REAL_PID_FILE, SERVER, pid=4242, survives_kill=True)
     elif scenario == "stale with survivors":
         processes.stale(REAL_PID_FILE, pid=4242, session=[4300, 4301])
     elif scenario == "stale alone":
         processes.stale(REAL_PID_FILE, pid=4242)
     elif scenario == "reused pid":
         processes.running(REAL_PID_FILE, ["/usr/bin/other"], pid=4242)
-    processes.stop(REAL_PID_FILE, "TensorFold", TF_MARKER)
-    return console.lines, files.exists(REAL_PID_FILE)
+    try:
+        processes.stop(REAL_PID_FILE, "TensorFold", TF_MARKER)
+    except SparkLlmError as error:
+        return console.lines, files.exists(REAL_PID_FILE), str(error)
+    return console.lines, files.exists(REAL_PID_FILE), ""
 
 
 @pytest.mark.parametrize("dry_run", [True, False], ids=["dry run", "real run"])
@@ -200,3 +235,45 @@ def test_fake_processes_launch_under_dry_run_refuses_as_linux_processes_does() -
 
     assert str(faked.value) == str(real.value)
     assert (m.files.exists(REAL_PID_FILE), m.files.exists(log)) == (False, False)
+
+
+def test_fake_processes_a_pid_file_whose_start_differs_is_not_ours() -> None:
+    # native_pid: `[ -z "$st" ] || [ "$st" = "$cur" ] || return 1`; an older PID file without a start time is judged
+    # by the marker alone.
+    files = MemoryFiles()
+    processes = FakeProcesses(files=files)
+    pid = processes.running(PID, [MARKER], pid=4242, pid_file_start="1")
+
+    assert processes.alive(pid)
+    assert processes.pid_of(PID, MARKER) is None
+    files.write_text(PID, f"{pid}\n")
+    assert processes.pid_of(PID, MARKER) == pid
+    files.write_text(PID, f"{pid} {processes.start_of(pid)}\n")
+    assert processes.pid_of(PID, MARKER) == pid
+
+
+def test_fake_processes_a_process_that_survives_sigkill_fails_the_stop() -> None:
+    console = FakeConsole()
+    processes = FakeProcesses(files=MemoryFiles(), console=console)
+    pid = processes.running(PID, [MARKER], pid=4242, survives_kill=True)
+
+    with pytest.raises(SparkLlmError, match=r"^veloGB10 \(session 4242\) is still running after SIGKILL"):
+        processes.stop(PID, "veloGB10", MARKER)
+
+    assert console.texts("say") == ["Stopping veloGB10", "veloGB10 did not exit within 60 s; sending SIGKILL"]
+    assert processes.alive(pid)
+    assert processes.pid_files() == [PID]  # die comes before rm -f
+
+
+def test_fake_processes_match_the_marker_after_the_launchs_own_env() -> None:
+    # The server's /proc/PID/cmdline is the program `env` execs, not `env` and its options and assignments: a marker
+    # found only in that part is not found, as on the machine.
+    processes = FakeProcesses()
+    argv = ["env", "-C", "/srv/velogb10", "-u", "X", "TF_CHUNK=8192", MARKER, "--server"]
+    processes.launch(argv, cwd=None, env=Environment(), pid_file=PID, log=LOG)
+
+    assert processes.pid_of(PID, MARKER) is not None
+    assert processes.pid_of(PID, f"{MARKER} --server") is not None
+    for marker in ("env -C", "/srv/velogb10", "TF_CHUNK=8192", "-u X"):
+        assert processes.pid_of(PID, marker) is None, marker
+    assert processes.launches[0].argv == argv  # what was launched is recorded as given

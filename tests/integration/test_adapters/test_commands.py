@@ -339,3 +339,73 @@ def test_query_with_an_input_file_it_cannot_open_runs_nothing(tmp_path: Path) ->
     assert not marker.exists()
     with pytest.raises(ValueError, match="input"):
         commands.query(["cat"], input="x", input_file=tmp_path / "shard.bin")
+
+
+# ---------------------------------------------------------------- a query whose output stays on the terminal
+
+
+def oracle_streams(command: str, script: str) -> tuple[str, str]:
+    """What bash leaves on the terminal (stdout, stderr) for `command`, in which "$1" is `sh -c <script>`."""
+    done = subprocess.run(["bash", "-c", command, "_", script], capture_output=True, text=True, env=PATH_ONLY.as_dict())
+    return done.stdout, done.stderr
+
+
+def test_query_with_show_stderr_leaves_stderr_on_the_terminal(capfd: pytest.CaptureFixture[str]) -> None:
+    # `free=$(df -BG --output=avail "$d" | tail -1 ...)` (spark-llm.sh 254): the program's stdout is read, its stderr
+    # goes to the terminal as it writes it.
+    commands = SubprocessCommands(PATH_ONLY)
+    script = "echo out; echo 'err one' >&2; printf 'err two' >&2; exit 4"
+    _, oracle_err = oracle_streams('out=$(sh -c "$1"); printf "%s" "$out" > /dev/null', script)
+
+    result = commands.query(["sh", "-c", script], show_stderr=True)
+
+    assert result == CommandResult(4, "out\n", "")
+    assert capfd.readouterr() == ("", oracle_err)
+    assert oracle_err == "err one\nerr two"
+
+
+def test_query_with_show_stdout_and_stderr_to_stdout_prints_both_as_written(capfd: pytest.CaptureFixture[str]) -> None:
+    # `docker logs --tail 60 "$c" 2>&1 || true` (spark-llm.sh 1435): not captured at all, both streams on the terminal's
+    # stdout in the order written, the bytes as they are (no newline added, nothing re-encoded).
+    commands = SubprocessCommands(PATH_ONLY)
+    script = "echo one; echo two >&2; printf 'three \\377'; printf ' four' >&2; exit 3"
+    oracle = subprocess.run(["bash", "-c", 'sh -c "$1" 2>&1 || true', "_", script], capture_output=True,
+                            env=PATH_ONLY.as_dict())  # fmt: skip
+
+    result = commands.query(["sh", "-c", script], show_stdout=True, stderr_to_stdout=True)
+
+    assert result == CommandResult(3, "", "")
+    captured = capfd.readouterr()  # capfd decodes with errors=replace; compare the bytes through the same decoding
+    assert (captured.out, captured.err) == (oracle.stdout.decode(errors="replace"), "")
+    assert oracle.stdout == b"one\ntwo\nthree \xff four"
+
+
+def test_query_with_show_stdout_and_show_stderr_prints_each_on_its_own(capfd: pytest.CaptureFixture[str]) -> None:
+    # `pkill -TERM -s "$pid" || true` (spark-llm.sh 840): a direct call, nothing read back
+    commands = SubprocessCommands(PATH_ONLY)
+    script = "echo out; echo err >&2; exit 1"
+
+    assert commands.query(["sh", "-c", script], show_stdout=True, show_stderr=True) == CommandResult(1, "", "")
+    assert capfd.readouterr() == ("out\n", "err\n")
+
+
+def test_query_shows_the_shells_messages_where_its_stderr_goes(
+    capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    commands = SubprocessCommands(PATH_ONLY)
+    missing = f"spark-llm-no-such-program-{uuid.uuid4().hex}"
+    nowhere = tmp_path / "nowhere"
+
+    assert commands.query([missing], show_stderr=True) == CommandResult(127, "", "")
+    assert capfd.readouterr() == ("", f"{missing}: command not found\n")
+    assert commands.query([missing], show_stdout=True, stderr_to_stdout=True) == CommandResult(127, "", "")
+    assert capfd.readouterr() == (f"{missing}: command not found\n", "")
+    assert commands.query(["true"], cwd=nowhere, show_stderr=True) == CommandResult(1, "", "")
+    assert capfd.readouterr() == ("", f"cd: {nowhere}: No such file or directory\n")
+    assert commands.query(["cat"], input_file=nowhere, show_stderr=True) == CommandResult(1, "", "")
+    assert capfd.readouterr() == ("", f"{nowhere}: No such file or directory\n")
+
+
+def test_query_refuses_stderr_both_shown_and_folded_into_stdout() -> None:
+    with pytest.raises(ValueError, match="stderr"):
+        SubprocessCommands(PATH_ONLY).query(["true"], show_stderr=True, stderr_to_stdout=True)

@@ -42,7 +42,7 @@ def machine(
     files = MemoryFiles(clock=clock)
     files.add_dir(HOME / "logs")
     console = FakeConsole()
-    commands = FakeCommands(which=which, files=files)
+    commands = FakeCommands(which=which, files=files, console=console)  # what a program shows goes there too
     processes = FakeProcesses(files=files, console=console, dry_run=dry_run)
     http = FakeHttp()
     settings = Settings.from_env(

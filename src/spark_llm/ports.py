@@ -69,6 +69,8 @@ class Commands(Protocol):
         timeout: float | None = None,
         stderr_to_stdout: bool = False,
         input_file: Path | None = None,
+        show_stdout: bool = False,
+        show_stderr: bool = False,
     ) -> CommandResult:
         """Run a program the Bash script calls directly rather than through its `run` helper, and capture its
         output. It runs under dry run too, so it is for programs that only read, and for the few changes the script
@@ -83,7 +85,13 @@ class Commands(Protocol):
         With `input_file` (absolute) the program reads that file on its stdin (`< "$f"`: `sha256sum < "$f"` hashes a
         file of any size without the package reading it); one it cannot open gives returncode 1 and `<path>:
         <reason>` on stderr without running anything, as the shell's failed redirection does. `input` and
-        `input_file` together are a ValueError."""
+        `input_file` together are a ValueError.
+
+        A stream the Bash script leaves on the terminal is not captured: with `show_stdout` the program writes its
+        stdout straight to the run's own stdout (`cmd || true`, `docker logs ... 2>&1 || true`), with `show_stderr`
+        its stderr to the run's own stderr (`$(df ...)`, `pgrep -s "$1" >/dev/null`), the bytes as written and as they
+        come; that stream is "" in the result, and the messages above go where the stderr goes (the run's stderr, or
+        with `stderr_to_stdout` its stdout). `show_stderr` with `stderr_to_stdout` is a ValueError."""
         ...
 
     def run(
@@ -264,6 +272,11 @@ class Files(Protocol):
 
 _GLOB_MAGIC = frozenset("*?[")
 _SURROGATES = re.compile("([\ud800-\udfff])")
+# What fnmatch does not read as bash does, so a pattern holding it is refused rather than matching nothing (or the
+# wrong names): a character class inside brackets (`[[:digit:]]`), and a brace expansion (`{1,2}`, `{01..04}`),
+# which bash does before it globs.
+_BASH_CLASS = re.compile(r"\[:[A-Za-z]+:\]")
+_BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 
 
 def text_bytes(text: str) -> bytes:
@@ -282,7 +295,9 @@ def text_bytes(text: str) -> bytes:
 def glob_parts(pattern: str) -> list[str]:
     """The `/`-separated parts of a `Files.glob` pattern. Refused (ValueError), because the shell and Python's fnmatch
     read them differently or they leave `directory`: an empty or absolute pattern, an empty, `.` or `..` part, a
-    backslash (an escape in the shell, a plain character in fnmatch) and `[^` (negation in bash; write `[!`)."""
+    backslash (an escape in the shell, a plain character in fnmatch), `[^` (negation in bash; write `[!`), a bash
+    character class (`[[:digit:]]`) and a brace expansion (`{1,2}`, `{01..04}`). Braces and colons that expand
+    nothing (`{x}`, `a:b`) are plain characters to both."""
     parts = pattern.split("/")
     if (
         not pattern
@@ -290,6 +305,8 @@ def glob_parts(pattern: str) -> list[str]:
         or any(part in ("", ".", "..") for part in parts)
         or "\\" in pattern
         or "[^" in pattern
+        or _BASH_CLASS.search(pattern)
+        or _BRACE_EXPANSION.search(pattern)
     ):
         raise ValueError(f"glob pattern not supported: {pattern!r}")
     return parts

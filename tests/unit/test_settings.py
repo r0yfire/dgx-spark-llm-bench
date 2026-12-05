@@ -286,3 +286,16 @@ def test_env_never_appears_in_a_dump() -> None:
     assert "env" not in settings.model_dump()
     assert "env" not in settings.model_dump(include={"env"})
     assert settings.model_dump()["port"] == "8100"
+
+
+def test_from_env_keeps_the_folder_the_run_started_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The oracle globs an unquoted ${LLAMA_EXTRA:-...} word (`x*`) in its current folder: the run keeps that folder,
+    # read once, as it reads a relative SPARK_LLM_HOME against it.
+    monkeypatch.chdir(tmp_path)
+
+    assert load().cwd == Path(os.getcwd())
+
+
+def test_a_relative_cwd_given_directly_is_refused() -> None:
+    with pytest.raises(ValidationError, match="absolute"):
+        Settings(home=Path("/s"), cwd=Path("work"), ctx_asked=False, yes=False, dry_run=False, env={})

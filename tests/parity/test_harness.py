@@ -381,14 +381,15 @@ def test_comparator_fed_by_the_real_runners_agrees_on_list(tmp_path: Path) -> No
 
 
 def test_comparator_fed_by_the_real_runners_reports_the_oracles_queries(tmp_path: Path) -> None:
-    # The package has no status command yet: the comparator must name the oracle's queries it did not make.
-    case = cases.Case(scenario="installed", action="status")
+    # The package has no cybench command yet (Task 22): the comparator must name the oracle's queries it did not make
+    # (cybench_setup's preflight: need_docker, then df).
+    case = cases.Case(scenario="bash-server-running", action="cybench-setup")
     found = compare.compare(harness.run_bash(case, tmp_path / "b"), package_runner.run(case, tmp_path / "p"))
 
     assert not found.ok
     oracle_only = [" ".join(r["argv"]) for r in found.only_bash if r["kind"] == "exec"]
-    assert "free -g" in oracle_only
-    assert any(argv.startswith("docker ps -a") for argv in oracle_only)
+    assert "docker info" in oracle_only
+    assert any(argv.startswith("df -BG --output=avail ") for argv in oracle_only)
     assert found.only_package == []
 
 

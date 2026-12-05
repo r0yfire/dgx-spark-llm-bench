@@ -36,13 +36,20 @@ class CommandFailed(SparkLlmError):
 
 class EngineExited(SparkLlmError):
     """A server the package started is gone while it waits for it: raised by an engine's liveness check. It carries
-    what the oracle does before it dies there (spark-llm.sh 1428-1444): `log_tail`, the end of the server's log (or
-    of `docker logs`), and `cleanup`, which stops what is left (the other half of a server behind the key proxy) and
-    says so. serving.wait_ready prints the tail, runs the cleanup, then fails with `message`, in that order (engine map
-    G5); the liveness check itself never stops anything."""
+    what the oracle does before it dies there (spark-llm.sh 1428-1444): `show_tail`, which prints the end of the
+    server's log as the oracle does, with the program itself writing to the terminal (`tail -40 <log>`, `docker logs
+    --tail 60 <container> 2>&1`: serving.show_log_tail, Containers.show_logs), so it comes out exactly as that program
+    prints it; and `cleanup`, which stops what is left (the other half of a server behind the key proxy) and says so.
+    serving.wait_ready shows the tail, runs the cleanup, then fails with `message`, in that order (engine map G5); the
+    liveness check itself never prints or stops anything."""
 
-    def __init__(self, message: str, log_tail: str, cleanup: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        show_tail: Callable[[], None] | None = None,
+        cleanup: Callable[[], None] | None = None,
+    ) -> None:
         self.message = message
-        self.log_tail = log_tail
+        self.show_tail = show_tail
         self.cleanup = cleanup
         super().__init__(message)

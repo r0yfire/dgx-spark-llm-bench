@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, Protocol
 
 import pytest
 
@@ -23,6 +24,8 @@ class QueryCall:
     timeout: float | None
     stderr_to_stdout: bool = False
     input_file: Path | None = None
+    show_stdout: bool = False
+    show_stderr: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,10 @@ def _merged(result: CommandResult, stderr_to_stdout: bool) -> CommandResult:
     return CommandResult(result.returncode, result.stdout + result.stderr, "")
 
 
+class _Terminal(Protocol):
+    def program_output(self, stream: Literal["out", "err"], text: str) -> None: ...
+
+
 def _stdin(input: str | None, input_file: Path | None) -> _Stdin:
     if input is not None and input_file is not None:
         raise ValueError("a program reads input or input_file on its stdin, not both")
@@ -90,12 +97,23 @@ class FakeCommands:
     not a folder there fails as `cd` does (status 1, nothing scripted needed), a query whose `input_file` is not there
     fails as a redirection does (status 1), a run raises what the real call raises, a run's log is created, truncated
     or appended there with the scripted output, raising what the real calls raise when a folder is missing, and a
-    scripted run's `effect` changes it. Without it nothing is checked or written."""
+    scripted run's `effect` changes it. Without it nothing is checked or written.
 
-    def __init__(self, *, which: Mapping[str, str] | None = None, files: MemoryFiles | None = None) -> None:
+    A stream a query shows (`show_stdout`, `show_stderr`) is left out of its result, as with the real adapter, and,
+    with `console` (the FakeConsole of the test), handed to it raw (`program_output`: "out" or "err", no newline
+    added), so a test sees it in order with the run's other lines; without a console it goes nowhere."""
+
+    def __init__(
+        self,
+        *,
+        which: Mapping[str, str] | None = None,
+        files: MemoryFiles | None = None,
+        console: _Terminal | None = None,
+    ) -> None:
         self.calls: list[CommandCall] = []
         self._which = dict(which or {})
         self._files = files
+        self._console = console
         self._queries: Answers[_Key, CommandResult] = Answers()
         self._runs: Answers[_Key, _Run] = Answers()
 
@@ -164,16 +182,34 @@ class FakeCommands:
         timeout: float | None = None,
         stderr_to_stdout: bool = False,
         input_file: Path | None = None,
+        show_stdout: bool = False,
+        show_stderr: bool = False,
     ) -> CommandResult:
         stdin = _stdin(input, input_file)  # both: the adapter's ValueError, before anything is recorded
-        self.calls.append(QueryCall(list(argv), cwd, env, input, timeout, stderr_to_stdout, input_file))
+        if show_stderr and stderr_to_stdout:
+            raise ValueError("a program's stderr goes to the terminal or into its stdout, not both")
+        self.calls.append(
+            QueryCall(list(argv), cwd, env, input, timeout, stderr_to_stdout, input_file, show_stdout, show_stderr)
+        )
+
+        def given(result: CommandResult) -> CommandResult:
+            merged = _merged(result, stderr_to_stdout)
+            stdout, stderr = merged.stdout, merged.stderr
+            if show_stdout:
+                self._show("out", stdout)
+                stdout = ""
+            if show_stderr:
+                self._show("err", stderr)
+                stderr = ""
+            return CommandResult(merged.returncode, stdout, stderr)
+
         try:
             self._enter(cwd)
         except OSError as error:  # ( cd "$DIR" && ... ): the cd fails and the program never runs
-            return _merged(CommandResult(1, "", f"cd: {cwd}: {error.strerror}\n"), stderr_to_stdout)
+            return given(CommandResult(1, "", f"cd: {cwd}: {error.strerror}\n"))
         if input_file is not None and self._files is not None and not self._files.exists(input_file):
             # `< "$f"` fails before the program runs
-            return _merged(CommandResult(1, "", f"{input_file}: No such file or directory\n"), stderr_to_stdout)
+            return given(CommandResult(1, "", f"{input_file}: No such file or directory\n"))
         key = (tuple(argv), cwd, stdin)
         result = self._queries.take(key)
         if result is None:
@@ -182,7 +218,11 @@ class FakeCommands:
                 f"unscripted query: {list(argv)!r} {_shown(cwd, stdin)}{self._queries.why_none(key)}"
                 + (f"; scripted for this argv: {'; '.join(near)}" if near else "")
             )
-        return _merged(result, stderr_to_stdout)
+        return given(result)
+
+    def _show(self, stream: Literal["out", "err"], text: str) -> None:
+        if text and self._console is not None:
+            self._console.program_output(stream, text)
 
     def run(
         self,

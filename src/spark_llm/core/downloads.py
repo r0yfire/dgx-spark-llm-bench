@@ -7,7 +7,8 @@ tf_install 851-870, vg_install 922-938).
 Every program runs with the oracle's exact argv (the parity world answers on it), and as the oracle runs it: what it
 runs through `run` goes through Commands.run (under --dry-run only its `+ ` line), what it calls directly goes through
 Commands.run with check=False when its output reaches the terminal (curl, `sha256sum -c`, tar) or Commands.query when
-the script reads it (`df`, `sha256sum < "$f"`), and its direct file changes (mkdir -p, rm -f, mv) through Files. The
+the script reads it (`df`, `sha256sum < "$f"`, their stderr left on the terminal), and its direct file changes (mkdir
+-p, rm -f, mv) through Files. The
 oracle's dry-run descriptions (599, 617, 859, 929) are printed verbatim through Commands.describe.
 
 Core holds no engine or model value: repos, revisions, URLs, SHA-256s, sizes and sibling folders come from the
@@ -225,9 +226,9 @@ class Downloads:
                 f"{shown} is {got_size} bytes, the pinned file {size}: delete it and run --install again"
             )
         ctx.console.say(f"Checking {name} against its pinned SHA-256")
-        hashed = ctx.cmd.query(["sha256sum"], input_file=real)
+        hashed = ctx.cmd.query(["sha256sum"], input_file=real, show_stderr=True)  # $(...) reads only its stdout
         if hashed.returncode != 0:
-            raise CommandFailed(["sha256sum"], hashed.returncode, hashed.stderr)
+            raise CommandFailed(["sha256sum"], hashed.returncode, "", shown=True)
         got = hashed.stdout.rstrip("\n").split(" ", 1)[0]  # ${got%% *} of $(...)
         if got != sha256:
             raise SparkLlmError(
@@ -357,8 +358,9 @@ class Downloads:
         """preflight, before an install: Docker for a Docker engine (or when no engine is named), the state folders
         (make_dirs), then the free space `df -BG --output=avail` gives for the state folder, or under dry run, which
         makes nothing, for its nearest existing parent: the digits of df's last line (`| tail -1 | tr -dc 0-9`) must
-        be at least `need_gb`, else `need ~<need_gb> GB free in <state folder> (have <free or ?> GB)`. A failing df
-        ends the run with its own status and message (CommandFailed), as pipefail and set -e do."""
+        be at least `need_gb`, else `need ~<need_gb> GB free in <state folder> (have <free or ?> GB)`. df's stderr
+        stays on the terminal, as it does in the oracle; a failing df ends the run with its own status (CommandFailed,
+        its message already shown), as pipefail and set -e do."""
         ctx = self._ctx
         if spec is None or spec.kind == "docker":
             Containers(ctx).need_docker()
@@ -367,9 +369,9 @@ class Downloads:
         while not ctx.files.is_dir(folder):
             folder = folder.parent
         argv = ["df", "-BG", "--output=avail", str(folder)]
-        answer = ctx.cmd.query(argv)
+        answer = ctx.cmd.query(argv, show_stderr=True)  # the pipe reads only its stdout
         if answer.returncode != 0:
-            raise CommandFailed(argv, answer.returncode, answer.stderr)
+            raise CommandFailed(argv, answer.returncode, "", shown=True)
         lines = answer.stdout.split("\n")
         if answer.stdout.endswith("\n"):
             lines.pop()

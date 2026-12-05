@@ -26,7 +26,13 @@ Such a run writes nothing: the holder's file stays as it is, and `held_env` pass
 The limits, by design: nothing runs on SIGKILL, so the line of a holder killed that way stays until the next package
 run takes the lock and overwrites it; until then a plain-flock holder is named by that stale line, and a child that
 inherited SPARK_LLM_LOCK_HELD of the dead holder would skip the lock. A run under a plain-flock parent passes no
-marker to its own children (the file names no pid)."""
+marker to its own children (the file names no pid). And the ancestry scan cannot tell an open file that already holds
+the lock from one that just took it: a run that inherited a descriptor on the lock file holding nothing (a parent that
+did `exec 9>>lock` and never locked it, or unlocked it with `flock -u 9` and kept it open) takes the lock through that
+descriptor if the holder that made the run's first try fail lets go during the scan. The run then goes on as nested,
+writes no holder line (a waiting run names an unknown process), and the lock stays with the parent's open file
+description after the run ends, for as long as the parent keeps it open; exclusion holds throughout (re-review of the
+Task 12 fix, N1; ruling R12-6)."""
 
 import contextlib
 import os

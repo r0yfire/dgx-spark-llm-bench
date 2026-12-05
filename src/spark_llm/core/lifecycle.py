@@ -1,0 +1,285 @@
+"""The shared flows every engine plugs into: install, start, stop, status and cleanup, in the oracle's order
+(spark-llm.sh install_model 285-305, start_model 1521-1566, stop_all 1469-1483, status 1629-1645, cleanup 1827-1854;
+engine map, section 0 and G2, G11).
+
+The flows never branch on an engine's name: each step that differs is a hook of the engine (core.engine.Engine), and
+what the oracle does once for all engines (the container sweep, one `du`, one `rm -rf` of the weights) is done here
+once, from what every engine declares."""
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Protocol
+
+from spark_llm.core.apikey import ApiKey
+from spark_llm.core.containers import Containers
+from spark_llm.core.context import Ctx
+from spark_llm.core.downloads import Downloads, make_dirs
+from spark_llm.core.engine import Engine, Prepared
+from spark_llm.core.serving import wait_ready
+from spark_llm.core.state import ActiveState
+from spark_llm.errors import SparkLlmError
+from spark_llm.ports import Quiet
+from spark_llm.schema import Build
+
+LEVELS = ("stop", "containers", "weights", "all")
+
+
+def _lines(text: str) -> list[str]:
+    """The lines of a program's output as sed reads them: split at newlines, a last line without one included."""
+    return text.removesuffix("\n").split("\n") if text else []
+
+
+PORT_FREE_TRIES = 60  # stop_all: seconds to wait for PORT to be free
+
+
+class Lock(Protocol):
+    """The benchmark lock as the flows take it (core.lock.BenchLock); the caller lets it go."""
+
+    def acquire(self) -> None: ...
+
+
+class BenchmarkCleanup(Protocol):
+    """A benchmark's part in `cleanup containers` (the Benchmark contract, Task 21): its containers and networks
+    removed before the engine images, its images after them (spark-llm.sh 1845-1847)."""
+
+    def cleanup_containers(self) -> None: ...
+
+    def cleanup_images(self) -> list[str]: ...
+
+
+class Lifecycle:
+    """The flows over `engines`, one for each engine the registry declares, in registry order. `lock` is taken where
+    the oracle first makes the state folder, by an install and a real start only; `benchmarks` add their part to
+    cleanup."""
+
+    def __init__(
+        self,
+        ctx: Ctx,
+        engines: Sequence[Engine],
+        *,
+        lock: Lock | None = None,
+        benchmarks: Sequence[BenchmarkCleanup] = (),
+    ) -> None:
+        self.ctx = ctx
+        self.engines = list(engines)
+        self._lock = lock
+        self._benchmarks = list(benchmarks)
+
+    def engine(self, name: str) -> Engine:
+        return next(engine for engine in self.engines if engine.name == name)
+
+    def _take_lock(self) -> None:
+        if self._lock is not None:
+            self._lock.acquire()
+
+    # ---------------------------------------------------------------- install
+
+    def install(self, model: str, engine_name: str | None = None) -> None:
+        """install_model: resolve, the disk need, the preflight (Docker for a docker engine, the state folders, the
+        free space), then, holding the lock, the Hugging Face CLI, the build's download, each extra download, the
+        engine's own install, and `Installed M (E)`."""
+        ctx = self.ctx
+        build = ctx.registry.resolve(model, engine_name)
+        engine = self.engine(build.engine)
+        downloads = Downloads(ctx)
+        downloads.preflight(engine.spec, engine.need_gb(build))
+        self._take_lock()  # after preflight's make_dirs: the oracle has made the state folder by then
+        downloads.ensure_hf_cli()
+        engine.download(build)
+        for extra in engine.extra_downloads(build):
+            ctx.console.say(f"Downloading the {extra.label} ({extra.repo})")
+            downloads.hf_fetch(extra.repo, extra.local_dir, revision=extra.revision)
+        engine.install(build)
+        ctx.console.say(f"Installed {build.model} ({build.engine})")
+
+    # ---------------------------------------------------------------- start
+
+    def start(self, model: str, engine_name: str | None = None) -> None:
+        """start_model, in the oracle's order: resolve, check_bind, the engine's context (its CTX checks), Docker for
+        a docker engine, every engine's settings check in registry order, the missing files and the model's
+        arguments, then the verdict: a real run fails on anything missing, before stopping what serves; a dry run
+        says it and goes on. Then the state folders and, in a real run only, the lock, the key and the engine's
+        prepare step; stop_all; a dry run previews the start and ends there; a real run launches, waits for the
+        server (its liveness checked each round, the key check after), runs the engine's after-ready check and
+        writes the active state."""
+        ctx = self.ctx
+        dry_run = ctx.settings.dry_run
+        build = ctx.registry.resolve(model, engine_name)
+        ctx.settings.check_bind()
+        engine = self.engine(build.engine)
+        context = engine.context(build)
+        if engine.spec.kind == "docker":
+            Containers(ctx).need_docker()
+        for each in self.engines:
+            each.check_settings(build)
+        missing = engine.missing(build)
+        prepared = Prepared(context, engine.model_args(build))
+        self._verdict(build, missing)
+        make_dirs(ctx)
+        if not dry_run:
+            self._take_lock()
+            ApiKey(ctx).ensure()
+            prepared = engine.prepare(build, prepared)
+        self.stop_all()
+        if dry_run:
+            engine.preview(build, prepared)
+            return
+        launch = engine.launch(build, prepared)
+        wait_ready(
+            ctx,
+            model=build.model,
+            served=build.served,
+            engine_name=build.engine,
+            must_refuse=engine.spec.must_refuse_extra,
+            check_alive=lambda: engine.check_alive(build, launch),
+            on_fail=self.stop_all,
+        )
+        engine.after_ready(build, prepared)
+        ActiveState(ctx).write(build, prepared.context, lambda: engine.run_config(build, prepared, launch))
+
+    def _verdict(self, build: Build, missing: list[str]) -> None:
+        """check_runnable's end (1379-1382): the missing items on one line, separated by "; "."""
+        if not missing:
+            return
+        items = "; ".join(missing)
+        m, e = build.model, build.engine
+        if self.ctx.settings.dry_run:
+            self.ctx.console.say(f"(dry run: {m} on {e} is not installed yet; missing: {items})")
+            return
+        raise SparkLlmError(f"cannot start {m} on {e}, missing: {items} (run --install {m} --engine {e})")
+
+    # ---------------------------------------------------------------- stop
+
+    def stop_all(self) -> None:
+        """stop_all: every container of ours, once, before anything else (when Docker is installed); then each
+        engine's own processes, in registry order; the active state (kept under --dry-run); then, in a real run, up
+        to 60 s for PORT to be free."""
+        ctx = self.ctx
+        if ctx.cmd.which("docker") is not None:
+            containers = Containers(ctx)
+            for name in containers.ours():
+                ctx.console.say(f"Stopping {name}")
+                containers.remove(name)
+        for engine in self.engines:
+            engine.stop()
+        ActiveState(ctx).clear()
+        if ctx.settings.dry_run:
+            return
+        waited = 0
+        while ctx.procs.port_listening(ctx.settings.port):
+            if waited >= PORT_FREE_TRIES:
+                raise SparkLlmError(
+                    f"port {ctx.settings.port} is still in use after stopping everything (ss -ltnp to see by what)"
+                )
+            ctx.clock.sleep(1)
+            waited += 1
+
+    # ---------------------------------------------------------------- status
+
+    def status(self) -> None:
+        """status: our containers (as `docker ps` prints them), every engine's own lines in registry order, the
+        active model, the memory, the disk use of models/* and every engine's folders in one `du`, and the key
+        file."""
+        ctx = self.ctx
+        ctx.console.say("Containers")
+        if ctx.cmd.which("docker") is not None:
+            names = Containers(ctx).ours()
+            for name in names:
+                listing = ["docker", "ps", "-a", "--filter", f"name=^/?{name}$", "--format",
+                           "  {{.Names}}  {{.Status}}  {{.Image}}"]  # fmt: skip
+                ctx.cmd.query(listing, show_stdout=True, show_stderr=True)
+            if not names:
+                ctx.console.info("  none")
+        else:
+            ctx.console.info("  (docker is not installed)")
+        for engine in self.engines:
+            for line in engine.status_lines():
+                ctx.console.say(line)
+        ctx.console.say(f"Active: {self._active_text()}")
+        ctx.console.say("Memory")
+        memory = ctx.cmd.query(["free", "-g"], show_stderr=True).stdout
+        for line in _lines(memory)[:2]:  # | sed -n 1,2p
+            ctx.console.info(line)
+        ctx.console.say("Disk")
+        models = ctx.files.glob(ctx.paths.models, "*")
+        candidates = [*models, *(folder for engine in self.engines for folder in engine.owned_dirs())]
+        paths = [str(path) for path in candidates if ctx.files.exists(path)]
+        if paths:
+            ctx.cmd.query(["du", "-sh", *paths], show_stdout=True)  # 2>/dev/null || true
+        if not models:
+            ctx.console.info("  no models installed")
+        ctx.console.info(f"API key file: {ctx.paths.key_file}")
+
+    def _active_text(self) -> str:
+        """`$(cat "$ACTIVE" 2>/dev/null || echo none)`: the file's text without its trailing newlines, or none."""
+        try:
+            return self.ctx.files.read_bytes(self.ctx.paths.active).decode("utf-8", "replace").rstrip("\n")
+        except OSError:
+            return "none"
+
+    # ---------------------------------------------------------------- cleanup
+
+    def cleanup(self, level: str | None = None) -> int:
+        """cleanup: `stop` stops every server; `containers` also removes the engines' pulled and built images (and the
+        benchmarks' containers before them, their images after); `weights` also deletes the downloaded weights in one
+        `rm -rf`; `all` deletes the state folder. Shows the usage and asks first (unless --yes). Without a level, it
+        asks for one. Returns the run's status (1 when no level could be read)."""
+        ctx = self.ctx
+        if level is None:
+            try:
+                level = self._ask_level()
+            except EOFError:  # read fails at the end of the input: set -e ends the script, saying nothing
+                return 1
+            if level is None:
+                return 0
+        if level not in LEVELS:
+            raise SparkLlmError(f"unknown cleanup level '{level}' (stop, containers, weights or all)")
+        home = ctx.settings.env.get("HOME", "")
+        base = str(ctx.paths.home)
+        if level == "all" and base.removesuffix("/") in ("", home.removesuffix("/")):  # ${BASE%/}, ${HOME%/}
+            raise SparkLlmError(f"refusing to delete '{base}': point SPARK_LLM_HOME at a folder of its own")
+        ctx.console.say("Current usage:")
+        usage = ctx.cmd.query(["du", "-sh", base, *self._contents(ctx.paths.home)]).stdout  # 2>/dev/null
+        for line in _lines(usage):
+            ctx.console.info(f"  {line}")  # | sed 's/^/  /'
+        if not ctx.console.confirm(f"Proceed with cleanup level '{level}'? This cannot be undone."):
+            ctx.console.info("aborted")
+            return 0
+        self.stop_all()
+        if level == "stop":
+            return 0
+        if ctx.cmd.which("docker") is not None:
+            for benchmark in self._benchmarks:
+                benchmark.cleanup_containers()
+            images = [image for engine in self.engines for image, role in engine.images().items() if role != "base"]
+            images += [image for benchmark in self._benchmarks for image in benchmark.cleanup_images()]
+            for image in images:
+                ctx.cmd.run(["docker", "rmi", image], quiet=Quiet.ALL, check=False)  # run -qq ... || true
+        if level == "containers":
+            return 0
+        weights = [ctx.paths.models, *(folder for engine in self.engines for folder in engine.weight_dirs())]
+        ctx.cmd.run(["rm", "-rf", *(str(folder) for folder in weights)])
+        if level == "weights":
+            return 0
+        ctx.cmd.run(["rm", "-rf", base])
+        if not ctx.settings.dry_run:
+            ctx.console.say(f"Removed {base}")
+        return 0
+
+    def _contents(self, folder: Path) -> list[str]:
+        """`"$BASE"/*` unquoted: what it names, or the pattern itself when it names nothing."""
+        found = self.ctx.files.glob(folder, "*")
+        return [str(path) for path in found] if found else [f"{folder}/*"]
+
+    def _ask_level(self) -> str | None:
+        """The level menu (cleanup without a level): None when the answer names no level."""
+        console = self.ctx.console
+        console.info("  1) stop      stop model servers")
+        console.info("  2) containers  stop + remove Docker images and Cybench containers")
+        console.info("  3) weights   containers + delete downloaded model weights")
+        console.info(
+            f"  4) all       everything under {self.ctx.paths.home} (weights, PolyStrata, Strata, Cybench, results, "
+            "venv, API key)"
+        )
+        answer = console.ask("Level [1-4]: ")
+        return {"1": "stop", "2": "containers", "3": "weights", "4": "all"}.get(answer)

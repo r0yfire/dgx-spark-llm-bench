@@ -31,13 +31,47 @@ class _Process:
     argv: list[str]
     alive: bool
     session: list[int]  # other members of its session, still running
+    start: str = ""  # its start time, as /proc/PID/stat's field 22 gives it
+    ignores_term: bool = False  # SIGTERM leaves it running; SIGKILL ends it
+    survives_kill: bool = False  # nothing ends it (an uninterruptible sleep): the stop fails
+
+
+# `env`'s options that take the next word as their value, and those that stand alone (GNU coreutils env).
+_ENV_WITH_VALUE = frozenset({"-C", "--chdir", "-u", "--unset", "-S", "--split-string"})
+_ENV_ALONE = frozenset({"-", "-i", "--ignore-environment", "-0", "--null", "-v", "--debug"})
+
+
+def exec_command_line(argv: list[str]) -> list[str]:
+    """The command line a launched server has once the launch's own `env` (`env -C <folder> ...`, `env NAME=VALUE
+    ...`) has exec'd its program: what /proc/PID/cmdline holds, so what a marker is matched against."""
+    args = list(argv)
+    while args and Path(args[0]).name == "env":
+        index = 1
+        while index < len(args):
+            word = args[index]
+            if word in _ENV_WITH_VALUE:
+                index += 2
+            elif word in _ENV_ALONE or word.startswith(("--chdir=", "--unset=")):
+                index += 1
+            elif word == "--":
+                index += 1
+                break
+            elif "=" in word and not word.startswith("-"):
+                index += 1
+            else:
+                break
+        args = args[index:]
+    return args
 
 
 class FakeProcesses:
     """Native processes, simulated. A launched process runs until it is stopped or `exit` ends it. `pid_of` finds
-    it only when the argv it was launched with holds the marker, read as Bash reads /proc/PID/cmdline. Seed a
-    server another tool started with `running`, and a PID file whose process is gone with `stale`. A port listens
-    when the test puts its text in `listening` (`"8000"`; PORT is text, compared as given).
+    it as native_pid does: the PID file names a live process, its start time (when the file has one) is the
+    process's, and the marker is in its command line, read as Bash reads /proc/PID/cmdline: the argv it was launched
+    with once the launch's own `env` has exec'd the program (`exec_command_line`). Seed a server another tool started
+    with `running` (with `pid_file_start`, a PID file whose START is not the process's: not ours; `ignores_term` and
+    `survives_kill` for a server a stop must SIGKILL, or cannot end), and a PID file whose process is gone with
+    `stale`. A port listens when the test puts its text in `listening` (`"8000"`; PORT is text, compared as given).
 
     With `files`, the MemoryFiles the other fakes of the test share, it acts on that machine: `launch` raises what
     the adapter raises when `cwd` or the folder of the log or of the PID file is missing, truncates the log, and
@@ -67,10 +101,26 @@ class FakeProcesses:
         self._next_start = 1000  # the START written into PID files: clock ticks since boot, as /proc/PID/stat has
         self._processes: dict[int, _Process] = {}
         self._pid_files: dict[Path, int] = {}
+        self._contents: dict[Path, tuple[str, str]] = {}  # what each PID file holds, without a machine
 
-    def running(self, pid_file: Path, argv: list[str], *, pid: int | None = None) -> int:
-        """A running process named by `pid_file`; returns its PID."""
-        return self._start(pid_file, _Process(list(argv), alive=True, session=[]), pid, seed=True)
+    def running(
+        self,
+        pid_file: Path,
+        argv: list[str],
+        *,
+        pid: int | None = None,
+        pid_file_start: str | None = None,
+        ignores_term: bool = False,
+        survives_kill: bool = False,
+    ) -> int:
+        """A running process named by `pid_file`; returns its PID. The PID file holds the process's start time, or
+        `pid_file_start` when given (a file that outlived its server, whose PID was taken by a new one)."""
+        process = _Process(list(argv), alive=True, session=[], ignores_term=ignores_term, survives_kill=survives_kill)
+        return self._start(pid_file, process, pid, seed=True, pid_file_start=pid_file_start)
+
+    def start_of(self, pid: int) -> str:
+        """The start time of process `pid` (what /proc/PID/stat's field 22 gives)."""
+        return self._processes[pid].start
 
     def stale(self, pid_file: Path, *, pid: int | None = None, session: Iterable[int] = ()) -> int:
         """A PID file whose process is gone, with the other members of its session (`session`) still running."""
@@ -104,10 +154,15 @@ class FakeProcesses:
     def pid_of(self, pid_file: Path, marker: str) -> int | None:
         if not self._present(pid_file):
             return None
-        pid = self._pid_files[pid_file]
-        if not self.alive(pid):
+        written, start = self._fields(pid_file)
+        if not written.isascii() or not written.isdigit() or not self.alive(int(written)):
             return None
-        command_line = "".join(f"{arg} " for arg in self._processes[pid].argv)  # NUL-ended args, NULs read as spaces
+        pid = int(written)
+        process = self._processes[pid]
+        if start and start != process.start:  # older PID files hold no start time: the marker decides alone
+            return None
+        # NUL-ended args, NULs read as spaces
+        command_line = "".join(f"{arg} " for arg in exec_command_line(process.argv))
         return pid if marker in command_line else None
 
     def stop(self, pid_file: Path, label: str, marker: str) -> None:
@@ -133,8 +188,15 @@ class FakeProcesses:
             return
         else:
             self._say(f"Stopping {label}")
-            self._processes[pid].alive = False
-            self._processes[pid].session = []
+            process = self._processes[pid]
+            if process.ignores_term or process.survives_kill:
+                self._say(f"{label} did not exit within 60 s; sending SIGKILL")
+                if process.survives_kill:
+                    raise SparkLlmError(
+                        f"{label} (session {pid}) is still running after SIGKILL: ps -o pid,args -s {pid}"
+                    )
+            process.alive = False
+            process.session = []
         del self._pid_files[pid_file]
         if self._files is not None:
             self._files.remove(pid_file)
@@ -161,16 +223,29 @@ class FakeProcesses:
             return False
         return True
 
-    def _start(self, pid_file: Path, process: _Process, pid: int | None, *, seed: bool) -> int:
+    def _fields(self, pid_file: Path) -> tuple[str, str]:
+        """The PID and START the PID file holds (`read -r pid st _`): from the machine when there is one."""
+        if self._files is None:
+            return self._contents[pid_file]
+        line = self._files.read_bytes(pid_file).split(b"\n", 1)[0].decode("utf-8", "replace")
+        fields = [*line.split(), "", ""]
+        return fields[0], fields[1]
+
+    def _start(
+        self, pid_file: Path, process: _Process, pid: int | None, *, seed: bool, pid_file_start: str | None = None
+    ) -> int:
         if pid is None:
             while self._next_pid in self._processes:
                 self._next_pid += 1
             pid = self._next_pid
         elif pid in self._processes:
             raise ValueError(f"PID {pid} is in use")
+        process.start = str(self._next_start)
+        self._next_start += 1
+        written = process.start if pid_file_start is None else pid_file_start
+        self._contents[pid_file] = (str(pid), written)
         if self._files is not None:
-            content = f"{pid} {self._next_start}\n"
-            self._next_start += 1
+            content = f"{pid} {written}\n"
             if seed:
                 self._files.add_file(pid_file, content)  # set-up: creates the folders
             else:

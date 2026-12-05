@@ -5,7 +5,8 @@ from typing import Literal
 
 import pytest
 
-type ConsoleKind = Literal["say", "say_err", "info", "warn", "confirm", "ask"]
+# "out" and "err": what a program the run lets write to the terminal wrote there (FakeCommands with a console), raw.
+type ConsoleKind = Literal["say", "say_err", "info", "warn", "confirm", "ask", "out", "err"]
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,10 @@ class FakeConsole:
 
     def unused(self) -> list[ConsoleLine]:
         return [ConsoleLine(prompt.kind, prompt.text) for prompt in self._script]
+
+    def program_output(self, stream: Literal["out", "err"], text: str) -> None:
+        """What a program wrote to the run's stdout ("out") or stderr ("err") itself, as written: no newline added."""
+        self.lines.append(ConsoleLine(stream, text))
 
     def say(self, text: str) -> None:
         self.lines.append(ConsoleLine("say", text))

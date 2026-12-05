@@ -6,6 +6,7 @@ engines are wired into them by the start (Task 13)."""
 
 import re
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.context import Ctx
@@ -45,9 +46,17 @@ def public_host(ctx: Ctx) -> str:
     (`hostname -I | awk '{print $1}'`: the first field of each line, the trailing newlines dropped)."""
     if ctx.settings.bind != "0.0.0.0":
         return ctx.settings.bind
-    output = ctx.cmd.query(["hostname", "-I"]).stdout
+    output = ctx.cmd.query(["hostname", "-I"], show_stderr=True).stdout
     lines = output.removesuffix("\n").split("\n") if output else []
     return "\n".join(re.split(r"[ \t]+", line.strip(" \t"))[0] for line in lines).rstrip("\n")
+
+
+def show_log_tail(ctx: Ctx, log: Path, lines: int) -> None:
+    """`tail -<lines> <log>` as the oracle runs it when a server it waits for is gone (spark-llm.sh 1429-1434, 1444):
+    the program writes the end of the log to the terminal itself, so it comes out exactly as tail prints it (a last
+    line without a newline stays so, bytes that are not UTF-8 stay as they are), and a missing log gets tail's own
+    message on stderr. Its status is not looked at: the run fails next anyway."""
+    ctx.cmd.query(["tail", f"-{lines}", str(log)], show_stdout=True, show_stderr=True)
 
 
 def chat_body(served: str) -> str:
@@ -135,7 +144,7 @@ def wait_ready(
     say where it is ready. Each round, every `poll_s` seconds for up to `timeout_s`: `check_alive` first, then
     /v1/models, then a one-token chat completion of `served` (a front end can list models before its engine has
     loaded), both with the key. `check_alive` raises EngineExited when the server is gone: the tail of its log is
-    printed, its cleanup runs, then the run fails with its message (the oracle's order, spark-llm.sh 1428-1444).
+    shown, its cleanup runs, then the run fails with its message (the oracle's order, spark-llm.sh 1428-1444).
     `model` and `engine_name` name the build in the messages."""
     url = f"http://{probe_host(ctx.settings.bind)}:{ctx.settings.port}"
     api_key = ApiKey(ctx)
@@ -145,8 +154,8 @@ def wait_ready(
         try:
             check_alive()
         except EngineExited as exited:
-            if exited.log_tail:
-                ctx.console.info(exited.log_tail.removesuffix("\n"))
+            if exited.show_tail is not None:
+                exited.show_tail()
             if exited.cleanup is not None:
                 exited.cleanup()
             raise SparkLlmError(exited.message) from None

@@ -284,8 +284,10 @@ from tests.parity import cases, package_runner, world
 from tests.parity import scenario as scenarios
 from tests.parity.test_parity import run_case
 
-CASE = cases.Case(scenario="installed", action="start", args=("flashnext-abl", "velogb10"))
-assert CASE.mark() is not None  # its owner has not landed: a strict xfail that only a ParityMismatch satisfies
+# sglang (Task 15): its owner has not landed, so a strict xfail that only a ParityMismatch satisfies; the oracle's start
+# reaches stop_all's `docker ps -a --format {{.Names}}`, which STUB_FAULT answers with an effect outside the case
+CASE = cases.Case(scenario="installed", action="start", args=("inkling2mini-heretic", "sglang"))
+assert CASE.mark() is not None
 
 
 @pytest.mark.parametrize("case", [pytest.param(CASE, marks=CASE.mark())])

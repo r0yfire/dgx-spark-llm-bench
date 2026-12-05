@@ -96,28 +96,24 @@ def test_proxy_alive_for_one_the_bash_tool_started() -> None:
     assert proxy.alive()
 
 
-@pytest.mark.parametrize(
-    ("log", "lines", "tail"),
-    [
-        (b"", 20, ""),
-        (b"one\n", 20, "one\n"),
-        (b"".join(b"line %d\n" % i for i in range(30)), 20, "".join(f"line {i}\n" for i in range(10, 30))),
-        (b"a\nb\nc", 2, "b\nc"),  # a last line without its newline is a line
-        (b"a\n\n\n", 2, "\n\n"),
-        (b"caf\xc3\xa9 \xff\n", 1, "café �\n"),
-    ],
-)
-def test_proxy_log_tail_is_what_tail_prints(log: bytes, lines: int, tail: str) -> None:
+def test_proxy_show_log_tail_is_tail_itself_on_the_terminal() -> None:
+    # `tail -20 "$BASE/logs/velogb10-proxy.log"` (spark-llm.sh 1434): tail prints it, exactly as it prints it, and
+    # says so itself when the log is missing (serving.show_log_tail)
     proxy, m = sidecar()
-    m.files.add_file(LOG, log)
+    m.commands.answer(["tail", "-20", str(LOG)], "a\nb", stderr="")
+    m.commands.answer(["tail", "-20", str(LOG)], stderr=f"tail: cannot open '{LOG}' for reading: No such file or "
+                      "directory\n", returncode=1)  # fmt: skip
 
-    assert proxy.log_tail(lines) == tail
+    proxy.show_log_tail(20)
+    proxy.show_log_tail(20)
 
-
-def test_proxy_log_tail_of_a_missing_log_is_empty() -> None:
-    proxy, _ = sidecar()
-
-    assert proxy.log_tail(20) == ""
+    assert [(c.argv, c.show_stdout, c.show_stderr) for c in m.commands.queries] == [
+        (["tail", "-20", str(LOG)], True, True)
+    ] * 2
+    assert m.console.lines == [
+        ConsoleLine("out", "a\nb"),
+        ConsoleLine("err", f"tail: cannot open '{LOG}' for reading: No such file or directory\n"),
+    ]
 
 
 def test_proxy_script_and_its_sha256() -> None:

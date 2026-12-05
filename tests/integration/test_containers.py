@@ -108,7 +108,18 @@ def oracle_logs(name: str, lines: int) -> str:
     return subprocess.run(["bash", "-c", script, "_", str(lines), name], capture_output=True, text=True).stdout
 
 
-def test_container_lifecycle(docker: tuple[Containers, Ctx, FakeConsole], own: OwnContainers) -> None:
+def shown_logs(containers: Containers, name: str, lines: int, capfd: pytest.CaptureFixture[str]) -> str:
+    """What show_logs leaves on the terminal (both streams on stdout, nothing on stderr)."""
+    capfd.readouterr()
+    containers.show_logs(name, lines)
+    out, err = capfd.readouterr()
+    assert err == ""
+    return out
+
+
+def test_container_lifecycle(
+    docker: tuple[Containers, Ctx, FakeConsole], own: OwnContainers, capfd: pytest.CaptureFixture[str]
+) -> None:
     containers, _, console = docker
     name = unique_name()
     # Each line a second apart: stdout and stderr reach the daemon through pipes of their own, so lines written at
@@ -123,9 +134,9 @@ def test_container_lifecycle(docker: tuple[Containers, Ctx, FakeConsole], own: O
     assert containers.image_present(BUSYBOX)
     assert containers.image_id(BUSYBOX).startswith("sha256:")
     assert console.lines == [ConsoleLine("say", f"Image {BUSYBOX} already pulled")]
-    assert eventually(lambda: containers.logs_tail(name, 60) == "one\ntwo\nthree\n")
-    assert containers.logs_tail(name, 2) == "two\nthree\n" == oracle_logs(name, 2)
-    assert containers.logs_tail(name, 60) == oracle_logs(name, 60)
+    assert eventually(lambda: oracle_logs(name, 60) == "one\ntwo\nthree\n")
+    assert shown_logs(containers, name, 2, capfd) == "two\nthree\n" == oracle_logs(name, 2)
+    assert shown_logs(containers, name, 60, capfd) == oracle_logs(name, 60)
     assert containers.running(name)
     assert containers.state(name) == "running 0"
     assert name in containers.ours()  # by its label; nothing else ours() lists is touched
@@ -138,7 +149,7 @@ def test_container_lifecycle(docker: tuple[Containers, Ctx, FakeConsole], own: O
 
 
 def test_exited_container_is_not_running_and_keeps_its_log(
-    docker: tuple[Containers, Ctx, FakeConsole], own: OwnContainers
+    docker: tuple[Containers, Ctx, FakeConsole], own: OwnContainers, capfd: pytest.CaptureFixture[str]
 ) -> None:
     containers, _, _ = docker
     name = unique_name()
@@ -148,7 +159,7 @@ def test_exited_container_is_not_running_and_keeps_its_log(
 
     assert eventually(lambda: containers.state(name) == "exited 0")
     assert not containers.running(name)
-    assert containers.logs_tail(name, 60) == "loading\nCUDA error: out of memory\n" == oracle_logs(name, 60)
+    assert shown_logs(containers, name, 60, capfd) == "loading\nCUDA error: out of memory\n" == oracle_logs(name, 60)
     assert name in containers.ours()
 
     containers.remove(name, silent=True)  # a liveness check's cleanup

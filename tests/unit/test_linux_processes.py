@@ -16,7 +16,7 @@ from spark_llm.adapters import LinuxProcesses, LocalFiles, SubprocessCommands, S
 from spark_llm.environment import Environment
 from spark_llm.errors import SparkLlmError
 from tests.fakes import FakeConsole
-from tests.unit.test_dry_run import MARKER, PID_FILE, SERVER, machine, seed_process
+from tests.unit.test_dry_run import MARKER, PID_FILE, SERVER, machine, running_server, seed_process, stale_server
 
 PATH_ONLY = Environment({"PATH": os.environ["PATH"]})
 
@@ -175,3 +175,27 @@ def test_session_members_and_port_listening_ask_as_bash_does() -> None:
     assert m.processes.port_listening("8000")
     assert not m.processes.port_listening("8000")
     assert m.processes.port_listening("08000")  # PORT as given: ss -ltn "( sport = :$PORT )", never checked
+
+
+def test_pkill_pgrep_and_ss_leave_on_the_terminal_what_the_oracle_does() -> None:
+    # native_stop: `pkill -TERM -s "$pid" || true` (both streams on the terminal), `pgrep -s "$1" >/dev/null` (stderr
+    # on the terminal) and `pgrep -s "$old" | paste ...` (stdout read, stderr on the terminal); stop_all and
+    # port_free_or_die: `ss -ltn "( sport = :$1 )" | grep -q LISTEN` (stderr on the terminal). Checkpoint 1, F11.
+    m = machine(dry_run=False)
+    running_server(m)
+    m.commands.answer(["pkill", "-TERM", "-s", "4242"])
+    m.commands.answer(["pgrep", "-s", "4242"], returncode=1)
+    m.commands.answer(["ss", "-ltn", "( sport = :8000 )"], "")
+    m.processes.stop(PID_FILE, "TensorFold", MARKER)
+    m.files.remove_tree(Path("/proc/4242"))  # the server is gone now
+    stale_server(m)
+    m.processes.stop(PID_FILE, "TensorFold", MARKER)
+    m.processes.port_listening("8000")
+
+    shown = [(" ".join(call.argv), call.show_stdout, call.show_stderr) for call in m.commands.queries]
+    assert shown == [
+        ("pkill -TERM -s 4242", True, True),
+        ("pgrep -s 4242", False, True),  # session_gone
+        ("pgrep -s 4242", False, True),  # the stale PID file's survivors
+        ("ss -ltn ( sport = :8000 )", False, True),
+    ]

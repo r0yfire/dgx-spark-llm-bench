@@ -25,10 +25,10 @@ def _read_only(env: Mapping[str, str]) -> Mapping[str, str]:
     return MappingProxyType(dict(env))
 
 
-def _absolute(home: Path) -> Path:
-    if not home.is_absolute():
-        raise ValueError("home must be an absolute path (from_env makes a relative one absolute)")
-    return home
+def _absolute(path: Path) -> Path:
+    if not path.is_absolute():
+        raise ValueError("home and cwd must be absolute paths (from_env makes a relative home absolute)")
+    return path
 
 
 class Settings(BaseModel):
@@ -37,7 +37,9 @@ class Settings(BaseModel):
     PORT, BIND and CTX are the text the Bash script keeps (`${PORT:-8000}`, `${BIND:-0.0.0.0}`, `${CTX:-262144}`), and
     nothing is checked when they are read, as in the script, which runs any command with any of them: a start calls
     `check_bind`, PORT is never checked, and the engines that check CTX check it at their start, each with its own
-    message. `home` is always absolute, so every port can require absolute paths."""
+    message. `home` is always absolute, so every port can require absolute paths. `cwd` is the folder the run started
+    in, read once: where a relative SPARK_LLM_HOME is, and where the oracle globs an engine's unquoted *_EXTRA words
+    (`${LLAMA_EXTRA:-...}` holding `x*` names the files of the current folder)."""
 
     # env may hold secrets (HF_TOKEN, API keys): repr=False keeps it out of repr() and str(), exclude=True out of
     # model_dump() and model_dump_json(), and hide_input_in_errors keeps pydantic from printing the input of a failed
@@ -45,6 +47,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     home: Annotated[Path, AfterValidator(_absolute)]
+    cwd: Annotated[Path, AfterValidator(_absolute)]
     port: str = DEFAULT_PORT
     bind: str = DEFAULT_BIND
     ctx: str = DEFAULT_CTX
@@ -71,8 +74,10 @@ class Settings(BaseModel):
             home = f"{env['HOME']}/spark-llm"
         path = Path(home)
         ctx = env.get("CTX", "")
+        cwd = Path(os.getcwd())
         return cls(
-            home=path if path.is_absolute() else Path(os.getcwd()) / path,
+            home=path if path.is_absolute() else cwd / path,
+            cwd=cwd,
             port=env.get("PORT") or DEFAULT_PORT,
             bind=env.get("BIND") or DEFAULT_BIND,
             ctx=ctx or DEFAULT_CTX,

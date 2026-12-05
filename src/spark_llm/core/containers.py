@@ -81,12 +81,12 @@ class Containers:
         else:
             self._ctx.cmd.run(argv, quiet=Quiet.STDOUT)
 
-    def logs_tail(self, name: str, lines: int) -> str:
-        """The last `lines` lines of container `name`'s log, its stdout and stderr as one stream in the order they
-        were written, as `docker logs --tail <lines> "$c" 2>&1 || true` prints them (whatever docker says when it
-        cannot, too): the log tail of an EngineExited."""
-        argv = ["docker", "logs", "--tail", str(lines), name]
-        return self._ctx.cmd.query(argv, stderr_to_stdout=True).stdout
+    def show_logs(self, name: str, lines: int) -> None:
+        """`docker logs --tail <lines> "$c" 2>&1 || true`, as a liveness check runs it before it fails: not read back,
+        docker writes the container's stdout and stderr as one stream to the terminal's stdout, as it writes them (a
+        last line without a newline stays so), and whatever it says when it cannot, too. The show_tail of an
+        EngineExited."""
+        self._ctx.cmd.query(["docker", "logs", "--tail", str(lines), name], show_stdout=True, stderr_to_stdout=True)
 
     def image_present(self, image: str) -> bool:
         """Whether Docker holds `image`: `docker image inspect "$IMG" >/dev/null 2>&1`."""

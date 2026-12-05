@@ -154,10 +154,24 @@ class GuardedCommands:
         env: Environment | None = None,
         input: str | None = None,
         timeout: float | None = None,
+        stderr_to_stdout: bool = False,
+        input_file: Path | None = None,
+        show_stdout: bool = False,
+        show_stderr: bool = False,
     ) -> CommandResult:
         if not self._allowed(argv, cwd, env):
             return CommandResult(126, "", f"parity: refused to run {argv[0]}\n")
-        return self._inner.query(argv, cwd=cwd, env=env, input=input, timeout=timeout)
+        return self._inner.query(
+            argv,
+            cwd=cwd,
+            env=env,
+            input=input,
+            timeout=timeout,
+            stderr_to_stdout=stderr_to_stdout,
+            input_file=input_file,
+            show_stdout=show_stdout,
+            show_stderr=show_stderr,
+        )
 
     def run(
         self,

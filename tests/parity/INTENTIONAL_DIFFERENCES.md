@@ -39,3 +39,21 @@ Tolerated, on the package side: `tree "{BASE}/.bench.lock"`.
 aider-polyglot.sh's --run makes its model settings in a temporary file (`tmp=$(mktemp)`, line 223) and then checks the settings (model_settings); when it refuses one (AIDER_THINKING, AIDER_EFFORT, AIDER_MAX_TOKENS, or a model it has no sampling for) it dies and leaves that file in TMPDIR. The package does not leave it. Tolerated: only that file, on the oracle's side: an added `tmp.` plus mktemp's ten random characters directly in the run's TMPDIR.
 
 Tolerated, on the bash side: `tree "{SIDE}/tmp/tmp.??????????"`.
+
+## lock-held-env
+
+While the package holds the benchmark lock (install, start), every program it runs with the run's own environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a spark-llm run started under it does not wait for its own lock; the oracle has no lock. Native servers and recipe scripts get their allow-listed environments exactly as before. Tolerated: that one variable's name, on the package's program runs only.
+
+Tolerated, on the package side: `env_names {"kind": "exec", "pattern": "^SPARK_LLM_LOCK_HELD$"}`.
+
+## empty-key-file-mode
+
+When the key file exists but is empty, the oracle's ensure_key writes the new key into it with a redirection (`( umask 077; python3 -c ... > "$KEYFILE" )`), which keeps the file's own mode (a 644 file stays readable by everyone, with the key in it); the package's ApiKey.ensure writes it with mode 600, as every new key file gets. Nothing is tolerated: no scenario holds an empty key file (each that has one holds a key, or none).
+
+Tolerated: nothing (the cases avoid it).
+
+## need-docker-user-unset
+
+With USER unset and a Docker that does not answer, the oracle stops at `USER: unbound variable` (set -u, in need_docker's message; bash's own status, 127), where the package prints `error: cannot talk to Docker (is in the docker group?)` with status 1. Nothing is tolerated: every case runs with USER set (harness.case_env).
+
+Tolerated: nothing (the cases avoid it).

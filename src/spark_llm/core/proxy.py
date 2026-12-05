@@ -10,6 +10,7 @@ from typing import ClassVar
 from spark_llm.core.allowlists import native_env
 from spark_llm.core.context import Ctx
 from spark_llm.core.pythons import system_path
+from spark_llm.core.serving import show_log_tail
 from spark_llm.errors import SparkLlmError
 
 # The package's byte copy of the oracle's auth-proxy.py. It keeps its name: the marker below is a piece of its
@@ -61,15 +62,10 @@ class KeyProxySidecar:
         """native_stop, its messages naming `label` (`veloGB10's key proxy`, `SGLang's key proxy`)."""
         self._ctx.procs.stop(self.pid_file, label, self.MARKER)
 
-    def log_tail(self, lines: int) -> str:
-        """The last `lines` lines of the proxy's log, as `tail -<lines>` prints them ("" when there is no log)."""
-        try:
-            data = self._ctx.files.read_bytes(self.log)
-        except FileNotFoundError:
-            return ""
-        ended = data.endswith(b"\n")
-        kept = (data[:-1] if ended else data).split(b"\n")[-lines:] if data and lines > 0 else []
-        return (b"\n".join(kept) + (b"\n" if ended else b"")).decode("utf-8", errors="replace")
+    def show_log_tail(self, lines: int) -> None:
+        """`tail -<lines>` of the proxy's log, printed by tail itself (serving.show_log_tail): what the oracle shows
+        when the proxy is gone (spark-llm.sh 1434, 1444)."""
+        show_log_tail(self._ctx, self.log, lines)
 
     def ensure_port_free(self, port: int | str, what: str) -> None:
         """port_free_or_die: wait up to 10 s for `port` (`what` it is) to be free before a start; else fail."""

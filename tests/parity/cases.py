@@ -42,7 +42,7 @@ TASKS: dict[int, str] = {
     23: "aider",
     26: "the menu",
 }
-LANDED: frozenset[int] = frozenset({5})  # add a task's number when it lands
+LANDED: frozenset[int] = frozenset({5, 13})  # add a task's number when it lands
 
 ENGINE_TASK = {
     "llamacpp": 13,
@@ -237,6 +237,37 @@ def _engines_running(case: Case) -> set[str]:
     return found
 
 
+@functools.cache
+def _disk_gb(model: str, engine: str) -> int:
+    """The build's static disk need, as the package declares it (test_declarations.py checks it is the oracle's)."""
+    from spark_llm.registry import Registry
+
+    return Registry.load().resolve(model, engine).disk_gb
+
+
+def _refused_before_the_engine(case: Case) -> bool:
+    """Whether a start or install ends in the shared flow, before any code of the target engine's own runs (so it
+    needs Task 13 only): an install whose static disk need is more than the scenario's free space (preflight,
+    spark-llm.sh 252-255; strata computes its need in its own code, st_need_gb), or a start with a variant's invalid
+    setting, which every start's settings check refuses (check_options, 1357-1373; the target's own CTX check before
+    it passes at the default CTX)."""
+    model, engine = case.args
+    if case.action == "install":
+        return engine != "strata" and _disk_gb(model, engine) > case.scenario_spec().free_gb
+    return any(is_invalid(name, value) for name, value in case.env.items())
+
+
+def _port_stays_busy(case: Case) -> bool:
+    """Whether the scenario's machine answers that something listens on PORT whatever is stopped (the recorded Spark,
+    which serves a model the stubs cannot stop): a real stop_all then dies at its port wait."""
+    port = case.env.get("PORT", "8000")
+    return any(
+        answer.argv == ["ss", "-ltn", f"( sport = :{port} )"] and "LISTEN" in answer.responses[-1].stdout
+        for answer in case.scenario_spec().answers
+        if answer.responses
+    )
+
+
 def owner(case: Case) -> int:
     """The task whose landing makes the case pass: the latest task its path needs."""
     needed = {case.extra_owner} if case.extra_owner else set()
@@ -247,8 +278,15 @@ def owner(case: Case) -> int:
             needed |= {13, *(ENGINE_TASK[e] for e in STATUS_ENGINES)}
         case "stop":
             needed |= {13, *(ENGINE_TASK[e] for e in _engines_running(case))}
+        case "start" | "install" if _refused_before_the_engine(case):
+            needed.add(13)
         case "start" | "install":
             needed |= {13, ENGINE_TASK[case.args[1]], *(ENGINE_TASK[e] for e in _engines_running(case))}
+        case "cleanup" if not case.yes:
+            needed.add(13)  # no --yes and no answer: `aborted` before anything is stopped (1838)
+        case "cleanup" if not case.dry_run and _port_stays_busy(case):
+            # stop_all ends the run waiting for PORT (1481-1482) before any level's own removals
+            needed |= {13, *(ENGINE_TASK[e] for e in _engines_running(case))}
         case "cleanup":
             needed |= {13, *(ENGINE_TASK[e] for e in _engines_running(case))}
             if case.args[0] != "stop":

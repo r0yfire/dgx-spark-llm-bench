@@ -302,29 +302,17 @@ def test_dry_run_query_keeps_stderr_to_stdout() -> None:
     assert inner.queries[0].stderr_to_stdout is True
 
 
-class _QueryWithoutMerge:
-    """A Commands written before `stderr_to_stdout` existed (the parity harness's GuardedCommands is one): its query
-    takes only the older options."""
+def test_dry_run_query_passes_every_option_on() -> None:
+    # Every Commands takes the port's whole query signature now (the parity harness's GuardedCommands included, Task
+    # 13), so the wrapper hands each option to the query it wraps as given.
+    inner, console = FakeCommands(), FakeConsole()
+    stdin = Path("/home/ada/spark-llm/models/shard.gguf")
+    inner.answer(["sha256sum"], "abc  -\n", input_file=stdin)
+    inner.answer(["df", "-BG"], "Avail\n")
 
-    def __init__(self) -> None:
-        self.asked: list[list[str]] = []
+    DryRunCommands(inner, console).query(["sha256sum"], input_file=stdin, show_stderr=True, timeout=5.0)
+    DryRunCommands(inner, console).query(["df", "-BG"], show_stdout=True, stderr_to_stdout=True)
 
-    def query(
-        self,
-        argv: list[str],
-        *,
-        cwd: Path | None = None,
-        env: Environment | None = None,
-        input: str | None = None,
-        timeout: float | None = None,
-    ) -> CommandResult:
-        self.asked.append(argv)
-        return CommandResult(0, "ok\n", "")
-
-
-def test_dry_run_query_passes_stderr_to_stdout_on_only_when_asked() -> None:
-    inner = _QueryWithoutMerge()
-    commands = DryRunCommands(inner, FakeConsole())  # type: ignore[arg-type]
-
-    assert commands.query(["docker", "ps", "-q"], timeout=5.0) == CommandResult(0, "ok\n", "")
-    assert inner.asked == [["docker", "ps", "-q"]]
+    first, second = inner.queries
+    assert (first.input_file, first.show_stderr, first.timeout, first.show_stdout) == (stdin, True, 5.0, False)
+    assert (second.show_stdout, second.stderr_to_stdout, second.show_stderr) == (True, True, False)

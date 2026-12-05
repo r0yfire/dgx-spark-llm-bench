@@ -171,16 +171,24 @@ def test_remove_under_dry_run_prints_its_line() -> None:
     assert m.commands.runs == []
 
 
-def test_logs_tail_folds_stderr_into_stdout() -> None:
-    # `docker logs --tail 60 "$c" 2>&1 || true`: both streams as one, whatever the status.
+def test_show_logs_leaves_both_streams_on_the_terminals_stdout() -> None:
+    # `docker logs --tail 60 "$c" 2>&1 || true` (spark-llm.sh 1435-1442): not read back; docker writes the container's
+    # stdout and stderr to the terminal's stdout as one stream, as it writes them, whatever its status.
     containers, m = docker_machine()
     logs = ["docker", "logs", "--tail", "60", "llm-qwen"]
-    m.commands.answer(logs, "loading weights\n", stderr="CUDA error: out of memory\n")
+    m.commands.answer(logs, "loading weights\n", stderr="CUDA error: out of memory")
     m.commands.answer(["docker", "logs", "--tail", "60", "llm-none"], stderr="Error: No such container\n", returncode=1)
 
-    assert containers.logs_tail("llm-qwen", 60) == "loading weights\nCUDA error: out of memory\n"
-    assert containers.logs_tail("llm-none", 60) == "Error: No such container\n"
-    assert m.commands.queries[0].stderr_to_stdout is True
+    containers.show_logs("llm-qwen", 60)
+    containers.show_logs("llm-none", 60)
+
+    assert [(c.argv, c.show_stdout, c.stderr_to_stdout) for c in m.commands.queries] == [
+        (logs, True, True), (["docker", "logs", "--tail", "60", "llm-none"], True, True),
+    ]  # fmt: skip
+    assert m.console.lines == [
+        ConsoleLine("out", "loading weights\nCUDA error: out of memory"),
+        ConsoleLine("out", "Error: No such container\n"),
+    ]
 
 
 # ---------------------------------------------------------------- images

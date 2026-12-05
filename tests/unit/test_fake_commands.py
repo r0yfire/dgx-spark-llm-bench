@@ -9,7 +9,16 @@ from spark_llm.adapters.commands import check_output_options
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
 from spark_llm.ports import CommandResult, Quiet
-from tests.fakes import DescribeCall, FakeCommands, MemoryFiles, QueryCall, RunCall, WhichCall
+from tests.fakes import (
+    ConsoleLine,
+    DescribeCall,
+    FakeCommands,
+    FakeConsole,
+    MemoryFiles,
+    QueryCall,
+    RunCall,
+    WhichCall,
+)
 
 UNSCRIPTED = pytest.fail.Exception  # what a strict fake raises: a test failure, never caught by `except Exception`
 
@@ -359,3 +368,52 @@ def test_fake_commands_run_effect_happens_when_the_run_is_taken() -> None:
     assert commands.run(["curl", "-o", str(part)], check=False) == 18
     assert files.read_bytes(part) == b"half"
     assert commands.run(["curl", "-o", str(part)], check=False) == 0  # nothing more scripted: no effect either
+
+
+# ---------------------------------------------------------------- a stream left on the terminal (Task 13)
+
+
+def test_fake_commands_shown_streams_go_to_the_console_as_written() -> None:
+    # `df` (stderr shown), `docker logs ... 2>&1 || true` (both on stdout), `pkill ... || true` (both shown): the fake
+    # hands what the program wrote to the console, raw, in the order of the run's other lines, and leaves it out of
+    # the result, as the real adapter does.
+    console = FakeConsole()
+    commands = FakeCommands(console=console)
+    df = ["df", "-BG", "--output=avail", "/state"]
+    logs = ["docker", "logs", "--tail", "60", "llm-x"]
+    pkill = ["pkill", "-TERM", "-s", "4242"]
+    commands.answer(df, "Avail\n 900G\n", stderr="df: warning\n")
+    commands.answer(logs, "loading", stderr=" died", returncode=1)
+    commands.answer(pkill, "out\n", stderr="pkill: denied\n", returncode=1)
+
+    console.say("before")
+    assert commands.query(df, show_stderr=True) == CommandResult(0, "Avail\n 900G\n", "")
+    assert commands.query(logs, show_stdout=True, stderr_to_stdout=True) == CommandResult(1, "", "")
+    assert commands.query(pkill, show_stdout=True, show_stderr=True) == CommandResult(1, "", "")
+
+    assert console.lines == [
+        ConsoleLine("say", "before"),
+        ConsoleLine("err", "df: warning\n"),
+        ConsoleLine("out", "loading died"),
+        ConsoleLine("out", "out\n"),
+        ConsoleLine("err", "pkill: denied\n"),
+    ]
+    assert [(call.show_stdout, call.show_stderr) for call in commands.queries] == [
+        (False, True), (True, False), (True, True),
+    ]  # fmt: skip
+
+
+def test_fake_commands_shown_shell_messages_and_no_console() -> None:
+    console = FakeConsole()
+    commands = FakeCommands(files=MemoryFiles(), console=console)
+
+    assert commands.query(["ls"], cwd=Path("/missing"), show_stderr=True) == CommandResult(1, "", "")
+    assert console.lines == [ConsoleLine("err", "cd: /missing: No such file or directory\n")]
+    quiet = FakeCommands()  # without a console, shown output goes nowhere
+    quiet.answer(["true"], "x\n")
+    assert quiet.query(["true"], show_stdout=True) == CommandResult(0, "", "")
+
+
+def test_fake_commands_refuse_stderr_both_shown_and_folded() -> None:
+    with pytest.raises(ValueError, match="stderr"):
+        FakeCommands().query(["true"], show_stderr=True, stderr_to_stdout=True)

@@ -28,7 +28,8 @@ def _start_field(stat: str) -> str:
 class LinuxProcesses:
     """The Processes port. PID files and /proc are read through `files`, pgrep, pkill and ss run as `commands`
     queries (the Bash script calls them directly, also under --dry-run, guarding pkill with its own check, as here),
-    the waits go through `clock`, and the messages, word for word native_stop's, through `console`.
+    leaving on the terminal what the script leaves there (pkill's output, the stderr of pgrep and ss), the waits go
+    through `clock`, and the messages, word for word native_stop's, through `console`.
 
     A launched server is a child of this process, where in Bash it is the child of a shell that reaps it: a thread
     waits for each one, so a server that exits is reaped at once instead of staying a zombie (which pgrep -s would
@@ -99,7 +100,7 @@ class LinuxProcesses:
             # The leader is gone but its session lives on: its PID cannot have been reused while the session
             # exists, so these are most likely the server's own children. Report them; do not guess and kill.
             if _DIGITS.fullmatch(old) and not self._files.exists(_PROC / old):
-                found = self._commands.query(["pgrep", "-s", old]).stdout  # | paste -sd' ' -
+                found = self._commands.query(["pgrep", "-s", old], show_stderr=True).stdout  # | paste -sd' ' -
                 left = " ".join(found.removesuffix("\n").split("\n")) if found else ""
             if left:
                 self._console.say(
@@ -116,10 +117,10 @@ class LinuxProcesses:
             self._console.say(f"(dry run: would stop {label}, pid {pid}, and every process in its session)")
             return
         self._console.say(f"Stopping {label}")
-        self._commands.query(["pkill", "-TERM", "-s", str(pid)])
+        self._commands.query(["pkill", "-TERM", "-s", str(pid)], show_stdout=True, show_stderr=True)  # || true
         if not self._session_gone(pid, 60):
             self._console.say(f"{label} did not exit within 60 s; sending SIGKILL")
-            self._commands.query(["pkill", "-KILL", "-s", str(pid)])
+            self._commands.query(["pkill", "-KILL", "-s", str(pid)], show_stdout=True, show_stderr=True)
             if not self._session_gone(pid, 15):
                 raise SparkLlmError(f"{label} (session {pid}) is still running after SIGKILL: ps -o pid,args -s {pid}")
         self._files.remove(pid_file)
@@ -129,15 +130,20 @@ class LinuxProcesses:
         return sorted(int(line) for line in found.split() if _DIGITS.fullmatch(line))
 
     def port_listening(self, port: str) -> bool:
-        return "LISTEN" in self._commands.query(["ss", "-ltn", f"( sport = :{port} )"]).stdout  # | grep -q LISTEN
+        listing = self._commands.query(["ss", "-ltn", f"( sport = :{port} )"], show_stderr=True)
+        return "LISTEN" in listing.stdout  # | grep -q LISTEN
 
     def _session_gone(self, pid: int, seconds: int) -> bool:
         """session_gone: polls `pgrep -s` once a second for `seconds`, then once more."""
         for _ in range(seconds):
-            if self._commands.query(["pgrep", "-s", str(pid)]).returncode != 0:
+            if not self._in_session(pid):
                 return True
             self._clock.sleep(1)
-        return self._commands.query(["pgrep", "-s", str(pid)]).returncode != 0
+        return not self._in_session(pid)
+
+    def _in_session(self, pid: int) -> bool:
+        """`pgrep -s "$1" >/dev/null`: its stdout dropped, its stderr on the terminal."""
+        return self._commands.query(["pgrep", "-s", str(pid)], show_stderr=True).returncode == 0
 
     def _has_content(self, path: Path) -> bool:
         """`[ -s path ]`."""

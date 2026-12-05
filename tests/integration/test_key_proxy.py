@@ -17,6 +17,7 @@ import secrets
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -117,7 +118,7 @@ def proxied(tmp_path: Path) -> Iterator[Proxied]:
         proxy.start()
         try:
             up = wait_for(lambda: UrllibHttp().get(f"http://127.0.0.1:{ctx.settings.port}/health", timeout=1).status)
-            assert up, f"the proxy did not come up; its log:\n{proxy.log_tail(20)}"
+            assert up, f"the proxy did not come up; its log:\n{proxy.log.read_text(errors='replace')}"
             yield Proxied(ctx, console, proxy, server, ApiKey(ctx).read())
         finally:
             proxy.stop(LABEL)
@@ -251,13 +252,13 @@ def test_proxy_alive_and_stop(proxied: Proxied) -> None:
     assert not proxied.proxy.pid_file.exists()
     assert not Path(f"/proc/{pid}").exists() or b"auth-proxy.py" not in Path(f"/proc/{pid}/cmdline").read_bytes()
     assert proxied.console.lines == [ConsoleLine("say", f"Stopping {LABEL}")]
-    assert "auth-proxy listening on 127.0.0.1:" in proxied.proxy.log_tail(20)
+    assert "auth-proxy listening on 127.0.0.1:" in proxied.proxy.log.read_text()
 
 
 def test_wait_ready_and_auth_check_through_the_proxy(proxied: Proxied) -> None:
     def check_alive() -> None:
         if not proxied.proxy.alive():
-            raise EngineExited("auth-proxy.py exited", proxied.proxy.log_tail(20))
+            raise EngineExited("auth-proxy.py exited", lambda: proxied.proxy.show_log_tail(20))
 
     def on_fail() -> None:
         pytest.fail("the proxy served a request without the key")
@@ -274,7 +275,7 @@ def test_wait_ready_and_auth_check_through_the_proxy(proxied: Proxied) -> None:
                                      "max_tokens": 1}  # fmt: skip
 
 
-def test_wait_ready_prints_the_tail_of_a_proxy_that_exited(proxied: Proxied) -> None:
+def test_wait_ready_prints_the_tail_of_a_proxy_that_exited(proxied: Proxied, capfd: pytest.CaptureFixture[str]) -> None:
     pid = proxied.ctx.procs.pid_of(proxied.proxy.pid_file, KeyProxySidecar.MARKER)
     assert pid is not None and pid > 1  # never os.kill(0, ...): that is this test's own process group
     os.kill(pid, signal.SIGTERM)
@@ -282,13 +283,18 @@ def test_wait_ready_prints_the_tail_of_a_proxy_that_exited(proxied: Proxied) -> 
 
     def check_alive() -> None:
         if not proxied.proxy.alive():
-            raise EngineExited("auth-proxy.py exited", proxied.proxy.log_tail(20), lambda: proxied.proxy.stop(LABEL))
+            raise EngineExited(
+                "auth-proxy.py exited", lambda: proxied.proxy.show_log_tail(20), lambda: proxied.proxy.stop(LABEL)
+            )
 
+    capfd.readouterr()
     with pytest.raises(SparkLlmError, match=r"^auth-proxy\.py exited$"):
         wait_ready(proxied.ctx, model="flashnext-abl", served="Fake-Model", engine_name="velogb10", must_refuse=[],
                    check_alive=check_alive, on_fail=lambda: None)  # fmt: skip
 
     kinds = [line.kind for line in proxied.console.lines]
-    assert kinds == ["say", "info", "say"]  # waiting, the log's tail, then the cleanup's stale-PID line
-    assert "auth-proxy listening on 127.0.0.1:" in proxied.console.lines[1].text
-    assert proxied.console.lines[2].text.startswith(f"{LABEL}: not running (removing the stale PID file ")
+    assert kinds == ["say", "say"]  # waiting, then the cleanup's stale-PID line; the tail is tail's own output
+    assert proxied.console.lines[1].text.startswith(f"{LABEL}: not running (removing the stale PID file ")
+    tail = subprocess.run(["tail", "-20", str(proxied.proxy.log)], capture_output=True, text=True).stdout
+    assert "auth-proxy listening on 127.0.0.1:" in tail
+    assert capfd.readouterr().out == tail  # exactly what tail prints, printed by tail
