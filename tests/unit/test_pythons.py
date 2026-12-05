@@ -5,9 +5,12 @@ package's own interpreter."""
 import sys
 from pathlib import Path
 
+import pytest
+
 from spark_llm.core import pythons
-from spark_llm.core.pythons import system_path, system_python3
-from tests.unit.machine import machine
+from spark_llm.core.pythons import make_venv, need_python3, system_path, system_python3
+from spark_llm.errors import SparkLlmError
+from tests.unit.machine import HOME, machine
 
 VENV_BIN = Path("/work/repo/.venv/bin")
 
@@ -62,3 +65,43 @@ def test_the_package_bin_is_this_interpreters_environment() -> None:
     expected = None if sys.prefix == sys.base_prefix else Path(sys.prefix) / "bin"
 
     assert expected == pythons.PACKAGE_BIN
+
+
+# ---------------------------------------------------------------- need python3, and a venv on it (Task 19 review, F2)
+
+
+def test_need_python3_is_the_oracles_need_python3() -> None:
+    # `need python3` (spark-llm.sh 236, 320, 653): the python3 the oracle would run, not the package's own
+    m = machine({"PATH": f"{VENV_BIN}:/usr/bin"})
+    m.files.add_file(VENV_BIN / "python3", "#!", mode=0o755)
+
+    with pytest.raises(SparkLlmError, match=r"^missing: python3$"):
+        need_python3(m.ctx, package_bin=VENV_BIN)
+    m.files.add_file(Path("/usr/bin/python3"), "#!", mode=0o755)
+    need_python3(m.ctx, package_bin=VENV_BIN)
+
+
+@pytest.mark.parametrize("path", [f"{VENV_BIN}:/usr/bin", None], ids=["path", "no path"])
+def test_make_venv_runs_the_oracles_python3(path: str | None) -> None:
+    # `run python3 -m venv <folder>` (239, 326, 657): with the package's bin folder left out of PATH, so python3 is
+    # the one the oracle's would be; the rest of the run's environment as it is
+    env = {"LANG": "C.UTF-8"} | ({} if path is None else {"PATH": path})
+    m = machine(env)
+    folder = HOME / "x" / ".venv"
+
+    make_venv(m.ctx, folder, package_bin=VENV_BIN)
+
+    [run] = m.commands.runs
+    assert run.argv == ["python3", "-m", "venv", str(folder)]
+    if path is None:
+        assert run.env is None
+    else:
+        assert run.env is not None and run.env.as_dict() == {**m.ctx.settings.env, "PATH": "/usr/bin"}
+
+
+def test_every_venv_is_made_by_make_venv() -> None:
+    # one rule for the interpreter a venv gets (ruling R9-1): the Hugging Face CLI's, PolyStrata's and Strata's
+    package = Path(pythons.__file__).parent.parent
+    found = [path.relative_to(package) for path in sorted(package.rglob("*.py")) if '"-m", "venv"' in path.read_text()]
+
+    assert found == [Path("core/pythons.py")]

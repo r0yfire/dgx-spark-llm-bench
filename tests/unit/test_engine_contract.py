@@ -16,7 +16,6 @@ from spark_llm.core.engine import (
     ExtraDownload,
     Identity,
     NativeServer,
-    UnwiredEngine,
     check_max_ctx,
     dflash2_drafter,
     weights_missing,
@@ -280,12 +279,18 @@ def test_native_server_launch_find_status_and_stop() -> None:
 # ---------------------------------------------------------------- finding each engine's class
 
 
-def test_each_engine_is_its_folders_class_or_unwired() -> None:
+def test_every_engine_folder_has_its_engine_py_naming_its_class() -> None:
+    # With strata wired (Task 20) no engine is unwired: every engine the registry declares has
+    # engines/<folder>/engine.py naming its class ENGINE, and every engine folder is one the registry declares
+    folders = {path.parent.name for path in (Path(spark_llm.__file__).parent / "engines").glob("*/engine.toml")}
+
+    assert folders == {spec.name.replace("-", "_") for spec in registry().engines.values()}
     for spec in registry().engines.values():
+        folder = Path(spark_llm.__file__).parent / "engines" / spec.name.replace("-", "_")
+        assert (folder / "engine.py").is_file() and (folder / "__init__.py").is_file(), spec.name
         found = app.engine_class(spec)
-        has_file = (Path(spark_llm.__file__).parent / "engines" / spec.name.replace("-", "_") / "engine.py").is_file()
-        assert issubclass(found, Engine)
-        assert (found is not UnwiredEngine) == has_file, spec.name
+        assert issubclass(found, Engine) and found is not Engine, spec.name
+        assert found.__module__ == app.engine_module(spec), spec.name
 
 
 def test_an_engine_module_without_its_class_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,7 +301,23 @@ def test_an_engine_module_without_its_class_is_refused(monkeypatch: pytest.Monke
         app.engine_class(spec)
 
 
-def test_a_missing_module_inside_an_engine_is_not_taken_for_an_unwired_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_declared_engine_without_its_engine_py_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # engine.toml without engine.py: the package is broken, never a quiet stand-in (R20-7)
+    spec = registry().engines["strata"]
+
+    def missing(name: str) -> types.ModuleType:
+        raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+    monkeypatch.setattr(app.importlib, "import_module", missing)
+
+    with pytest.raises(SparkLlmError) as raised:
+        app.engine_class(spec)
+    assert str(raised.value) == (
+        "internal: engine 'strata' has no spark_llm.engines.strata.engine (engines/strata/engine.py naming ENGINE)"
+    )
+
+
+def test_a_missing_module_inside_an_engine_is_raised_as_itself(monkeypatch: pytest.MonkeyPatch) -> None:
     def broken(name: str) -> types.ModuleType:
         raise ModuleNotFoundError("No module named 'yaml'", name="yaml")
 
@@ -304,38 +325,6 @@ def test_a_missing_module_inside_an_engine_is_not_taken_for_an_unwired_engine(mo
 
     with pytest.raises(ModuleNotFoundError):
         app.engine_class(registry().engines["sglang"])
-
-
-# ---------------------------------------------------------------- an unwired engine in status (checkpoint 3, F3)
-
-UNWIRED = [spec.name for spec in registry().engines.values() if app.engine_class(spec) is UnwiredEngine]
-
-
-@pytest.mark.parametrize("engine", UNWIRED)
-def test_an_unwired_engine_names_its_pid_file_in_status_only_while_it_holds_something(engine: str) -> None:
-    # The oracle's status says whether Strata runs (1635); an unwired engine cannot tell, so
-    # it says nothing, unless one of its PID files has something in it (`[ -s ]`, a folder too): then one line each
-    # names it and points at the Bash tool (differences.toml, unwired-engine-status, until Task 20).
-    m = machine()
-    spec = registry().engines[engine]
-    unwired = UnwiredEngine(m.ctx, spec)
-    pid_files = unwired.pid_files()
-
-    assert pid_files and unwired.status_lines() == []
-    for pid_file in pid_files:
-        m.files.add_file(pid_file, "")  # empty: names nothing
-    assert unwired.status_lines() == []
-    for pid_file in pid_files:
-        m.files.write_text(pid_file, "4242 777\n")
-    expected = [
-        f"{engine}: PID file {pid_file} present (not wired in this version: see spark-llm.sh --status)"
-        for pid_file in pid_files
-    ]
-    assert unwired.status_lines() == expected
-    m.files.remove(pid_files[0])
-    m.files.add_dir(pid_files[0])
-    assert unwired.status_lines() == expected  # a folder there too, as for `[ -s ]`
-    assert unwired.owned_dirs() == []
 
 
 # ---------------------------------------------------------------- runtime identities against the oracle's
@@ -359,7 +348,7 @@ def oracle_identities(home: str) -> dict[str, list[Identity]]:
     return found
 
 
-WIRED = [spec.name for spec in registry().engines.values() if app.engine_class(spec) is not UnwiredEngine]
+WIRED = list(registry().engines)  # every engine (Task 20 wired the last one)
 
 
 @pytest.mark.parametrize("home", ["/home/ada/spark-llm", "/srv/spark llm/state"])
@@ -444,7 +433,7 @@ def names_in(text: str) -> list[str]:
 
 
 def test_no_model_names_in_engine_code() -> None:
-    assert ENGINE_FILES or not WIRED  # every wired engine has its engine.py
+    assert len(ENGINE_FILES) == len(WIRED)  # every engine has its engine.py
     for path in ENGINE_FILES:
         assert names_in(path.read_text()) == [], path
 

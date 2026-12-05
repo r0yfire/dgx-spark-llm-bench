@@ -12,7 +12,8 @@ each build names its program in the option engine_program (ps_kind):
           and the build's pack; PolyStrata's own interpreter writes its run config at every start, resolving the
           engine against its signed manifest in full (ps_strata_json)
 What a model needs comes from its build (engine map P4-P10, 4.2): the pack options, the shard of the PLE table, the
-set name, the engine's variables, the drafter, and the refusal projection, whose build is the only one
+set name, the engine's variables, the drafter and the model it was tuned for, and the refusal projection, whose build
+is the only one
 PS_REFUSAL_PROJECTION=on may start (check_settings)."""
 
 import json
@@ -22,9 +23,9 @@ from pathlib import Path
 from spark_llm.core.downloads import Downloads
 from spark_llm.core.engine import Engine, Identity, Launch, NativeServer, Prepared
 from spark_llm.core.gguf import first_gguf, gguf_shards, missing_shards
-from spark_llm.core.pythons import system_path, system_python3
+from spark_llm.core.pythons import make_venv, need_python3
 from spark_llm.core.serving import show_log_tail
-from spark_llm.core.strata_server import RunConfigScript, launch_server, stamp_says, write_stamp
+from spark_llm.core.strata_server import RunConfigScript, launch_server, printed, read_json, stamp_says, write_stamp
 from spark_llm.environment import Environment
 from spark_llm.errors import EngineExited, SparkLlmError
 from spark_llm.ports import Quiet, has_content
@@ -38,7 +39,8 @@ BUILD_DIR = "build-poly-spark"  # strata-poly's build tree, in the checkout
 TOOLKIT_NVCC = Path("/usr/local/cuda/bin/nvcc")  # the CUDA toolkit's own, before the one on PATH
 PACK_STAMP = ".spark-llm-pack"
 NO_SHARD = "<first GGUF shard>"  # ps_strata_json's stand-in for a shard that is not downloaded yet
-STRATA_NEEDS = ("set_name", "ple_shard", "drafter_set", "drafter_file")  # what a build of the Strata engine carries
+# what a build of the Strata engine carries
+STRATA_NEEDS = ("set_name", "ple_shard", "drafter_set", "drafter_file", "drafter_title")
 TOKENIZER_PYTHONPATH = "../engine/third_party/strata-gguf-py"  # tools/strata_tokenizer.py's reader, from terminal/
 # cmake's configure of strata-poly for the GB10 (ps_build_poly 343-345), without the compiler, which comes last
 CONFIGURE = [
@@ -97,6 +99,7 @@ class StrataBuild:
     ple_shard: str  # "first" or "last": the shard that holds the PLE table (--ple-gguf)
     drafter_set: str  # the set whose tuned DFlash2 drafter `strata drafting fetch` installs
     drafter_file: str  # where it lands, under the data folder
+    drafter_title: str  # the model it was tuned for, as the install names it
 
 
 class PolyStrata(Engine):
@@ -171,9 +174,10 @@ class PolyStrata(Engine):
         lacking = [name for name in STRATA_NEEDS if not isinstance(build.options.get(name), str)]
         if lacking:
             options = f"option {lacking[0]}" if len(lacking) == 1 else f"options {', '.join(lacking)}"
+            needed = f"{', '.join(STRATA_NEEDS[:-1])} and {STRATA_NEEDS[-1]}"
             raise SparkLlmError(
                 f"the {build.engine} build of {build.model} runs the Strata engine (engine_program strata) but lacks "
-                f"the {options}: it needs set_name, ple_shard, drafter_set and drafter_file"
+                f"the {options}: it needs {needed}"
             )
         values = [build.options[name] for name in STRATA_NEEDS]
         return StrataBuild(*(str(value) for value in values))
@@ -247,7 +251,7 @@ class PolyStrata(Engine):
 
     def run_config_script(self) -> RunConfigScript:
         return RunConfigScript(self.ctx, python=self.python, folder=self.terminal, script=RUN_CONFIG_SCRIPT,
-                               label=LABEL)  # fmt: skip
+                               label=LABEL, engine="Strata")  # fmt: skip
 
     def run_config_args(self, build: Build, context: str) -> list[str]:
         """ps_strata_json's arguments after its mode and config path: the folders, the shards (placeholders when none
@@ -323,8 +327,7 @@ class PolyStrata(Engine):
         if not self.is_strata(build):
             downloads.need("cmake")
             nvcc = self._nvcc()
-        if system_python3(ctx) is None:
-            raise SparkLlmError("missing: python3")
+        need_python3(ctx)
         folder = str(self.folder)
         if not ctx.files.is_dir(self.folder / ".git"):
             ctx.console.say(f"Cloning PolyStrata ({self.repo()})")
@@ -333,9 +336,7 @@ class PolyStrata(Engine):
         ctx.cmd.run(["git", "-C", folder, "checkout", "-q", self.ref()])
         if not ctx.files.is_executable(self.python):
             ctx.console.say("Creating PolyStrata's Python environment")
-            path = system_path(ctx)
-            env = None if path is None else Environment.inherit(ctx.settings.env).with_(PATH=path)
-            ctx.cmd.run(["python3", "-m", "venv", str(self.terminal / ".venv")], env=env)
+            make_venv(ctx, self.terminal / ".venv")
         requirements = str(self.terminal / "requirements.txt")
         ctx.cmd.run([str(self.pip), "install", "-q", "--disable-pip-version-check", "-r", requirements, "ninja"])
         if self.is_strata(build):
@@ -402,7 +403,9 @@ class PolyStrata(Engine):
         if has_content(ctx.files, drafter):
             ctx.console.say(f"DFlash2 drafter already here ({drafter})")
         else:
-            ctx.console.say("Fetching the DFlash2 drafter (PolyStrata's tuned one for Qwen3.8-Flash-Next)")
+            # the model it was tuned for comes from the build (drafter_title): no model name here (Task 19 review, F3)
+            title = self.strata(build).drafter_title
+            ctx.console.say(f"Fetching the DFlash2 drafter (PolyStrata's tuned one for {title})")
             ctx.cmd.run(["mkdir", "-p", str(self.data)])
             self._cli(python, "strata.py", "drafting", "fetch", "--data-dir", str(self.data), "--model",
                       self.strata(build).drafter_set)  # fmt: skip
@@ -447,9 +450,9 @@ class PolyStrata(Engine):
 
     def _poly_config(self, build: Build, first: Path, config: Path, context: str) -> None:
         """ps_poly_config: the pack folder; the tokenizer exported into it unless there (said on stderr, since the
-        oracle's stdout there is the config's path); then strata-poly's run config, as the oracle's python3 writes it
-        (`json.dump(..., indent=1)`, no newline at the end). No speculative-decoding flag: strata-poly drafts with the
-        GGUF's own MTP head."""
+        oracle's stdout there is the config's path; the exporter's stdout dropped, its stderr on the terminal); then
+        strata-poly's run config, as the oracle's python3 writes it (`json.dump(..., indent=1)`, no newline at the
+        end). No speculative-decoding flag: strata-poly drafts with the GGUF's own MTP head."""
         ctx = self.ctx
         pack = self.pack_dir(build)
         ctx.files.mkdir(pack)
@@ -457,7 +460,8 @@ class PolyStrata(Engine):
             ctx.console.say_err(f"Exporting {build.model}'s tokenizer for PolyStrata")
             argv = [".venv/bin/python", "tools/strata_tokenizer.py", "--gguf", str(first), "--out", str(pack)]
             env = Environment.inherit(ctx.settings.env).with_(PYTHONPATH=TOKENIZER_PYTHONPATH)
-            if ctx.cmd.query(argv, cwd=self.terminal, env=env, show_stderr=True).returncode != 0:
+            # a program that writes (the pack's tokenizer), so a run: `>/dev/null || die` (review of Task 19, F1)
+            if ctx.cmd.run(argv, cwd=self.terminal, env=env, quiet=Quiet.STDOUT, check=False) != 0:
                 raise SparkLlmError("tokenizer export failed")
         run_config = {
             "exe": f"{self.folder}/{BUILD_DIR}/strata-poly",
@@ -481,12 +485,9 @@ class PolyStrata(Engine):
         if not self.is_strata(build):
             return
         ctx.console.say(f"(dry run: on the {self.program_text(build)})")
-        if ctx.files.is_executable(self.python) and self.engine_installed():
-            ctx.console.say(f"(dry run: the run config it would write to {self.config_path(build)}:)")
-            self.run_config_script().preview(self.run_config_args(build, prepared.context))
-        else:
-            missing = f"PolyStrata or its Strata engine is not installed under {self.folder}"
-            ctx.console.say(f"(dry run: no run config to show: {missing})")
+        installed = ctx.files.is_executable(self.python) and self.engine_installed()
+        self.run_config_script().preview(self.run_config_args(build, prepared.context), config=self.config_path(build),
+                                         installed=installed, installed_under=self.folder)  # fmt: skip
 
     def launch(self, build: Build, prepared: Prepared) -> Launch:
         """ps_start: the Starting line, then serve/server.py from the terminal folder with the run config prepare
@@ -524,14 +525,15 @@ class PolyStrata(Engine):
 
     def engine_version(self, config: Path) -> str:
         """ps_engine_version: the version in the BUILD.json beside the engine the run config names, as the oracle's
-        python3 prints it (`print(...get("version", ""))`); "" on any error (`2>/dev/null || true`)."""
+        python3 reads the two files (read_json: text, so a byte-order mark or UTF-16 fails as there) and prints it
+        into `$(...)` (`print(...get("version", ""))`, printed); "" on any error (`2>/dev/null || true`)."""
         files = self.ctx.files
         try:
-            exe = Path(json.loads(files.read_bytes(config))["exe"])
-            version = json.loads(files.read_bytes(exe.parent / "BUILD.json")).get("version", "")
+            exe = Path(read_json(files, config)["exe"])  # type: ignore[index]
+            version = read_json(files, exe.parent / "BUILD.json").get("version", "")  # type: ignore[attr-defined]
         except Exception:  # the oracle's `2>/dev/null || true`: nothing on any error
             return ""
-        return f"{version}".rstrip("\n")
+        return printed(f"{version}")
 
     def stop(self) -> None:
         """native_stop of its server."""

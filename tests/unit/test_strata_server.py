@@ -2,6 +2,7 @@
 environment (spark-llm.sh 537-541, 771-776), the run config the engine's own interpreter writes or prints (436-479 with
 490-495 and 531-533; 724-753 with 766-768), and a pack's stamp (374-375, 403, 412; 694-695, 712)."""
 
+import json
 import secrets
 from pathlib import Path
 
@@ -9,7 +10,15 @@ import pytest
 
 from spark_llm.core.context import Ctx
 from spark_llm.core.engine import Identity
-from spark_llm.core.strata_server import KEY_VARIABLE, RunConfigScript, launch_server, stamp_says, write_stamp
+from spark_llm.core.strata_server import (
+    KEY_VARIABLE,
+    RunConfigScript,
+    launch_server,
+    printed,
+    read_json,
+    stamp_says,
+    write_stamp,
+)
 from spark_llm.errors import CommandFailed, SparkLlmError
 from tests.fakes import ConsoleLine
 from tests.unit.machine import HOME, machine
@@ -22,7 +31,7 @@ KEY = f"sk-local-{secrets.token_hex(16)}"  # made at run time: no key-shaped lit
 
 
 def script(ctx: Ctx) -> RunConfigScript:
-    return RunConfigScript(ctx, python=PYTHON, folder=FOLDER, script=SCRIPT, label="PolyStrata")
+    return RunConfigScript(ctx, python=PYTHON, folder=FOLDER, script=SCRIPT, label="PolyStrata", engine="Strata")
 
 
 # ---------------------------------------------------------------- S4: serve/server.py
@@ -101,21 +110,40 @@ def test_a_failed_write_shows_the_interpreters_words_then_dies() -> None:
     assert m.console.lines == [ConsoleLine("err", "no usable Strata engine in x\n"), ConsoleLine("warn", "out")]
 
 
-def test_preview_prints_the_json_and_a_failure_ends_the_run_with_its_status() -> None:
-    # `ps_strata_json preview M -` inside ps_start's dry branch: its output on the terminal; under set -e a failure
-    # ends the script with the interpreter's status and its own message, without an `error:` line (engine map G13)
+CONFIG = HOME / "polystrata-data" / "strata-flashnext.json"
+INSTALLED_UNDER = HOME / "polystrata"
+
+
+def test_preview_says_where_it_would_write_then_prints_it_and_a_failure_ends_the_run() -> None:
+    # `say "(dry run: the run config it would write to <cfg>:)"; ps_strata_json preview M -` inside ps_start's dry
+    # branch (and st_start's): its output on the terminal; under set -e a failure ends the script with the
+    # interpreter's status and its own message, without an `error:` line (engine map G13)
     m = machine()
     m.files.add_dir(FOLDER)
     argv = [str(PYTHON), "-B", "-", "preview", "-", *ARGS]
     m.commands.answer(argv, '{\n "exe": "x"\n}\n', cwd=FOLDER, input=SCRIPT)
     m.commands.answer(argv, cwd=FOLDER, input=SCRIPT, stderr="Traceback\nValueError\n", returncode=3)
 
-    script(m.ctx).preview(ARGS)
+    script(m.ctx).preview(ARGS, config=CONFIG, installed=True, installed_under=INSTALLED_UNDER)
     with pytest.raises(CommandFailed) as raised:
-        script(m.ctx).preview(ARGS)
+        script(m.ctx).preview(ARGS, config=CONFIG, installed=True, installed_under=INSTALLED_UNDER)
 
     assert (raised.value.returncode, raised.value.stderr, raised.value.shown) == (3, "", True)
-    assert m.console.lines == [ConsoleLine("out", '{\n "exe": "x"\n}\n'), ConsoleLine("err", "Traceback\nValueError\n")]
+    said = ConsoleLine("say", f"(dry run: the run config it would write to {CONFIG}:)")
+    assert m.console.lines == [said, ConsoleLine("out", '{\n "exe": "x"\n}\n'), said,
+                               ConsoleLine("err", "Traceback\nValueError\n")]  # fmt: skip
+
+
+def test_preview_says_why_there_is_no_run_config_to_show() -> None:
+    # the other branch (533-535, 769): the engine's interpreter or its engine not installed, nothing run; the line
+    # names the engine and its engine program (review of Task 19, F6: one copy of both lines)
+    m = machine()
+
+    script(m.ctx).preview(ARGS, config=CONFIG, installed=False, installed_under=INSTALLED_UNDER)
+
+    missing = f"PolyStrata or its Strata engine is not installed under {INSTALLED_UNDER}"
+    assert m.console.lines == [ConsoleLine("say", f"(dry run: no run config to show: {missing})")]
+    assert m.commands.calls == []
 
 
 def test_a_folder_that_is_not_there_fails_the_write_as_cd_does() -> None:
@@ -177,3 +205,53 @@ def test_a_stamp_is_written_as_echo_writes_it() -> None:
 
     assert m.files.read_text(HOME / "pack" / ".spark-llm-pack") == "name.gguf \n"
     assert stamp_says(m.ctx.files, HOME / "pack" / ".spark-llm-pack", "name.gguf ")
+
+
+# ---------------------------------------------------------------- a JSON file as the oracle's python3 reads it
+
+JSON_FILES = {
+    "plain": (b'{"version": "0.3.1"}', {"version": "0.3.1"}),
+    "a byte-order mark": (b"\xef\xbb\xbf" + b'{"version": "0.3.1"}', None),
+    "UTF-16": ('{"version": "0.3.1"}'.encode("utf-16"), None),
+    "not UTF-8": (b'{"version": "\xff"}', None),
+    "not JSON": (b"version 0.3.1", None),
+    "CR LF": (b'{\r\n "version": "0.3.1"\r\n}\r\n', {"version": "0.3.1"}),
+}
+
+
+@pytest.mark.parametrize("case", list(JSON_FILES))
+def test_read_json_reads_as_the_oracles_python3_does(case: str, tmp_path: Path) -> None:
+    # `json.load(open(f))` and `json.loads(Path(f).read_text())` (ps_engine_version 481-488, st_cfg_get 754-760):
+    # text decoded as UTF-8 (the Spark's locale, and Python's UTF-8 mode under C), then parsed, so a byte-order mark,
+    # UTF-16 or bytes that are not UTF-8 fail as there (json.loads of bytes would sniff and take them; review of
+    # Task 19, F5)
+    data, expected = JSON_FILES[case]
+    m = machine()
+    m.files.add_file(HOME / "x.json", data)
+    (tmp_path / "x.json").write_bytes(data)
+    [(status, said)] = oracle_calls([f"python3 -c 'import json; print(json.load(open(\"{tmp_path}/x.json\")))'"])
+
+    if expected is None:
+        with pytest.raises(ValueError):
+            read_json(m.ctx.files, HOME / "x.json")
+        assert status != 0
+    else:
+        assert read_json(m.ctx.files, HOME / "x.json") == expected
+        assert (status, said) == (0, str(expected))
+
+
+PRINTED = {"plain": "0.3.1", "newlines at the end": "a b\n\n", "a NUL": "a\x00b\x00", "a lone surrogate": "a\ud800",
+           "newlines inside": "a\nb", "empty": ""}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", list(PRINTED))
+def test_printed_is_what_the_oracles_print_gives_its_command_substitution(case: str, tmp_path: Path) -> None:
+    # `$(python3 - ... <<'PY' ... print(value) ... PY 2>/dev/null || true)` (ps_engine_version 481-488, st_cfg_get
+    # 754-760): bash drops NULs and the trailing newlines; a value UTF-8 cannot encode prints nothing (here under the C
+    # locale, Python's UTF-8 mode: a lone U+D800 is not one surrogateescape writes)
+    text = PRINTED[case]
+    (tmp_path / "v.json").write_text(json.dumps(text))
+    script = f"import json; print(json.load(open({str(tmp_path / 'v.json')!r})))"
+    [(_, said)] = oracle_calls([f'v=$(python3 -c "{script}" 2>/dev/null || true); printf %s "$v"'])
+
+    assert printed(text) == said

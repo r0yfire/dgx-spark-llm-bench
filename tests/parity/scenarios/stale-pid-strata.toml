@@ -2,8 +2,8 @@ name = "stale-pid-strata"
 description = """The state folder holds Strata's PID file (strata's engine.toml, paths.pid_file) and no other \
 engine's, left by a server that is gone: nothing runs, and its PID is at or above 4194304 (PID_MAX_LIMIT on 64-bit \
 Linux), so no process is ever found under it. The oracle's stop takes native_stop's stale branch for it \
-(spark-llm.sh 826-847, called at 1475). Its stop cases belong to the task that wires strata \
-(cases._engines_running); until then the package refuses (differences.toml, unwired-engine-pid-file)."""
+(spark-llm.sh 826-847, called at 1475). strata is wired: its stop cases belong to Task 20 \
+(cases._engines_running)."""
 kits = ["state-folders"]
 api_key = true
 tree = [

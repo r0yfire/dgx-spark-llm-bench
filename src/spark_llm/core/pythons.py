@@ -1,16 +1,20 @@
-"""The python3 the Bash script runs its standalone scripts with (auth-proxy.py, speedtest.py): the first one on PATH
-outside the package's own environment.
+"""The python3 the Bash script runs its standalone scripts with (auth-proxy.py, speedtest.py) and makes its virtual
+environments with (the Hugging Face CLI's, PolyStrata's, Strata's): the first one on PATH outside the package's own
+environment.
 
 The package runs in a virtual environment of its own (uv tool install, or the project's .venv under uv run, which
 puts .venv/bin first on PATH), so a plain `python3` lookup would find the package's interpreter instead of the one
 the Bash script uses (design, Anti-goals: speedtest.py builds its prompts from that interpreter's standard library).
-The key proxy and the speed benchmark (Task 21) both use this one lookup (ruling R9-1).
+The key proxy, the speed benchmark (Task 21) and every `need python3` and `python3 -m venv` of the installs use this
+one lookup (ruling R9-1), so the rule changes in one place (review of Task 19, F2).
 """
 
 import sys
 from pathlib import Path
 
 from spark_llm.core.context import Ctx
+from spark_llm.environment import Environment
+from spark_llm.errors import SparkLlmError
 
 # The bin folder of the environment the package runs in; None when it runs on an interpreter outside any virtual
 # environment, which then is the system's own and is not left out.
@@ -38,3 +42,19 @@ def system_python3(ctx: Ctx, *, package_bin: Path | None = PACKAGE_BIN) -> str |
         if entry.startswith("/") and ctx.files.is_file(program) and ctx.files.is_executable(program):
             return str(program)
     return None
+
+
+def need_python3(ctx: Ctx, *, package_bin: Path | None = PACKAGE_BIN) -> None:
+    """`need python3` (spark-llm.sh hf_cli 236, ps_install 320, st_install 653): SparkLlmError `missing: python3` when
+    there is no python3 the oracle would run (system_python3)."""
+    if system_python3(ctx, package_bin=package_bin) is None:
+        raise SparkLlmError("missing: python3")
+
+
+def make_venv(ctx: Ctx, folder: Path, *, package_bin: Path | None = PACKAGE_BIN) -> None:
+    """`run python3 -m venv <folder>` (spark-llm.sh 239, 326, 657): the environment made by the python3 the oracle's
+    would be, the package's own bin folder left out of PATH (system_path) and the rest of the run's environment as it
+    is; the run's own environment when it has no PATH."""
+    path = system_path(ctx, package_bin=package_bin)
+    env = None if path is None else Environment.inherit(ctx.settings.env).with_(PATH=path)
+    ctx.cmd.run(["python3", "-m", "venv", str(folder)], env=env)

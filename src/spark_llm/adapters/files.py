@@ -128,7 +128,7 @@ class LocalFiles:
         return os.stat(path).st_mtime
 
     def mtime_ns(self, path: Path) -> int:
-        """Planned: its caller has none in src/ yet; Task 20 (Files.mtime_ns)."""
+        """Its caller: Downloads' verified cache, which Strata's install and missing files read (Files.mtime_ns)."""
         return os.stat(path).st_mtime_ns
 
     def read_text(self, path: Path) -> str:
@@ -263,7 +263,7 @@ class DryRunFiles:
         return self._inner.mtime(path)
 
     def mtime_ns(self, path: Path) -> int:
-        """Planned: its caller has none in src/ yet; Task 20 (Files.mtime_ns)."""
+        """Its caller: Downloads' verified cache, which Strata's install and missing files read (Files.mtime_ns)."""
         return self._inner.mtime_ns(path)
 
     def read_text(self, path: Path) -> str:

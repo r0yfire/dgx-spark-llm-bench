@@ -73,6 +73,12 @@ name = "drafter_file"  # where that fetch puts the drafter, under the data folde
 type = "str"
 
 [[options]]
+# The model the drafter was tuned for, as the install names it: `Fetching the DFlash2 drafter (PolyStrata's tuned one
+# for <drafter_title>)` (spark-llm.sh 395), for the Strata engine program.
+name = "drafter_title"
+type = "str"
+
+[[options]]
 # ps_projection: the build PS_REFUSAL_PROJECTION=on applies to, and its projection file, in the PolyStrata checkout
 # (paths.folder) at PS_REF.
 name = "refusal_projection_file"

@@ -31,6 +31,7 @@ set_name = "qwen3.8-flash-next-iq3_s"
 # PolyStrata's tuned DFlash2 drafter of Qwen3.8-Flash-Next IQ3_S, which both Flash-Next builds draft with
 drafter_set = "qwen3.8-flash-next-iq3_s"
 drafter_file = "dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack"
+drafter_title = "Qwen3.8-Flash-Next"
 # EXPERIMENTAL (PS_REFUSAL_PROJECTION=on): the refusal-direction projection, made for the stock model
 refusal_projection_file = "terminal/data/experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf"
 
@@ -74,6 +75,7 @@ set_name = "qwen3.8-flash-next-iq3_xxs"
 # The stock model's drafter: PolyStrata has none tuned for IQ3_XXS on CUDA (the run passes it as --draft-model).
 drafter_set = "qwen3.8-flash-next-iq3_s"
 drafter_file = "dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack"
+drafter_title = "Qwen3.8-Flash-Next"
 # The GGUF carries its hyper-connection projections as Q8_0, so the engine would turn its STRATA_HC_Q8 read on, and on
 # the GB10 that path exits on the first request; the pack holds BF16 copies (--compat-bf16): keep to them.
 engine_env = { STRATA_HC_Q8 = "0" }

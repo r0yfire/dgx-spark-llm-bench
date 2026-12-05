@@ -198,45 +198,40 @@ def test_every_commands_wrapper_takes_the_ports_whole_signature() -> None:
             )
 
 
-# ---------------------------------------------------------------- an unwired engine's PID file (checkpoint 2, F2)
+# ---------------------------------------------------------------- Strata's PID file (wired in Task 20)
 
 
-@pytest.mark.parametrize(
-    "argv", [["stop"], ["--dry-run", "stop"], ["--dry-run", "start", "cybertiel", "--engine", "llamacpp"]]
-)
-def test_a_stop_refuses_while_an_unwired_engine_may_run(
-    argv: list[str], fakes: Fakes, capsys: pytest.CaptureFixture[str]
-) -> None:
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_a_stop_stops_strata_by_its_pid_file(dry_run: bool, fakes: Fakes) -> None:
+    # stop_all 1475: `native_stop $ST_PID Strata $ST_MARK`; a PID file whose server is gone is stale, removed (or, in
+    # a dry run, said to be), where until Task 20 the package refused to stop
     fakes.files.add_file(HOME / ".strata.pid", "4242 777\n")
-    fakes.commands = FakeCommands(files=fakes.files, console=fakes.console, which={"docker": "/usr/bin/docker"})
-    fakes.commands.answer(["docker", "info"])
-    fakes.files.add_dir(HOME / "models" / "cybertiel-q4")
-    fakes.files.add_file(HOME / "models" / "cybertiel-q4" / "a-UD-Q4_K_XL.gguf", "GGUF")
-    fakes.commands.answer(["docker", "image", "inspect", "ghcr.io/ggml-org/llama.cpp:server-cuda13"])
+    fakes.processes = FakeProcesses(files=fakes.files, console=fakes.console, dry_run=dry_run)
+    argv = ["--dry-run", "stop"] if dry_run else ["stop"]
 
-    assert cli.main(argv, env=ENV, ports=fakes.ports) == 1
-    assert capsys.readouterr().err == (
-        f"error: engine 'strata' may be running (its PID file {HOME}/.strata.pid is there) and is not wired "
-        "into this version yet: stop it with spark-llm.sh --stop\n"
-    )
-    assert fakes.files.exists(HOME / ".strata.pid") and fakes.commands.runs == []
+    assert cli.main(argv, env=ENV, ports=fakes.ports) == 0
+    action = "dry run: would remove" if dry_run else "removing"
+    assert fakes.console.texts("say") == [f"Strata: not running ({action} the stale PID file {HOME}/.strata.pid)"]
+    assert fakes.files.exists(HOME / ".strata.pid") == dry_run
 
 
-def test_status_names_an_unwired_engines_pid_file(fakes: Fakes) -> None:
-    # Checkpoint 3, F3: a Strata server spark-llm.sh started may be serving; status says its PID file is there,
-    # in registry order, among the engines' lines (differences.toml, unwired-engine-status).
+def test_status_says_whether_strata_runs(fakes: Fakes) -> None:
+    # status 1635: native_status for Strata, between PolyStrata's and TensorFold's lines; its folder in the du
     fakes.files.add_file(HOME / ".strata.pid", "4242 777\n")
+    fakes.files.add_dir(HOME / "strata-dsv41")
     fakes.commands.answer(["free", "-g"], "  total used\nMem: 119 12\n")
+    fakes.commands.answer(["du", "-sh", str(HOME / "strata-dsv41")], f"4.0K\t{HOME}/strata-dsv41\n")
 
     assert cli.main(["status"], env=ENV, ports=fakes.ports) == 0
     assert fakes.console.texts("say")[:6] == [
         "Containers",
         "PolyStrata: not running",
-        f"strata: PID file {HOME}/.strata.pid present (not wired in this version: see spark-llm.sh --status)",
+        "Strata: not running",
         "TensorFold: not running",
         "veloGB10: not running",
         "veloGB10's key proxy: not running",
     ]
+    assert fakes.commands.unused() == []
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])

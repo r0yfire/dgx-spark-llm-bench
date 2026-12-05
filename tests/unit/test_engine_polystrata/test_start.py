@@ -11,6 +11,7 @@ from spark_llm import app
 from spark_llm.core import serving
 from spark_llm.core.engine import Launch, Prepared
 from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.ports import Quiet
 from spark_llm.schema import Build
 from tests.unit.machine import Machine, registry
 from tests.unit.oracle_shell import definitions, run_bash
@@ -192,25 +193,28 @@ def test_prepare_is_ps_poly_config(build: Build, case: str, tmp_path: Path) -> N
     pack, cfg = pack_dir(tmp_path, build), config_path(tmp_path, build)
     exporter = [".venv/bin/python", "tools/strata_tokenizer.py", "--gguf", str(first_shard(tmp_path, build)), "--out",
                 str(pack)]  # fmt: skip
-    m.commands.answer(exporter, "exported\n", cwd=terminal(tmp_path), stderr="no tokenizer in the GGUF\n" if
-                      case == "export fails" else "", returncode=1 if case == "export fails" else 0)  # fmt: skip
+    m.commands.run_returns(exporter, 1 if case == "export fails" else 0, cwd=terminal(tmp_path))
     [(status, said)] = oracle(tmp_path, [f"ps_poly_config {build.model}"], env)
     polystrata = engine(m)
 
     got: list[Prepared] = []
     result = outcome(m, lambda: got.append(polystrata.prepare(build, Prepared("131072"))))
 
+    # The exporter writes (the pack's tokenizer), so it is a run (review of Task 19, F1): its stdout dropped
+    # (`>/dev/null`), its stderr on the terminal, where the fakes show no program's output (the stand-in's own line)
+    said = said.replace("no tokenizer in the GGUF\n", "")
     assert result == ((status, said) if status else (0, said.removesuffix(f"\n{cfg}").removesuffix(str(cfg))))
     exported = case in ("no tokenizer", "export fails")
     expected_calls = [interpreter_call(terminal(tmp_path), exporter[1:]),
                       "PYTHONPATH=../engine/third_party/strata-gguf-py"]  # fmt: skip
     assert oracle_calls_made(tmp_path) == (expected_calls if exported else [])
-    queries = [query for query in m.commands.queries if query.argv == exporter]
-    assert len(queries) == int(exported)
+    assert [query for query in m.commands.queries if query.argv == exporter] == []
+    runs = [run for run in m.commands.runs if run.argv == exporter]
+    assert len(runs) == int(exported)
     if exported:
-        [query] = queries
-        assert query.env is not None and query.env.as_dict()["PYTHONPATH"] == "../engine/third_party/strata-gguf-py"
-        assert (query.cwd, query.show_stderr, query.show_stdout) == (terminal(tmp_path), True, False)
+        [run] = runs
+        assert run.env is not None and run.env.as_dict()["PYTHONPATH"] == "../engine/third_party/strata-gguf-py"
+        assert (run.cwd, run.quiet, run.check, run.log) == (terminal(tmp_path), Quiet.STDOUT, False, None)
     if status == 0:
         assert got == [Prepared("131072", config=cfg)]
         assert m.files.read_text(cfg) == cfg.read_text()

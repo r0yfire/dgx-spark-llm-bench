@@ -21,8 +21,7 @@ from pathlib import Path
 
 from spark_llm.core.containers import Containers
 from spark_llm.core.context import Ctx
-from spark_llm.core.pythons import system_path, system_python3
-from spark_llm.environment import Environment
+from spark_llm.core.pythons import make_venv, need_python3
 from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.ports import has_content
 from spark_llm.schema import EngineSpec
@@ -45,8 +44,7 @@ _AWK_BLANKS = re.compile(r"[ \t\n]+")  # awk's default field separator: runs of 
 
 def split_source(source: str) -> tuple[str, str]:
     """`repo@revision` as the oracle splits it: `${spec%%@*}` and `${spec#*@}` (without an `@`, both are the whole
-    text).
-    Planned: its one caller, link_or_fetch, has none in src/ yet; Task 20 (Strata's pinned files)."""
+    text): link_or_fetch's source of a file (Strata's pinned files)."""
     repo, _, revision = source.partition("@")
     return repo, revision if "@" in source else source
 
@@ -83,18 +81,15 @@ class Downloads:
         make the venv and install huggingface_hub[cli] into it, at its tools.toml pin when one is set
         (`huggingface_hub[cli]==<version>`; today none is, and the oracle installs the latest). The oracle's python3
         is the first on PATH; the package's own environment comes first on PATH under `uv run`, so it is left out of
-        the venv's PATH as it is for the key proxy (core.pythons), and the venv gets the interpreter the oracle's
-        would."""
+        the venv's PATH as it is for the key proxy (core.pythons.need_python3, make_venv), and the venv gets the
+        interpreter the oracle's would."""
         ctx = self._ctx
-        if system_python3(ctx) is None:
-            raise SparkLlmError("missing: python3")
+        need_python3(ctx)
         if ctx.files.is_executable(self.hf()):
             return
         venv = ctx.paths.venv
         ctx.console.say(f"Installing the Hugging Face CLI into {venv}")
-        path = system_path(ctx)
-        env = None if path is None else Environment.inherit(ctx.settings.env).with_(PATH=path)
-        ctx.cmd.run(["python3", "-m", "venv", str(venv)], env=env)
+        make_venv(ctx, venv)
         pin = ctx.registry.tools.get(HF_CLI_PACKAGE, "")
         requirement = f"{HF_CLI_PACKAGE}[cli]" + (f"=={pin}" if pin else "")
         ctx.cmd.run([str(venv / "bin" / "pip"), "install", "-q", "-U", requirement])
@@ -153,8 +148,8 @@ class Downloads:
         than `size` is refused; then the `.part` becomes `dest`, and the result is True. Under dry run only its
         description (spark-llm.sh 617). Messages name the file by `dest`'s name. `resume` without `size` is a
         ValueError: the oracle's one resumable download is st_curl, always with the size (614-624; its other curls,
-        679, 863 and 933, are plain).
-        Planned: the plain form's caller is `release`; the `size` form has no caller in src/ yet: Task 20 (st_curl)."""
+        679, 863 and 933, are plain). The plain form's callers are `release` and Strata's engine package, the `size`
+        form's link_or_fetch (Strata's Engram)."""
         if resume and size is None:
             raise ValueError(
                 "a resumable fetch is st_curl's, which needs the pinned size (spark-llm.sh 614-624; the plain curls at "
@@ -166,7 +161,7 @@ class Downloads:
         return self._ctx.cmd.run(["curl", "-fsSL", "-o", str(dest), url], check=False) == 0
 
     def _resumable(self, url: str, dest: Path, size: int, name: str) -> None:
-        """st_curl (fetch's `size` form, link_or_fetch's `resume`). Planned: no caller in src/ yet; Task 20 (Strata)."""
+        """st_curl (fetch's `size` form, link_or_fetch's `resume`)."""
         ctx = self._ctx
         part = f"{dest}.part"
         if ctx.settings.dry_run:
@@ -188,7 +183,7 @@ class Downloads:
         ctx.files.rename(Path(part), dest)
 
     def _size_or_zero(self, path: Path) -> int:
-        """`stat -c %s <path> 2>/dev/null || echo 0`. Planned: its one caller, `_resumable`, has none yet; Task 20."""
+        """`stat -c %s <path> 2>/dev/null || echo 0`."""
         return self._ctx.files.size(path) if self._ctx.files.is_file(path) else 0
 
     # ---------------------------------------------------------------- SHA-256 checks and the verified cache
@@ -197,8 +192,7 @@ class Downloads:
         """st_ok, which hashes nothing: `<folder>/<name>`, followed through links to the file itself, is a file of
         the pinned `size` whose `.spark-llm-verified` (beside that file) holds the whole line `<sha256> <size>
         <mtime> <its name>` for its current size and modification time. Any change to either, and it is no longer
-        vouched for.
-        Planned: no caller in src/ yet; Task 20 (Strata's st_ok, through verify and link_or_fetch)."""
+        vouched for. Strata's missing files and link_or_fetch ask it, and verify first."""
         real = self._real_file(folder, name)
         if real is None:
             return False
@@ -214,8 +208,8 @@ class Downloads:
         under dry run, describe the check (`+ check sha256 of <folder>/<name> is <sha256>`) and return False. In a
         real run, fail unless the file is there and has the pinned size, say `Checking <name> against its pinned
         SHA-256`, hash it with `sha256sum < <file>` and fail unless it matches (the file is kept: the message says to
-        delete it); then record its line, replacing any line for the same name, and return False.
-        Planned: no caller in src/ yet; Task 20 (Strata's st_verify)."""
+        delete it); then record its line, replacing any line for the same name, and return False (Strata's
+        st_verify)."""
         ctx = self._ctx
         if self.verified(folder, name, sha256, size):
             return True
@@ -249,14 +243,12 @@ class Downloads:
 
     def _seconds(self, path: Path) -> int:
         """st_stat's mtime, `stat -L -c %Y`: the whole seconds of the exact nanoseconds, never a float rounded up to
-        the next second (both tools read and write the same `.spark-llm-verified`).
-        Planned: its callers, verified and verify, have none in src/ yet; Task 20."""
+        the next second (both tools read and write the same `.spark-llm-verified`)."""
         return self._ctx.files.mtime_ns(path) // 1_000_000_000
 
     def _real_file(self, folder: Path, name: str) -> Path | None:
         """st_real, then `[ -f ]`: the file `<folder>/<name>` names, every link followed; None when there is no
-        such file (missing, a folder, a dangling link or a loop).
-        Planned: its callers, verified and verify, have none in src/ yet; Task 20."""
+        such file (missing, a folder, a dangling link or a loop)."""
         try:
             real = self._ctx.files.resolve(Path(f"{folder}/{name}"))
         except OSError:
@@ -265,8 +257,7 @@ class Downloads:
 
     def _other_lines(self, stamp: Path, name: str) -> str:
         """`awk -v n=<name> '$4 != n' <stamp>`: every line whose fourth blank-separated field is not `name`, each
-        ended with a newline; nothing when the file cannot be read.
-        Planned: its one caller, verify, has none in src/ yet; Task 20."""
+        ended with a newline; nothing when the file cannot be read."""
         try:
             text = self._ctx.files.read_bytes(stamp).decode("utf-8", errors="replace")
         except OSError:
@@ -308,8 +299,7 @@ class Downloads:
         (`run ln -s ../<sibling>/<name> <model_dir>/<name>`) instead of a second download. Otherwise it is fetched
         from `source` (`repo@revision`): with `resume`, by curl from the Hub's resolve URL (fetch with resume: a
         file above huggingface_hub's 50 GB plain-HTTP limit), else by `hf download <repo> <name> --revision
-        <revision> --local-dir <model_dir>`.
-        Planned: no caller in src/ yet; Task 20 (Strata's st_fetch)."""
+        <revision> --local-dir <model_dir>` (Strata's st_fetch)."""
         ctx = self._ctx
         target = Path(f"{model_dir}/{name}")
         if ctx.files.is_symlink(target) and not ctx.files.exists(target):

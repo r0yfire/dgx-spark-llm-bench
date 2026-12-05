@@ -141,12 +141,19 @@ def test_active_json_is_write_actives(build: Build, env: str, config: str, tmp_p
         assert package["ps_engine_version"] == ("0.3.1" if config == "written" else "")
 
 
-ODD_BUILD_JSON = {
+ODD_BUILD_JSON: dict[str, str | bytes] = {
     "a number": '{"version": 1.5}',
     "no version": '{"name": "strata"}',
     "a list": '["0.3.1"]',
     "not JSON": "version 0.3.1",
     "null": '{"version": null}',
+    # the oracle's python3 reads text (`Path.read_text()`): a byte-order mark or UTF-16 fails there, so it records ""
+    # (review of Task 19, F5)
+    "a byte-order mark": '\ufeff{"version": "0.3.1"}',
+    "UTF-16": '{"version": "0.3.1"}'.encode("utf-16"),
+    # printed into `$(...)`: a NUL dropped (bash), a lone surrogate not printed at all (core.strata_server.printed)
+    "a NUL": '{"version": "0.3\\u00001"}',
+    "a lone surrogate": '{"version": "0.3.\\ud8001"}',
 }
 
 
@@ -167,7 +174,7 @@ def test_the_engine_version_is_what_the_oracles_python_prints(text: str, tmp_pat
 
 # ---------------------------------------------------------------- the options a build of the Strata engine needs
 
-NEEDED = ["set_name", "ple_shard", "drafter_set", "drafter_file"]
+NEEDED = ["set_name", "ple_shard", "drafter_set", "drafter_file", "drafter_title"]
 
 
 def without_option(m: Machine, tmp_path: Path, build: Build, option: str) -> Build:
@@ -192,8 +199,8 @@ def without_option(m: Machine, tmp_path: Path, build: Build, option: str) -> Bui
 @pytest.mark.parametrize("build", STRATA, ids=[build.model for build in STRATA])
 def test_a_strata_build_without_its_options_is_refused(build: Build, option: str, action: str, tmp_path: Path) -> None:
     # The schema cannot say "required for one program only", so the engine refuses a build of the Strata engine
-    # without set_name, ple_shard, drafter_set or drafter_file at its first step of an install (the disk need) and of
-    # a start (the context), before the preflight, the lock, any download or anything stopped
+    # without set_name, ple_shard, drafter_set, drafter_file or drafter_title at its first step of an install (the
+    # disk need) and of a start (the context), before the preflight, the lock, any download or anything stopped
     m = home_machine(tmp_path, dry_run=action.startswith("dry"))
     installed(m, tmp_path, build)
     lone = without_option(m, tmp_path, build, option)
@@ -204,7 +211,7 @@ def test_a_strata_build_without_its_options_is_refused(build: Build, option: str
 
     assert str(raised.value) == (
         f"the polystrata build of {build.model} runs the Strata engine (engine_program strata) but lacks the option "
-        f"{option}: it needs set_name, ple_shard, drafter_set and drafter_file"
+        f"{option}: it needs set_name, ple_shard, drafter_set, drafter_file and drafter_title"
     )
     assert (m.commands.calls, m.console.lines, m.processes.launches, lock.taken) == ([], [], [], 0)
     for hook in (engine(m).missing, engine(m).install, engine(m).need_gb):

@@ -494,9 +494,11 @@ def test_a_recorded_scenario_runs_every_action_with_its_owner(recorded: tuple[Pa
                      "cybertiel-polystrata", "cybertiel-llamacpp", "cybertiel-q8-polystrata", "cybertiel-q8-llamacpp",
                      "flashnext-polystrata", "flashnext-llamacpp", "flashnext-abl-polystrata", "flashnext-abl-llamacpp",
                      "flashnext-abl-tensorfold", "flashnext-abl-velogb10", "flashnext-abl-vllm-flash",
-                     "flashnext-abl-vllm-myllmbox", "inkling2mini-heretic-sglang"]  # fmt: skip
+                     "flashnext-abl-vllm-myllmbox", "inkling2mini-heretic-sglang", "deepseek41-strata",
+                     "deepseek41-abl-strata"]  # fmt: skip
     assert [case.id for case in found if case.owner in cases.LANDED] == [
         f"{RECORDED}-default-list-real-en_US.UTF-8",
+        f"{RECORDED}-default-status-real-en_US.UTF-8",
         f"{RECORDED}-default-stop-real-en_US.UTF-8",
         f"{RECORDED}-default-stop-dry-en_US.UTF-8",
         *(f"{RECORDED}-default-{action}-{build}-{mode}-en_US.UTF-8"

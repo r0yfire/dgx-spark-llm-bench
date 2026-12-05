@@ -7,7 +7,7 @@ amendments G1-G14). The Lifecycle calls the hooks in the oracle's order: `contex
 `run_config`. An engine holds no model id: what a model needs comes from its builds' options (engine map, section 4).
 
 Each engine lives in `engines/<folder>/engine.py` and names its class `ENGINE` there (app.engine_class finds it by
-folder). An engine the registry declares whose engine.py is not written yet is an UnwiredEngine.
+folder); every engine the registry declares has one (Task 20 wired the last).
 """
 
 from abc import ABC, abstractmethod
@@ -282,56 +282,3 @@ class Engine(ABC):
     def container_name(self, build: Build) -> str:
         """The container a start of `build` runs in (1549): `llm-<model>`."""
         return f"llm-{build.model}"
-
-
-class UnwiredEngine(Engine):
-    """An engine the registry declares whose engine.py is not written yet. Its settings are checked as every
-    engine's are (check_options checks them whatever engine starts), status shows only its PID files that hold
-    something (`status_lines`), and every other hook says what the oracle says of an engine its case statements do
-    not list (spark-llm.sh 1354, 302, 1560, 1446). An install of it stops right after the preflight (whose checks and
-    messages are the oracle's for every engine), before the lock, the Hugging Face CLI and any download
-    (Lifecycle.install).
-
-    It cannot stop the native processes the oracle stops for it (stop_all 1475: Strata by its PID file), so a stop
-    refuses while one may run: `check_stoppable`, which Lifecycle.stop_all
-    asks of every unwired engine before it touches anything (listed: differences.toml, unwired-engine-pid-file, until
-    every engine is wired)."""
-
-    def pid_files(self) -> list[Path]:
-        """The PID files its engine.toml declares: every `paths` key ending in `pid_file`, under the state folder."""
-        return [self.path(key) for key in self.spec.paths if key.endswith("pid_file")]
-
-    def check_stoppable(self) -> None:
-        """Refuse (SparkLlmError) when one of its PID files has something in it (native_stop's `[ -s "$1" ]`): the
-        process it names may run, and only the Bash tool can stop it yet."""
-        for pid_file in self.pid_files():
-            if has_content(self.ctx.files, pid_file):
-                raise SparkLlmError(
-                    f"engine '{self.name}' may be running (its PID file {pid_file} is there) and is not wired into "
-                    "this version yet: stop it with spark-llm.sh --stop"
-                )
-
-    def status_lines(self) -> list[str]:
-        """One line for each of its PID files that has something in it (`[ -s ]`, a folder too): it cannot tell
-        whether the process runs, as the oracle's native_status does (1635), so it says where to ask (listed:
-        differences.toml, unwired-engine-status, until Task 20). None otherwise."""
-        return [
-            f"{self.name}: PID file {pid_file} present (not wired in this version: see spark-llm.sh --status)"
-            for pid_file in self.pid_files()
-            if has_content(self.ctx.files, pid_file)
-        ]
-
-    def missing(self, build: Build) -> list[str]:
-        return [f"engine '{self.name}' (not wired into this script)"]
-
-    def install(self, build: Build) -> None:
-        raise SparkLlmError(f"engine '{self.name}' is not wired into install_model")
-
-    def launch(self, build: Build, prepared: Prepared) -> Launch:
-        raise SparkLlmError(f"engine '{self.name}' is not wired into start_model")
-
-    def check_alive(self, build: Build, launch: Launch) -> None:
-        raise SparkLlmError(f"engine '{self.name}' is not wired into wait_ready")
-
-    def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
-        return {}

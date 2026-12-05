@@ -2,13 +2,13 @@
 and the run's commands as the lock needs them.
 
 An engine's class is found by its folder (design: discovery by folder, no entry points): `engines/<folder>/engine.py`
-names it `ENGINE`. An engine whose engine.py is not written yet is an UnwiredEngine (core.engine)."""
+names it `ENGINE`, for every engine the registry declares."""
 
 import importlib
 from pathlib import Path
 
 from spark_llm.core.context import Ctx
-from spark_llm.core.engine import Engine, UnwiredEngine
+from spark_llm.core.engine import Engine
 from spark_llm.core.lifecycle import Lifecycle
 from spark_llm.core.lock import BenchLock
 from spark_llm.environment import Environment
@@ -17,6 +17,9 @@ from spark_llm.ports import CommandResult, Commands, Quiet
 from spark_llm.schema import EngineSpec
 
 ENGINES_PACKAGE = "spark_llm.engines"
+# The benchmarks whose part in `cleanup containers` is not wired yet: Cybench's containers, network and image
+# (spark-llm.sh 1845-1847), until Task 22, which wires it and removes this (Lifecycle._check_complete).
+UNWIRED_CLEANUP = ("Cybench",)
 
 
 def engine_module(spec: EngineSpec) -> str:
@@ -25,14 +28,19 @@ def engine_module(spec: EngineSpec) -> str:
 
 
 def engine_class(spec: EngineSpec) -> type[Engine]:
-    """The class of the engine `spec` declares: its module's ENGINE, or UnwiredEngine when it has no engine.py."""
+    """The class of the engine `spec` declares: its module's ENGINE. A declared engine without its engine.py, or one
+    that names no Engine class, is a broken package (SparkLlmError `internal: ...`); a module missing inside an
+    engine's own code is raised as it is."""
     name = engine_module(spec)
     try:
         module = importlib.import_module(name)
     except ModuleNotFoundError as error:
         if error.name != name:
             raise
-        return UnwiredEngine
+        folder = spec.name.replace("-", "_")
+        raise SparkLlmError(
+            f"internal: engine '{spec.name}' has no {name} (engines/{folder}/engine.py naming ENGINE)"
+        ) from None
     found = getattr(module, "ENGINE", None)
     if not (isinstance(found, type) and issubclass(found, Engine)):
         raise SparkLlmError(f"internal: {name} names no Engine class as ENGINE")
@@ -45,8 +53,9 @@ def engines(ctx: Ctx) -> list[Engine]:
 
 
 def lifecycle(ctx: Ctx, *, lock: BenchLock | None = None) -> Lifecycle:
-    """The shared flows over every engine (no benchmark adds to cleanup yet: Task 21)."""
-    return Lifecycle(ctx, engines(ctx), lock=lock)
+    """The shared flows over every engine (no benchmark adds to cleanup yet: Task 21; Cybench's part is not wired:
+    UNWIRED_CLEANUP)."""
+    return Lifecycle(ctx, engines(ctx), lock=lock, unwired_cleanup=UNWIRED_CLEANUP)
 
 
 class LockedRunCommands:

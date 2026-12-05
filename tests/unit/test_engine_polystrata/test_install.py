@@ -10,8 +10,10 @@ from spark_llm import app
 from spark_llm.core.lifecycle import Lifecycle
 from spark_llm.engines.polystrata.engine import PolyStrata
 from spark_llm.errors import SparkLlmError
+from spark_llm.registry import Registry
 from spark_llm.schema import Build
 from tests.fakes import RunCall
+from tests.unit.half_drafter import declarations
 from tests.unit.machine import Machine, registry
 from tests.unit.test_engine_polystrata.helpers import (
     BUILDS,
@@ -373,3 +375,21 @@ def test_a_lifecycle_install_without_nvcc_stops_in_ps_install(tmp_path: Path) ->
 
     with pytest.raises(SparkLlmError, match=r"^the CUDA 13 toolkit \(nvcc\) is needed$"):
         Lifecycle(m.ctx, app.engines(m.ctx)).install("cybertiel", "polystrata")
+
+
+def test_the_drafter_line_names_the_model_the_drafter_was_tuned_for(tmp_path: Path) -> None:
+    # `Fetching the DFlash2 drafter (PolyStrata's tuned one for Qwen3.8-Flash-Next)` (395): the model the drafter was
+    # tuned for is the build's option drafter_title, so no model name is in engine code (review of Task 19, F3, ruling
+    # R20-8). A model file that renames it renames the line; the oracle comparisons above keep today's wording.
+    root = declarations(tmp_path / "declared")
+    for path in (root / "models").glob("*.toml"):
+        text = path.read_text()
+        path.write_text(text.replace('drafter_title = "Qwen3.8-Flash-Next"', 'drafter_title = "Renamed-Model"'))
+    assert [build.options["drafter_title"] for build in STRATA] == ["Qwen3.8-Flash-Next"] * 2
+    for loaded, model in ((registry(), "Qwen3.8-Flash-Next"), (Registry.load(root), "Renamed-Model")):
+        m = home_machine(tmp_path / model, dry_run=True)
+        object.__setattr__(m.ctx, "registry", loaded)
+
+        engine(m).install(loaded.resolve(STRATA[1].model, STRATA[1].engine))
+
+        assert f"Fetching the DFlash2 drafter (PolyStrata's tuned one for {model})" in m.console.texts("say")

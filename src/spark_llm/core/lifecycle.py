@@ -14,7 +14,7 @@ from spark_llm.core.apikey import ApiKey
 from spark_llm.core.containers import Containers
 from spark_llm.core.context import Ctx
 from spark_llm.core.downloads import Downloads, make_dirs
-from spark_llm.core.engine import Engine, Prepared, UnwiredEngine, dflash2_drafter
+from spark_llm.core.engine import Engine, Prepared, dflash2_drafter
 from spark_llm.core.serving import wait_ready
 from spark_llm.core.shellwords import check_words
 from spark_llm.core.state import ActiveState
@@ -51,7 +51,8 @@ class BenchmarkCleanup(Protocol):
 class Lifecycle:
     """The flows over `engines`, one for each engine the registry declares, in registry order. `lock` is taken where
     the oracle first makes the state folder, by an install and a real start only; `benchmarks` add their part to
-    cleanup."""
+    cleanup, and `unwired_cleanup` names the benchmarks whose part is not wired yet (cleanup beyond `stop` refuses
+    while one is: `_check_complete`)."""
 
     def __init__(
         self,
@@ -60,11 +61,13 @@ class Lifecycle:
         *,
         lock: Lock | None = None,
         benchmarks: Sequence[BenchmarkCleanup] = (),
+        unwired_cleanup: Sequence[str] = (),
     ) -> None:
         self.ctx = ctx
         self.engines = list(engines)
         self._lock = lock
         self._benchmarks = list(benchmarks)
+        self._unwired_cleanup = list(unwired_cleanup)
 
     def engine(self, name: str) -> Engine:
         return next(engine for engine in self.engines if engine.name == name)
@@ -93,8 +96,6 @@ class Lifecycle:
         engine = self.engine(build.engine)
         downloads = Downloads(ctx)
         downloads.preflight(engine.spec, engine.need_gb(build))
-        if isinstance(engine, UnwiredEngine):  # (until every engine has its engine.py) nothing is locked or fetched
-            engine.install(build)  # its "not wired into install_model"
         self._take_lock()  # after preflight's make_dirs: the oracle has made the state folder by then
         downloads.ensure_hf_cli()
         engine.download(build)
@@ -168,13 +169,8 @@ class Lifecycle:
     def stop_all(self) -> None:
         """stop_all: every container of ours, once, before anything else (when Docker is installed); then each
         engine's own processes, in registry order; the active state (kept under --dry-run); then, in a real run, up
-        to 60 s for PORT to be free. Until every engine is wired, it first refuses, touching nothing, while an
-        unwired engine's PID file says its server may run (UnwiredEngine.check_stoppable), in a dry run too: a stop,
-        every start and every cleanup level come through here."""
+        to 60 s for PORT to be free. A stop, every start and every cleanup level come through here."""
         ctx = self.ctx
-        for engine in self.engines:
-            if isinstance(engine, UnwiredEngine):
-                engine.check_stoppable()
         if ctx.cmd.which("docker") is not None:
             containers = Containers(ctx)
             for name in containers.ours():
@@ -245,9 +241,9 @@ class Lifecycle:
         """cleanup: `stop` stops every server; `containers` also removes the engines' pulled and built images (and the
         benchmarks' containers before them, their images after); `weights` also deletes the downloaded weights in one
         `rm -rf`; `all` deletes the state folder, after the oracle's guard and one on the resolved folder
-        (`_check_deletable`). Shows the usage and asks first (unless --yes). Without a level, it asks for one. Until
-        every engine is wired, a level beyond `stop` refuses once stop_all has run (`_check_complete`). Returns the
-        run's status (1 when no level could be read)."""
+        (`_check_deletable`). Shows the usage and asks first (unless --yes). Without a level, it asks for one. While a
+        benchmark's part is not wired, a level beyond `stop` refuses once stop_all has run (`_check_complete`).
+        Returns the run's status (1 when no level could be read)."""
         ctx = self.ctx
         if not level:  # level="${1:-}"; [ -z "$level" ]: an empty level asks too
             try:
@@ -324,15 +320,16 @@ class Lifecycle:
         return None
 
     def _check_complete(self, level: str) -> None:
-        """Until every engine is wired, a level beyond `stop` refuses (after stop_all, before anything is removed):
-        the unwired engines declare none of their images and weight folders yet, so the package would remove only
-        part of what the oracle removes (spark-llm.sh 1844-1850) and say nothing of the rest (listed: differences.toml,
-        cleanup-levels-unwired)."""
-        unwired = [engine.name for engine in self.engines if isinstance(engine, UnwiredEngine)]
-        if unwired:
+        """While a benchmark's part of cleanup is not wired (`unwired_cleanup`: Cybench's containers, network and
+        image, spark-llm.sh 1845-1847, until Task 22), a level beyond `stop` refuses after stop_all and before
+        anything is removed: every engine's part is there (each declares its images and weight folders), but the
+        package would remove only part of what the oracle removes and say nothing of the rest (listed:
+        differences.toml, cleanup-levels-benchmark-unwired)."""
+        if self._unwired_cleanup:
+            parts = " and ".join(f"{name}'s" for name in self._unwired_cleanup)
             raise SparkLlmError(
-                f"cleanup {level} is not complete in this version yet ({', '.join(unwired)} not wired): use "
-                f"spark-llm.sh --cleanup {level}"
+                f"cleanup {level} is not complete in this version yet ({parts} part not wired): use spark-llm.sh "
+                f"--cleanup {level}"
             )
 
     def _contents(self, folder: Path) -> list[str]:

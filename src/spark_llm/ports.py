@@ -198,8 +198,8 @@ class Files(Protocol):
 
     def mtime_ns(self, path: Path) -> int:
         """Nanoseconds since the epoch, exact (st_mtime_ns): `mtime_ns(path) // 1_000_000_000` is what `stat -L -c
-        %Y` prints (spark-llm.sh 591, the verified cache's mtime field).
-        Planned: its one caller, Downloads' verified cache, has none in src/ yet; Task 20 (Strata)."""
+        %Y` prints (spark-llm.sh 591, the verified cache's mtime field, which Strata's install and missing files read
+        through Downloads)."""
         ...
 
     def read_text(self, path: Path) -> str:
@@ -456,8 +456,8 @@ class Console(Protocol):
 
     def say_err(self, text: str) -> None:
         """The same bold line on stderr (Bash `say ... >&2`): what a function whose stdout is its result says, such as
-        a run config writer that prints only the config's path (spark-llm.sh 506).
-        Planned: no caller in src/ yet; Task 19 (PolyStrata's `Exporting <model>'s tokenizer` line, 506)."""
+        a run config writer that prints only the config's path. Its one caller: PolyStrata's `Exporting <model>'s
+        tokenizer for PolyStrata` (ps_poly_config, spark-llm.sh 506); neither oracle has another `say ... >&2`."""
         ...
 
     def info(self, text: str) -> None:
