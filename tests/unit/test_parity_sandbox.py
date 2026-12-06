@@ -245,9 +245,14 @@ REFUSED = [
     ["-rA"],
     ["-rfP"],
     ["-raA"],
+    # Collection only: every tier collects, runs nothing and ends with status 0, a run the gate could count as passed
+    # (checkpoint 5, F1).
+    ["--co"],
+    ["--collect-only"],
+    ["-q", "--co"],
 ]
 ALLOWED = ["-k", "installed-default-start", "-m", "not slow", "-x", "-q", "-v", "-vv", "-ra", "-rfE", "--tb=short"]
-ALLOWED += ["--tb=native", "--tb=auto", "--maxfail=2", "--durations=5", "--co"]
+ALLOWED += ["--tb=native", "--tb=auto", "--maxfail=2", "--durations=5"]
 
 
 def fakes(tmp_path: Path) -> dict[str, str]:
@@ -317,3 +322,53 @@ def test_the_spark_part_refuses_them_before_anything_runs(tmp_path: Path, args: 
     assert done.returncode == 2, done.stderr
     assert "gate: refused pytest argument" in done.stderr
     assert re.search(r"cannot run|No such file", done.stderr) is None  # refused before it looked for uv or the copy
+
+
+@pytest.mark.parametrize("missing", ["tests/integration", "tests/parity"])
+def test_the_spark_part_fails_when_a_tier_folder_is_missing(tmp_path: Path, missing: str) -> None:
+    # Both tiers have landed: a tier folder the copied working tree lacks (moved, renamed or deleted) fails the gate
+    # before anything runs there, never "no tests yet" (checkpoint 5, F7)
+    script, _ = remote_part(tmp_path)
+    home = tmp_path / "home"
+    for tier in ("tests/integration", "tests/parity"):
+        if tier != missing:
+            (home / "spark-llm-pkg-test" / tier).mkdir(parents=True)
+    done = subprocess.run(
+        ["/bin/bash", "-s", "--", "spark-llm-pkg-test", "0.13.12"],
+        input=script,
+        capture_output=True,
+        text=True,
+        env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "HOME": str(home)},
+        check=False,
+    )
+    assert done.returncode == 1, done.stderr
+    assert done.stderr == f"gate: {missing} is missing\n"  # before it looked for uv or took the lock
+    assert done.stdout == ""
+
+
+def test_the_mac_half_runs_its_tests_without_the_callers_pytest_variables(tmp_path: Path) -> None:
+    # A PYTEST_ADDOPTS (or PYTEST_PLUGINS, or another PYTEST_ variable) in the caller's environment would narrow or
+    # empty the unit run past check_pytest_args (`PYTEST_ADDOPTS=--co`: no test run, status 0). The Mac half drops
+    # every PYTEST_ variable before anything runs, as the Spark part does (checkpoint 5, F1).
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "uv").write_text(
+        f'#!/bin/sh\ncase "$*" in *" pytest "*) echo ran >> "{tmp_path}/ran"; env | grep "^PYTEST_" >> '
+        f'"{tmp_path}/pytest-env" ;; esac\nexit 0\n'
+    )
+    (bin_dir / "uv").chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "PYTEST_ADDOPTS": "--co",
+           "PYTEST_PLUGINS": "tests.parity.conftest", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+           "PYTEST_DEBUG": "1"}  # fmt: skip
+
+    done = subprocess.run(["/bin/bash", str(GATE), "--mac"], capture_output=True, text=True, env=env, cwd=ROOT,
+                          check=False)  # fmt: skip
+
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "ran").read_text() == "ran\n"
+    assert (tmp_path / "pytest-env").read_text() == ""
+
+
+def test_both_halves_drop_the_pytest_variables_with_one_function() -> None:
+    text = GATE.read_text()
+    assert text.count("drop_pytest_env\n") == 2  # in mac_half and in gate_remote, from the block sent to the Spark

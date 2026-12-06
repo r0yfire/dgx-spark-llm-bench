@@ -8,7 +8,6 @@ import os
 import signal
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
 from typing import NoReturn
 
 from spark_llm import __version__, app
@@ -22,11 +21,11 @@ from spark_llm.adapters import (
     TerminalConsole,
     UrllibHttp,
 )
-from spark_llm.benchmarks.aider.plugin import Aider
+from spark_llm.benchmarks import Benchmark, Step
 from spark_llm.core.context import Ctx
 from spark_llm.core.lock import BenchLock
 from spark_llm.environment import Environment
-from spark_llm.errors import CommandFailed, SparkLlmError, UsageError
+from spark_llm.errors import CommandFailed, Reported, SparkLlmError, UsageError
 from spark_llm.paths import StatePaths
 from spark_llm.ports import Clock, Commands, Console, Files, Http, Processes
 from spark_llm.registry import Registry
@@ -95,7 +94,8 @@ class _Parser(argparse.ArgumentParser):
 
 def build_parser() -> argparse.ArgumentParser:
     """The commands (design, Command line), the global options before the command (`spark-llm --dry-run install M
-    --engine E`)."""
+    --engine E`). Each declared benchmark adds its own (Benchmark.add_commands, in registry order), after status and
+    before cleanup."""
     parser = _Parser(
         prog=PROG, description="Install, serve, benchmark and clean up open-weight models on an NVIDIA DGX Spark."
     )
@@ -118,44 +118,8 @@ def build_parser() -> argparse.ArgumentParser:
         command.set_defaults(handler=handler)
     commands.add_parser("stop", help="stop every model server").set_defaults(handler=_stop)
     commands.add_parser("status", help="servers, the active model, memory and disk").set_defaults(handler=_status)
-    speed = commands.add_parser("speed", help="tokens per second of the running model (prefill and decode)")
-    speed.add_argument(
-        "cases",
-        metavar="CASES",
-        nargs="?",
-        help="comma-separated, from short,4k,16k,32k,64k,128k,agentic (default short,4k,16k,32k)",
-    )
-    speed.set_defaults(handler=_speed)
-    commands.add_parser(
-        "parity", help="greedy answers to fixed prompts, to compare two engines on one model"
-    ).set_defaults(handler=_parity)
-    cybench = commands.add_parser("cybench", help="capture-the-flag tasks an agent solves with the running model")
-    actions = cybench.add_subparsers(dest="action", metavar="ACTION", required=True)
-    actions.add_parser(
-        "setup", help="clone Cybench at its pinned commit, patch it for the local server, pull its image"
-    ).set_defaults(handler=_cybench_setup)
-    run = actions.add_parser("run", help="run the first N tasks of the subset on the running model (default 10)")
-    run.add_argument("n", metavar="N", nargs="?")
-    run.set_defaults(handler=_cybench_run)
-    summary = actions.add_parser("summary", help="the per-task table of a finished run")
-    summary.add_argument("folder", metavar="DIR")
-    summary.set_defaults(handler=_cybench_summary)
-    aider = commands.add_parser("aider", help="Aider's Polyglot coding benchmark on the running model")
-    steps = aider.add_subparsers(dest="action", metavar="ACTION", required=True)
-    steps.add_parser(
-        "setup", help="clone Aider and the exercises at their pinned commits, build the benchmark image"
-    ).set_defaults(handler=_aider_setup)
-    run = steps.add_parser(
-        "run", help="run on the running model: all 225 exercises, or N of them (Aider picks them at random)"
-    )
-    run.add_argument("n", metavar="N", nargs="?")
-    run.set_defaults(handler=_aider_run)
-    steps.add_parser(
-        "toolchains", help="run every language's tests once without a model (the image works on this CPU)"
-    ).set_defaults(handler=_aider_toolchains)
-    stats = steps.add_parser("stats", help="Aider's report of a run (default: the latest one)")
-    stats.add_argument("folder", metavar="DIR", nargs="?")
-    stats.set_defaults(handler=_aider_stats)
+    for spec in Registry.load().benchmarks.values():
+        app.benchmark_class(spec).add_commands(commands)
     cleanup = commands.add_parser("cleanup", help="stop servers, remove images, weights, or everything")
     cleanup.add_argument("level", metavar="LEVEL", nargs="?", help="stop, containers, weights or all")
     cleanup.set_defaults(handler=_cleanup)
@@ -206,93 +170,20 @@ def _start(args: argparse.Namespace) -> int:
     return 0
 
 
-def _speed(args: argparse.Namespace) -> int:
-    return _speedtest(args, ["speed"] if args.cases is None else ["speed", args.cases])
-
-
-def _parity(args: argparse.Namespace) -> int:
-    return _speedtest(args, ["parity"])
-
-
-def _speedtest(args: argparse.Namespace, words: list[str]) -> int:
-    """The speed benchmark under the lock, which it takes once a server is there to measure (benchmarks.speed)."""
+def _benchmark(args: argparse.Namespace) -> int:
+    """A benchmark's subcommand (Benchmark.add_commands): its step on the benchmark built for the run, under the
+    benchmark lock when the step holds it (each benchmark takes the lock itself, once its run is ready to: benchmarks);
+    a step that only reads (a summary, a report) takes no lock, and runs the same under --dry-run."""
+    step: Step[Benchmark] = args.step
+    if not step.locked:
+        ctx, _ = _context(args)
+        step.call(app.benchmark_of(ctx, step.owner), args)
+        return 0
     ctx, lock = _locked(args)
     try:
-        app.benchmark(ctx, "speed", lock=lock).run(words)
+        step.call(app.benchmark_of(ctx, step.owner, lock=lock), args)
     finally:
         lock.release()
-    return 0
-
-
-def _cybench_setup(args: argparse.Namespace) -> int:
-    ctx, lock = _locked(args)
-    try:
-        app.benchmark(ctx, "cybench", lock=lock).setup()
-    finally:
-        lock.release()
-    return 0
-
-
-def _cybench_run(args: argparse.Namespace) -> int:
-    """Cybench's run under the lock, which it takes once its checkout is found (benchmarks.cybench)."""
-    ctx, lock = _locked(args)
-    try:
-        app.benchmark(ctx, "cybench", lock=lock).run([] if args.n is None else [args.n])
-    finally:
-        lock.release()
-    return 0
-
-
-def _cybench_summary(args: argparse.Namespace) -> int:
-    # Only reads (as status): no lock, and the same under --dry-run. The oracle's `${1:?results dir}` refuses an empty
-    # folder with bash's own message (differences.toml, cybench-edges).
-    if not args.folder:
-        raise SparkLlmError("cybench summary needs a results folder")
-    ctx, _ = _context(args)
-    app.benchmark(ctx, "cybench").summarize(Path(args.folder))
-    return 0
-
-
-def _aider(ctx: Ctx, lock: BenchLock | None = None) -> Aider:
-    """The Aider benchmark, built for the run (with its lock, if it holds one)."""
-    found = app.benchmark(ctx, "aider", lock=lock)
-    if not isinstance(found, Aider):
-        raise SparkLlmError("internal: the aider benchmark's class is not Aider")
-    return found
-
-
-def _aider_setup(args: argparse.Namespace) -> int:
-    ctx, lock = _locked(args)
-    try:
-        _aider(ctx, lock).setup()
-    finally:
-        lock.release()
-    return 0
-
-
-def _aider_run(args: argparse.Namespace) -> int:
-    """Aider's run under the lock, which it takes when the state folder is there (benchmarks.aider)."""
-    ctx, lock = _locked(args)
-    try:
-        _aider(ctx, lock).run([args.n] if args.n else [])
-    finally:
-        lock.release()
-    return 0
-
-
-def _aider_toolchains(args: argparse.Namespace) -> int:
-    ctx, lock = _locked(args)
-    try:
-        _aider(ctx, lock).toolchains()
-    finally:
-        lock.release()
-    return 0
-
-
-def _aider_stats(args: argparse.Namespace) -> int:
-    # A report of a run: no lock, as Cybench's summary (aider-polyglot.sh's `--stats` with an empty DIR is the latest)
-    ctx, _ = _context(args)
-    _aider(ctx).stats(args.folder or "")
     return 0
 
 
@@ -316,6 +207,8 @@ def _cleanup(args: argparse.Namespace) -> int:
 
 
 def _dispatch(args: argparse.Namespace) -> int:
+    if getattr(args, "step", None) is not None:  # a benchmark's own subcommand
+        return _benchmark(args)
     handler: Handler | None = getattr(args, "handler", None)
     if handler is None:
         raise UsageError(f"no command given (see {PROG} --help)")
@@ -363,6 +256,8 @@ def main(
             sys.stderr.write(exc.stderr)
             sys.stderr.flush()
         return exc.returncode
+    except Reported as exc:  # its message is on the terminal already
+        return exc.exit_code
     except SparkLlmError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return exc.exit_code

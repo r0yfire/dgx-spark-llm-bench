@@ -5,7 +5,8 @@ it through Engine.words.
 
 Also the other shell semantics the engines and benchmarks share, each spelled once (review of Task 22, F3): how the
 Bash script's tools take a program's output as lines (`lines`), how an unquoted `$(...)` splits it into words without
-globbing (`words`), and how test(1) reads an integer operand (`bash_integer`)."""
+globbing (`words`), how test(1) reads an integer operand (`bash_integer`), and the last line of the traceback one of
+the Bash tools' python3 programs dies with (`traceback_last_line`; checkpoint 5, F9)."""
 
 import re
 from pathlib import Path
@@ -29,6 +30,17 @@ def lines(text: str) -> list[str]:
     """A program's output as the Bash script's line readers take it (sed, grep, `while read`): split at newlines, a
     last line without one included; no lines for no output."""
     return text.removesuffix("\n").split("\n") if text else []
+
+
+def traceback_last_line(error: BaseException) -> str:
+    """The last line of the traceback python3 prints when `error` ends a program: its type (with its module, unless a
+    builtin: `json.decoder.JSONDecodeError`, `FileNotFoundError`), then `: ` and its message, or the type alone when
+    the message is empty. Where the package meets the error an oracle python3 program dies with, it prints this
+    line in place of the whole traceback."""
+    kind = type(error)
+    name = kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
+    text = str(error)
+    return f"{name}: {text}" if text else name
 
 
 def words(text: str) -> list[str]:

@@ -15,15 +15,25 @@ the results' name, a prefix of each file it wrote (speed); None when it wrote no
 
 Cleanup (Lifecycle.cleanup, `containers` and the levels above it) calls every benchmark's two hooks at the oracle's
 points (spark-llm.sh 1845-1847): `cleanup_containers` (its containers and networks) before any image is removed, and
-`cleanup_images` (the images it pulled or built) with the engines' images, after them."""
+`cleanup_images` (the images it pulled or built) with the engines' images, after them.
 
+Its commands are its own too: the command line asks every declared benchmark's class for its subcommands
+(`add_commands`, in registry order), each of which names the Step it runs; the command line then builds the run's
+context, the lock when the step holds it, and the benchmark, and runs the step (cli; checkpoint 5, F3)."""
+
+import argparse
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Self
 
 from spark_llm.core.context import Ctx
 from spark_llm.core.lock import BenchLock
 from spark_llm.schema import BenchmarkSpec
+
+# The command line's subcommands, as `add_commands` gets them to add a benchmark's own
+type Subcommands = argparse._SubParsersAction[Any]
 
 
 class Benchmark(ABC):
@@ -72,3 +82,26 @@ class Benchmark(ABC):
     def cleanup_images(self) -> list[str]:
         """The images the benchmark pulled or built, for cleanup to remove with the engines' (none by default)."""
         return []
+
+    @classmethod  # noqa: B027 - a hook a benchmark without commands of its own leaves empty
+    def add_commands(cls, commands: Subcommands) -> None:
+        """Add the benchmark's subcommands (and their own actions and arguments) to the command line's `commands`:
+        every parser that runs something sets the default `step` to what it runs (`cls.step(...)`). Called for every
+        declared benchmark, in registry order, when the command line is built. Nothing by default."""
+
+    @classmethod
+    def step(cls, call: Callable[[Self, argparse.Namespace], object], *, locked: bool = True) -> Step[Self]:
+        """What one of this benchmark's subcommands runs: `call`, with the benchmark built for the run and the parsed
+        command line; `locked` (setup and the runs) when the run holds the benchmark lock, which the benchmark takes
+        itself (take_lock), not for one that only reads (a summary, a report)."""
+        return Step(cls, call, locked)
+
+
+@dataclass(frozen=True)
+class Step[B: Benchmark]:
+    """One subcommand of a benchmark (Benchmark.add_commands, Benchmark.step): the benchmark class it runs on, what it
+    runs, and whether the run holds the benchmark lock."""
+
+    owner: type[B]
+    call: Callable[[B, argparse.Namespace], object]
+    locked: bool = True

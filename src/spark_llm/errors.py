@@ -16,6 +16,16 @@ class UsageError(SparkLlmError):
     exit_code: ClassVar[int] = 2
 
 
+class Reported(SparkLlmError):
+    """The run ends here, its message already printed where the oracle prints it (aider-polyglot.sh's die, the last
+    line of the traceback a python3 program of the oracle's dies with, bash's own complaint): exit status 1 and
+    nothing more on the terminal. The text given is for the reader of the code and of a traceback, never printed. For
+    a program that ran and failed, CommandFailed."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(what)
+
+
 class CommandFailed(SparkLlmError):
     """An external command exited with a non-zero status.
 

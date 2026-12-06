@@ -13,28 +13,31 @@
 # runs: the integration tier as the gate's user (it needs Docker and its local stand-ins), then the parity tier inside
 # an OS sandbox (tools/parity_sandbox.sh: bwrap under passwordless sudo, then setpriv; no network, no Docker, no host
 # process, a read-only host but for a per-run scratch folder the gate makes and removes, the home hidden, no
-# privilege), whose conftest refuses to run anywhere else. The gate prints each tier's pytest status, and then
-# tools/no_xfail.py reads the tier's JUnit report and fails the gate on any test expected to fail or skipped there (a
-# tier whose every module skipped at import, pytest's status 5, included: design, Test-first item 8). The lock is
-# a flock that only serializes the runs that take it: this gate, the owner's benchmark scripts and, later, the
-# package's benchmarks. spark-llm.sh does not take it, so the gate does not wait for a --speed or --cybench-run
-# started with the Bash tool. The tests themselves
-# keep off the Spark's real state, ports 8000-8002 and the model it may be serving; opening the lock creates
-# ~/spark-llm/.bench.lock when it is missing (and fails when ~/spark-llm is), the one file the gate puts in the real
-# state folder. Every tier that exists must run a test (pytest's status 5 fails it); with extra pytest args, a tier
-# may select none, but a run that selects no test of either (for example `-- -k <expr>` matching only Mac tests)
-# fails the gate. The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its
-# folder; tests/spark is left out by addopts). With no option both halves run; extra pytest args go to every test run.
+# privilege), whose conftest refuses to run anywhere else. Both tier folders must be there (a missing one fails the
+# gate before anything runs). The gate prints each tier's pytest status, and then tools/no_xfail.py reads the tier's
+# JUnit report and fails the gate on any test expected to fail, skipped, or marked xfail and passed there (a tier
+# whose every module skipped at import, pytest's status 5, included: design, Test-first item 8), and on a report that
+# holds no test case at all (nothing ran: only a tier the extra pytest args narrowed to nothing may hold none). The
+# lock is a flock that only serializes the runs that take it: this gate, the owner's benchmark scripts and, later,
+# the package's benchmarks. spark-llm.sh does not take it, so the gate does not wait for a --speed or --cybench-run
+# started with the Bash tool. The tests themselves keep off the Spark's real state, ports 8000-8002 and the model it
+# may be serving; opening the lock creates ~/spark-llm/.bench.lock when it is missing (and fails when ~/spark-llm
+# is), the one file the gate puts in the real state folder. Every tier must run a test (pytest's status 5 fails it); with extra pytest args, a tier may select
+# none, but a run that selects no test of either (for example `-- -k <expr>` matching only Mac tests) fails the gate.
+# The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its folder; tests/spark is left out
+# by addopts). With no option both halves run; extra pytest args go to every test run. Neither half passes on a
+# PYTEST_ variable of the caller's environment (PYTEST_ADDOPTS, PYTEST_PLUGINS, ...), which could add args or plugins
+# past the check below.
 #
 # Extra pytest args may only select or report: -k EXPR, -m EXPR, -x, -q, -v (-vv, -vvv), -rCHARS (not P or A),
-# --tb=STYLE (not long), --maxfail=N, --durations=N, --co (each word on its own; EXPR not empty and starting with
-# neither - nor @, which pytest reads as a file of more args). None of them prints more values than pytest does by
-# default, so a key a failing test holds stays out of the log: -l/--showlocals (locals), --tb=long (every frame's
-# arguments), -s and -rP/-rA (the output of passing tests) are refused. Anything else, a path above all (an empty
-# word is one), is refused before either half runs, and again by the Spark part: the integration tier runs outside the
-# parity tier's sandbox, so an arg that adds a path (a parity test, through a link or not), drops the conftests
-# (--noconftest), loads or blocks a plugin (-p), or moves the rootdir or the config (--rootdir, -c, -o, --confcutdir)
-# would let it run a parity test on the machine.
+# --tb=STYLE (not long), --maxfail=N, --durations=N (each word on its own; EXPR not empty and starting with neither -
+# nor @, which pytest reads as a file of more args). None of them prints more values than pytest does by default, so a
+# key a failing test holds stays out of the log: -l/--showlocals (locals), --tb=long (every frame's arguments), -s and
+# -rP/-rA (the output of passing tests) are refused. So is --co/--collect-only, with which every run collects, runs
+# nothing and passes. Anything else, a path above all (an empty word is one), is refused before either half runs, and
+# again by the Spark part: the integration tier runs outside the parity tier's sandbox, so an arg that adds a path (a
+# parity test, through a link or not), drops the conftests (--noconftest), loads or blocks a plugin (-p), or moves the
+# rootdir or the config (--rootdir, -c, -o, --confcutdir) would let it run a parity test on the machine.
 #
 # Settings (the Spark's address is not committed):
 #   SPARK_LLM_GATE_HOST           ssh destination of the Spark, for example user@host (needed by the Spark half)
@@ -69,9 +72,17 @@ while [ $# -gt 0 ]; do
 done
 pytest_args=("$@")
 
-# check_pytest_args ARG...: status 2, naming the first arg, unless every one is an allowed form (see above). Defined
-# once, run here and sent ahead of the Spark part's script.
+# check_pytest_args ARG...: status 2, naming the first arg, unless every one is an allowed form (see above).
+# drop_pytest_env: unset every PYTEST_ variable of the environment (PYTEST_ADDOPTS, PYTEST_PLUGINS, ...), so no
+# pytest run gets args or plugins check_pytest_args never saw. Defined once, run here and sent ahead of the Spark
+# part's script.
 read -r -d '' ARGS_CHECK <<'CHECK' || true
+drop_pytest_env() {
+  local name
+  for name in $(compgen -e); do
+    case $name in PYTEST_*) unset "$name" ;; esac
+  done
+}
 check_pytest_args() {
   local ok word
   while [ $# -gt 0 ]; do
@@ -86,7 +97,7 @@ check_pytest_args() {
           shift
         fi
         ;;
-      -x | --exitfirst | -q | --quiet | -v | -vv | -vvv | --verbose | --co | --collect-only)
+      -x | --exitfirst | -q | --quiet | -v | -vv | -vvv | --verbose)
         ok=1
         ;;
       -r?*) case ${1#-r} in *[!a-zA-Z]* | *[PA]*) ;; *) ok=1 ;; esac ;;  # P, A: the output of passing tests
@@ -95,7 +106,7 @@ check_pytest_args() {
     esac
     if [ "$ok" != 1 ]; then
       printf 'gate: refused pytest argument %s: extra args may only be -k EXPR, -m EXPR, -x, -q, -v,' "$word" >&2
-      printf ' -rCHARS (not P or A), --tb=STYLE (not long), --maxfail=N, --durations=N or --co' >&2
+      printf ' -rCHARS (not P or A), --tb=STYLE (not long), --maxfail=N or --durations=N' >&2
       printf ' (tools/gate.sh --help)\n' >&2
       return 2
     fi
@@ -146,6 +157,8 @@ scan_literals() {
 }
 
 mac_half() {
+  # No PYTEST_ variable of the caller's reaches the unit run (as on the Spark: gate_remote).
+  drop_pytest_env
   # The literals live in a mode-600 file outside the repository (the scan refuses one git could commit), removed
   # when the gate ends, whatever happens.
   GATE_LITERALS=$(umask 077 && mktemp "${TMPDIR:-/tmp}/spark-llm-gate-literals.XXXXXX")
@@ -175,8 +188,17 @@ gate_remote() {
   # Before anything runs: the extra pytest args only select or report (check_pytest_args, sent ahead of this script),
   # and no environment adds args or plugins to the integration run (the parity run's environment is cleared anyway).
   check_pytest_args "$@" || return 2
-  unset PYTEST_ADDOPTS PYTEST_PLUGINS
+  drop_pytest_env
   cd "$dir"
+  # Both tiers have landed: a tier folder the copy lacks (moved, renamed or deleted in the working tree) fails the
+  # gate, which would otherwise pass without it.
+  local tier
+  for tier in tests/integration tests/parity; do
+    if [ ! -d "$tier" ]; then
+      echo "gate: $tier is missing" >&2
+      return 1
+    fi
+  done
 
   local have_uv
   have_uv=$("$uv" --version) || { echo "gate: cannot run $uv" >&2; return 1; }
@@ -221,18 +243,10 @@ gate_remote() {
   esac
   echo "gate: Spark test interpreter: CPython $py_version, uv-managed, $py_base"
 
-  local tiers=() tier
-  for tier in tests/integration tests/parity; do
-    if [ -d "$tier" ]; then tiers+=("$tier"); fi
-  done
   # The integration run, outside the sandbox, is given tests/integration and nothing else: no link in it may lead out.
   if [ -n "$(find tests/integration -type l -print -quit 2>/dev/null)" ]; then
     echo "gate: tests/integration holds a symbolic link; its run is outside the sandbox and must reach nothing else" >&2
     return 1
-  fi
-  if [ ${#tiers[@]} -eq 0 ]; then
-    echo "gate: no integration or parity tests yet (no tests/integration or tests/parity folder)"
-    return 0
   fi
 
   local ports port vg_port sg_port
@@ -250,8 +264,10 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
   SANDBOX_WORK=$(mktemp -d)
   trap 'rm -rf "$GATE_WORK" "$SANDBOX_WORK"' EXIT
   mkdir "$GATE_WORK/home"
-  local status results=() failed=0 ran=0 report
-  for tier in "${tiers[@]}"; do
+  # no_xfail.py lets a report with no test case through only when the extra args narrowed the run (pytest's status 5)
+  local status results=() failed=0 ran=0 report narrowed=()
+  if [ $# -gt 0 ]; then narrowed=(--narrowed); fi
+  for tier in tests/integration tests/parity; do
     status=0
     case $tier in
       tests/integration)  # outside the sandbox: it needs Docker and its local stand-ins
@@ -271,11 +287,13 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
         ;;
     esac
     results+=("$tier: pytest status $status")
-    # No test of a Spark tier may be expected to fail or skipped, a tier skipped whole (status 5) included
+    # No test of a Spark tier may be expected to fail, skipped or marked xfail, a tier skipped whole (status 5)
+    # included, and a tier must have run a test unless the extra args narrowed it to none
     case $status in
       0 | 5)
-        "$dir/.venv/bin/python" -I "$dir/tools/no_xfail.py" "$tier" "$report" "$status" || {
-          results+=("$tier: tools/no_xfail.py found tests expected to fail or skipped")
+        "$dir/.venv/bin/python" -I "$dir/tools/no_xfail.py" "$tier" "$report" "$status" \
+          ${narrowed[@]+"${narrowed[@]}"} || {
+          results+=("$tier: tools/no_xfail.py found tests expected to fail or skipped, or no test run")
           failed=1
         }
         ;;
@@ -294,7 +312,7 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
   echo "== gate: Spark tiers"
   printf 'gate: %s\n' "${results[@]}"
   if [ "$failed" = 0 ] && [ "$ran" = 0 ]; then  # the folders exist, so the arguments deselected every test
-    echo "gate: no integration or parity test ran (pytest status 5) although ${tiers[*]} exists" >&2
+    echo "gate: no integration or parity test ran (pytest status 5) although both tier folders exist" >&2
     return 5
   fi
   [ "$failed" = 0 ]

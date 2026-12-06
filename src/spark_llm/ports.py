@@ -57,7 +57,7 @@ class Commands(Protocol):
     Bash script gets. A given `env` is the whole environment of the program, never added to another. On Ctrl-C (a
     KeyboardInterrupt while a program runs) the program finishes handling the SIGINT before the KeyboardInterrupt goes
     on, as bash waits for its foreground program; one the terminal's SIGINT cannot reach (a timed query's, in a
-    process group of its own) is sent it.
+    process group of its own, or a run's program that moved into a group of its own, as timeout(1) does) is sent it.
 
     The rule that keeps a dry run safe: a query never changes the machine (DryRunCommands passes queries through, to
     the real program), and everything that changes it goes through `run`, a program that writes and prints (a run

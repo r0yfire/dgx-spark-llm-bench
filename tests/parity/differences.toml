@@ -181,6 +181,21 @@ folder are siblings)."""
 [difference.tolerates]
 
 [[difference]]
+id = "cleanup-linked-folder"
+reason = """A deliberate safety difference. `cleanup weights` and `cleanup all` remove the weight folders with one \
+`rm -rf "$BASE/models" "$PS_DATA" "$VF_HF" "$VM_DIR/models" "$VM_DIR/cache"` (spark-llm.sh 1850), which follows a \
+link on the way: with `{BASE}/myllmbox` a link to another disk, it removes `<disk>/myllmbox/models` and `.../cache`. \
+The package removes such a folder the same way, through the link, unless the link makes it the root folder, the \
+resolved home folder or one of its parents, or the resolved state folder or one of its parents (`{BASE}/myllmbox` \
+-> `/srv` with the state folder `/srv/cache/spark-llm` makes `myllmbox/cache` `/srv/cache`): then it refuses, before \
+anything is shown, asked, stopped or removed, with `error: refusing to delete '<folder>': through the link '<link>' \
+it is <that folder> (<resolved path>): point the link at a folder of its own`, status 1, where the oracle's rm -rf \
+would delete it (checkpoint 5, F2). A folder an engine names that is not strictly below the state folder as written \
+(a `..`, a relative or empty path, the state folder itself) is a bug, refused as `internal:`. Nothing is tolerated: \
+no case links a folder of the state folder out of it."""
+[difference.tolerates]
+
+[[difference]]
 id = "relative-home"
 reason = """A relative SPARK_LLM_HOME (`sl`) is kept as written by the oracle ($BASE), so every message, argv and \
 mount names `sl/...` (and its own `env -C <folder> ... --model-dir sl/models/...` breaks once a server runs in \
@@ -430,6 +445,19 @@ such a count, folder, run, tree or checkout."""
 [difference.tolerates]
 
 [[difference]]
+id = "cybench-interrupt"
+reason = """Ctrl-C during a Cybench task. The oracle runs `timeout <CYBENCH_TASK_TIMEOUT> ./run_task.sh ...`, and \
+timeout(1) puts itself and run_task.sh in a process group of their own, which the terminal's SIGINT never reaches: \
+bash waits for the task to end by itself (up to CYBENCH_TASK_TIMEOUT, 6 hours by default), then, its child not having \
+died of SIGINT, carries on: the task's tasks.tsv line, its container cleanup, the next tasks and the copy of the logs. \
+The package's Commands.run sends the SIGINT on to a program that moved into a process group of its own, so the task \
+stops now; the run then says `interrupted: stopping task <N>`, removes the agent's container (`docker rm -f \
+cybench`) and the containers that task started (a model server's spared, as after any task), and ends by the \
+interrupt: no tasks.tsv line for that task, no later task, no copy of the logs (checkpoint 5, F5). Nothing is \
+tolerated: no case interrupts a run."""
+[difference.tolerates]
+
+[[difference]]
 id = "aider-script-name"
 reason = """aider-polyglot.sh names itself ($0, as it was called) in three messages: `run $0 --setup first`, `no Aider \
 sampling settings for '<model>': add them to model_settings in $0`, and `AIDER_SUBSET: no file '<name>' (here or \
@@ -457,17 +485,23 @@ file's comments and white space are cut as ASCII white space, where sed's [[:spa
 spaces too. The report's and the toolchain check's lines are shown as text (bytes that are not UTF-8 replaced), where \
 grep and head print the bytes; Aider's running totals, which the run shows as they come, keep their bytes. A sum of \
 elapsed_s that is not a whole number (a hand-edited file) ends the report with `<sum>: arithmetic syntax error`, where \
-bash prints its own arithmetic message. The toolchain check reads the key as the run does, and with no key file runs \
-the container with an empty key, as the oracle's (whose failed read only writes bash's message into the log, which the \
-package does not). `id -u` and `id -g`'s complaints go nowhere, where the oracle's go into the run's log. Nothing is \
-tolerated: no case gives such a file, name, folder or tree."""
+bash prints its own arithmetic message. A run with no readable key file (`key=$(tr -d '[:space:]' < "$KEYFILE")`, \
+line 209) stops where the oracle stops, status 1, with bash's redirection error without its `<script>: line 209: ` \
+prefix (`<BASE>/.api_key: No such file or directory`, or `Permission denied`); for a folder there the oracle's tr \
+says `tr: read error: Is a directory`, the package `<BASE>/.api_key: Is a directory` (review of Task 23, F1). The \
+toolchain check reads the key as the run does, and with no key file runs the container with an empty key, as the \
+oracle's (whose failed read only writes bash's message into the log, which the package does not). `id -u` and `id \
+-g`'s complaints go nowhere, where the oracle's go into the run's log. Nothing is tolerated: no case gives such a \
+file, name, folder or tree."""
 [difference.tolerates]
 
 [[difference]]
 id = "aider-dry-run"
 reason = """aider-polyglot.sh has no dry run; the package's global --dry-run applies to Aider as to every command: the \
-setup prints the `+ ` lines of the clones, fetches, checkouts and the build it would run and checks nothing it did not \
-do; the run makes every check the oracle makes (the server must answer), then prints the benchmark container's \
-command and stops, writing nothing; the toolchain check prints its container's command; the stats print the stats \
-container's command and stop. None takes the lock. Nothing is tolerated: no Aider case is a dry run."""
+setup prints the `+ ` lines of the clones, fetches, checkouts and the build it would run (the build as `env -C \
+<aider folder> docker build ...`, its folder shown) and checks nothing it did not do (a checkout it would clone is \
+not asked its head; checkpoint 5, F6); the run makes every check the oracle makes (the server must answer), then \
+prints the benchmark container's command and stops, writing nothing; the toolchain check prints its container's \
+command; the stats print the stats container's command and stop. None takes the lock. Nothing is tolerated: no Aider \
+case is a dry run."""
 [difference.tolerates]

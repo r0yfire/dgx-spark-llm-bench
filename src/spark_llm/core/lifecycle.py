@@ -314,22 +314,61 @@ class Lifecycle:
     def _check_below_home(self, level: str, folders: list[Path]) -> None:
         """Before `weights` or `all` shows, asks, stops or removes anything: every folder its `rm -rf` of the weights
         names (models and each engine's weight_dirs(); the oracle names them by hand, spark-llm.sh 1850) must be
-        strictly below the state folder, both as written (absolute, the state folder as it is spelled followed by
-        names only, no `..`) and as the kernel finds it (the folders on the way resolved, Files.resolve, below the
-        resolved state folder). Its last part is not resolved: rm -rf removes a link it is given, never what it
-        leads to, so a models folder linked to another disk is removed as the oracle removes it (the link). An engine
-        that names the state folder, a relative path or anything outside is a bug: SparkLlmError `internal: ...`,
-        and nothing is removed. `all`'s own removal of the state folder is held by its guards (`_check_deletable`)."""
+        strictly below the state folder as written (absolute, the state folder as it is spelled followed by names
+        only, no `..`). An engine that names the state folder, an empty or relative path, a `..` or anything outside is
+        a bug: SparkLlmError `internal: ...`, and nothing is removed.
+
+        Then where the kernel finds it (the folders on the way resolved, Files.resolve; its last part is not: rm -rf
+        removes a link it is given, never what it leads to, so a models folder linked to another disk is removed as
+        the oracle removes it, the link). A folder that a link on the way leads out of the state folder (an owner who
+        moved an engine's folder to another disk and left a link at its name) is removed as the oracle removes it,
+        through the link, unless it is then the root folder, the resolved home folder or one of its parents, the
+        state folder or one of its parents: that refuses, naming the link (`_why_not_removable`; differences.toml,
+        cleanup-linked-folder; checkpoint 5, F2). `all`'s own removal of the state folder is held by its guards
+        (`_check_deletable`)."""
         home = self.ctx.paths.home
         real_home = self.ctx.files.resolve(home)
         for folder in folders:
             written = folder.is_absolute() and folder.is_relative_to(home) and folder != home
-            below = written and ".." not in folder.relative_to(home).parts
-            if not (below and real_home in (self.ctx.files.resolve(folder.parent) / folder.name).parents):
+            if not (written and ".." not in folder.relative_to(home).parts):
                 raise SparkLlmError(
                     f"internal: cleanup {level} would remove '{folder}', which is not a folder inside the state "
                     f"folder '{home}'"
                 )
+            target = self.ctx.files.resolve(folder.parent) / folder.name
+            if real_home in target.parents:
+                continue
+            reason = self._why_not_removable(target, real_home)
+            if reason is not None:
+                raise SparkLlmError(
+                    f"refusing to delete '{folder}': through the link '{self._link_on_the_way(folder)}' it is "
+                    f"{reason}: point the link at a folder of its own"
+                )
+
+    def _why_not_removable(self, target: Path, real_home: Path) -> str | None:
+        """What `target`, a weight folder as a link on its way resolves it, is that cleanup must never remove: the
+        root folder, the resolved home folder (HOME, when set and absolute) or one of its parents, the resolved state
+        folder or one of its parents; None for any other folder."""
+        if target == Path("/"):
+            return "the root folder"
+        home = self.ctx.settings.env.get("HOME", "")
+        places = [("your home folder", self.ctx.files.resolve(Path(home)))] if Path(home).is_absolute() else []
+        places.append(("the state folder", real_home))
+        for name, place in places:
+            if target == place:
+                return f"{name} ({place})"
+            if target in place.parents:
+                return f"a parent of {name} ({target})"
+        return None
+
+    def _link_on_the_way(self, folder: Path) -> Path:
+        """The first link on the way from the state folder down to `folder`'s parent: the one that leads it out."""
+        home = self.ctx.paths.home
+        for part in folder.relative_to(home).parts[:-1]:
+            home = home / part
+            if self.ctx.files.is_symlink(home):
+                return home
+        return folder.parent
 
     def _contents(self, folder: Path) -> list[str]:
         """`"$BASE"/*` unquoted: what it names, or the pattern itself when it names nothing."""

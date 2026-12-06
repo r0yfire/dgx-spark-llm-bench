@@ -26,8 +26,10 @@ def check_output_options(
     quiet: Quiet,
     stdout_to_stderr: bool = False,
     show_matching: re.Pattern[bytes] | None = None,
+    input: str | None = None,
 ) -> None:
-    """The `run` options that contradict each other (Commands.run)."""
+    """The `run` options that contradict each other (Commands.run): one check for the real adapter, the dry run and
+    the fake, so a call the real run refuses is refused under --dry-run too."""
     if log is not None and quiet is not Quiet.NONE:
         raise ValueError("a run with a log has nothing on the terminal to quiet")
     if append and log is None:
@@ -36,6 +38,8 @@ def check_output_options(
         raise ValueError("stdout_to_stderr sends stdout to the terminal's stderr: not with a log or a quiet")
     if show_matching is not None and log is None:
         raise ValueError("show_matching shows lines of what goes into a log: it needs a log")
+    if show_matching is not None and input is not None:
+        raise ValueError("a run whose lines are shown as they come takes no input text")
 
 
 def _text(data: bytes | None) -> str:
@@ -108,14 +112,25 @@ def _time_out(process: subprocess.Popen[bytes]) -> tuple[int, bytes, bytes]:
     return (137 if process.returncode == -signal.SIGKILL else 124), stdout, stderr
 
 
+def _in_its_own_group(process: subprocess.Popen[bytes]) -> bool:
+    """Whether the program `run` started has moved itself into a process group of its own, which it leads (timeout(1)
+    does, unless --foreground: GNU's and BSD's call setpgid(0, 0)), so the terminal's Ctrl-C never reaches it. Its
+    group ID is then its PID, which cannot have been reused: it is not reaped yet. A program already gone is not."""
+    try:
+        return os.getpgid(process.pid) == process.pid != os.getpgrp()
+    except ProcessLookupError, PermissionError:
+        return False
+
+
 def _settle(process: subprocess.Popen[bytes], *, own_group: bool, deadline: float | None) -> None:
     """Ctrl-C reached the run while `process` ran: let the program finish handling it, as bash waits for its
     foreground program (`run`, spark-llm.sh 193-197), so an interrupted `hf download` or `docker` cleans up; the
     caller then raises the KeyboardInterrupt on. The terminal's Ctrl-C reaches every process of the foreground group:
     a program in the run's own group got that SIGINT itself, and a second one from here would cut its cleanup short
     (a Python program's second KeyboardInterrupt, docker's forced stop), so it is only waited for. A program in a
-    process group of its own (`own_group`, a timed query, as timeout(1) runs it) never got it, so the SIGINT is sent
-    to that group, now and on every later Ctrl-C, and the program still ends at `deadline` as a timed query does.
+    process group of its own (`own_group`: a timed query, as timeout(1) runs it, or a run whose program moved into
+    one, timeout(1) itself) never got it, so the SIGINT is sent to that group, now and on every later Ctrl-C, and a
+    timed query's program still ends at `deadline` as a timed query does (a run has none: timeout(1) keeps its own).
     Meanwhile its stdin is closed and its output read and dropped (a query's result is never used once
     interrupted), so it never blocks on a full pipe. Further Ctrl-Cs only wait on, as bash's do."""
     if own_group:
@@ -293,11 +308,9 @@ class SubprocessCommands:
         check: bool = True,
         show_matching: re.Pattern[bytes] | None = None,
     ) -> int:
-        check_output_options(log, append, quiet, stdout_to_stderr, show_matching)
+        check_output_options(log, append, quiet, stdout_to_stderr, show_matching, input)
         if input is not None and input_file is not None:
             raise ValueError("a program reads input or input_file on its stdin, not both")
-        if input is not None and show_matching is not None:
-            raise ValueError("a run whose lines are shown as they come takes no input text")
         if cwd is not None and (error := _folder_error(cwd)) is not None:
             raise error
         # `> log 2>&1` or `>> log 2>&1`: opened here, before the program starts, which then writes into it as it runs;
@@ -343,7 +356,8 @@ class SubprocessCommands:
                             else:
                                 process.communicate(None if input is None else input.encode())
                         except KeyboardInterrupt:  # Ctrl-C: the program finishes handling it first, as under bash
-                            _settle(process, own_group=False, deadline=None)
+                            # (a program in a group of its own gets it from here: checkpoint 5, F5)
+                            _settle(process, own_group=_in_its_own_group(process), deadline=None)
                             raise
                         except BaseException:
                             process.kill()
@@ -415,7 +429,7 @@ class DryRunCommands:
         check: bool = True,
         show_matching: re.Pattern[bytes] | None = None,
     ) -> int:
-        check_output_options(log, append, quiet, stdout_to_stderr, show_matching)
+        check_output_options(log, append, quiet, stdout_to_stderr, show_matching, input)
         if input is not None and input_file is not None:
             raise ValueError("a program reads input or input_file on its stdin, not both")
         # The line never shows a stdin file: no `run` of the oracle has one (run.sh's `< /dev/null` is a direct call,

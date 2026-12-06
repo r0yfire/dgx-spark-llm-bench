@@ -250,10 +250,8 @@ class FakeCommands:
         show_matching: re.Pattern[bytes] | None = None,
     ) -> int:
         check_output_options(
-            log, append, quiet, stdout_to_stderr, show_matching
+            log, append, quiet, stdout_to_stderr, show_matching, input
         )  # the adapter's own rules, before anything is recorded
-        if input is not None and show_matching is not None:
-            raise ValueError("a run whose lines are shown as they come takes no input text")
         stdin = _stdin(input, input_file)
         self.calls.append(
             RunCall(list(argv), cwd, env, input, log, append, quiet, check, input_file, stdout_to_stderr, show_matching)

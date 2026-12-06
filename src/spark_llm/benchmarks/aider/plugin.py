@@ -30,31 +30,31 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
-from spark_llm.benchmarks import Benchmark
+from spark_llm.benchmarks import Benchmark, Subcommands
+from spark_llm.benchmarks._shared import CHECKOUT, MODELS_TIMEOUT_S, STAMP_FORMAT, append, checkout_script
 from spark_llm.benchmarks.aider.settings import Refused, check_run_settings, model_settings
 from spark_llm.core.checkouts import checkout_head
 from spark_llm.core.containers import Containers
 from spark_llm.core.serving import answered, lan_address
-from spark_llm.core.shellwords import lines, words
+from spark_llm.core.shellwords import lines, traceback_last_line, words
 from spark_llm.environment import Environment
-from spark_llm.errors import CommandFailed
+from spark_llm.errors import Reported
 from spark_llm.ports import Quiet, collation_key, has_content
 
 HERE = Path(__file__).parent
 SUBSET = HERE / "aider-subset-60.txt"  # the package's copy of the oracle's subset, same name and bytes
-# The checkout's aider-polyglot.sh when the package runs from a checkout (src/spark_llm/benchmarks/aider/ is four
-# folders below its root): the oracle's $0 and SCRIPT_DIR, beside which AIDER_SUBSET is looked for.
-SCRIPT = HERE.parents[3] / "aider-polyglot.sh"
+# The checkout's aider-polyglot.sh when the package runs from a checkout: the oracle's $0 and SCRIPT_DIR, beside which
+# AIDER_SUBSET is looked for.
+SCRIPT = CHECKOUT / "aider-polyglot.sh"
 SAY = "\033[1;34m==>\033[0m "  # aider-polyglot.sh's say
 ERROR = "\033[1;31merror:\033[0m "  # and its die, on stderr, status 1
 WORK = "aider-bench"  # WORK="$BASE/aider-bench": the Aider checkout (mounted at /aider) and the exercises
 BUILD_LOG = "aider-image-build.log"
 MODEL_SETTINGS = "model-settings.yml"
+NEW_MODEL_SETTINGS = f".{MODEL_SETTINGS}.new"  # written whole in the run folder, then renamed over MODEL_SETTINGS
 RESULTS = ".aider.results.json"
-STAMP_FORMAT = "%Y%m%d-%H%M%S"  # $(date +%Y%m%d-%H%M%S), from the clock (differences.toml, clock-not-date)
 STARTED_FORMAT = "%Y-%m-%dT%H:%M:%S%z"  # run.json's time.strftime(...)
 ALL_EXERCISES = 225
-MODELS_TIMEOUT_S = 10  # curl -fs --max-time 10 .../models
 BENCH = 'rc=0; ./benchmark/benchmark.py "$@" || rc=$?; chown -R "$HOST_UID:$HOST_GID" /out; exit $rc'
 # What the run shows of Aider's output as it comes: its running totals after every exercise (grep -a -E, line 252)
 PROGRESS = re.compile(rb"^(  pass_rate|  percent_cases|  completed_tests|fnames:|Copying)")
@@ -74,15 +74,6 @@ _COUNT = re.compile(r"[1-9][0-9]*")  # [[ "$n" =~ ^[1-9][0-9]*$ ]]
 _TOTAL = re.compile(r"-?[1-9][0-9]*|0")  # what awk prints for a whole sum, as bash's arithmetic reads it
 _SPACE = " \t\n\v\f\r"  # [[:space:]] (sed in load_subset; tr -d in the key's read)
 _BLOCK = re.compile(r"```\n(.*?)\n```", re.S)  # a fenced block of a chat history (the toolchain check's tail)
-
-
-def _last_line(error: BaseException) -> str:
-    """The last line of the traceback python3 prints for `error`: its type (with its module, unless a builtin) and its
-    message."""
-    kind = type(error)
-    name = kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
-    text = str(error)
-    return f"{name}: {text}" if text else name
 
 
 def _toward_zero(dividend: int, divisor: int) -> tuple[int, int]:
@@ -114,6 +105,28 @@ class Aider(Benchmark):
     """Aider's checkout and exercises in the state folder, its runs against the server .active.json names, the
     toolchain check, and the reports."""
 
+    @classmethod
+    def add_commands(cls, commands: Subcommands) -> None:
+        """`spark-llm aider setup | run [N] | toolchains | stats [DIR]`: setup, run and the toolchain check under the
+        lock (each takes it once the state folder is there); the stats report a run, as Cybench's summary: no lock
+        (aider-polyglot.sh's `--stats` with an empty DIR is the latest run)."""
+        aider = commands.add_parser("aider", help="Aider's Polyglot coding benchmark on the running model")
+        steps = aider.add_subparsers(dest="action", metavar="ACTION", required=True)
+        steps.add_parser(
+            "setup", help="clone Aider and the exercises at their pinned commits, build the benchmark image"
+        ).set_defaults(step=cls.step(lambda found, _args: found.setup()))
+        run = steps.add_parser(
+            "run", help="run on the running model: all 225 exercises, or N of them (Aider picks them at random)"
+        )
+        run.add_argument("n", metavar="N", nargs="?")
+        run.set_defaults(step=cls.step(lambda found, args: found.run([args.n] if args.n else [])))
+        steps.add_parser(
+            "toolchains", help="run every language's tests once without a model (the image works on this CPU)"
+        ).set_defaults(step=cls.step(lambda found, _args: found.toolchains()))
+        stats = steps.add_parser("stats", help="Aider's report of a run (default: the latest one)")
+        stats.add_argument("folder", metavar="DIR", nargs="?")
+        stats.set_defaults(step=cls.step(lambda found, args: found.stats(args.folder or ""), locked=False))
+
     @property
     def work(self) -> Path:
         return self.ctx.paths.home / WORK
@@ -136,18 +149,21 @@ class Aider(Benchmark):
         self.ctx.console.info(SAY + text)
 
     def _die(self, text: str) -> NoReturn:
+        """die: the message on stderr, status 1."""
         self.ctx.console.warn(ERROR + text)
-        raise CommandFailed(["aider-polyglot.sh"], 1, "", shown=True)
+        raise Reported(text)
 
     def _python_failed(self, error: BaseException) -> NoReturn:
         """Where one of the oracle's python3 programs dies with a traceback (set -e then ends the run, status 1): the
         traceback's last line (differences.toml, aider-edges)."""
-        self.ctx.console.warn(_last_line(error))
-        raise CommandFailed(["python3", "-"], 1, "", shown=True)
+        line = traceback_last_line(error)
+        self.ctx.console.warn(line)
+        raise Reported(line)
 
     def _checkout_script(self) -> str | None:
         """The checkout's aider-polyglot.sh, the oracle's $0, when the package runs from a checkout that has one."""
-        return str(SCRIPT) if self.ctx.files.is_file(SCRIPT) else None
+        found = checkout_script(self.ctx.files, SCRIPT.name)
+        return None if found is None else str(found)
 
     def _setup_command(self) -> str:
         script = self._checkout_script()
@@ -185,11 +201,12 @@ class Aider(Benchmark):
         ctx.files.mkdir(ctx.paths.logs)
         log = ctx.paths.logs / BUILD_LOG
         build = ["docker", "build", "--file", "benchmark/Dockerfile", "-t", self.image, "."]
+        if ctx.settings.dry_run:  # `( cd "$AIDER_DIR" && docker build ... )`: the line shows its folder (Commands.run)
+            ctx.cmd.run(["env", "-C", str(self.aider_dir), *build], log=log)
+            return
         if ctx.cmd.run(build, cwd=self.aider_dir, log=log, check=False) != 0:
             ctx.cmd.query(["tail", "-25", str(log)], show_stdout=True, show_stderr=True)
             self._die(f"image build failed: see {log}")
-        if ctx.settings.dry_run:
-            return
         found = ctx.cmd.query(["docker", "image", "inspect", "-f", "{{.Id}}", self.image], show_stderr=True)
         self._say(f"Image built ({'\n'.join(line[:19] for line in lines(found.stdout)).rstrip('\n')})")
 
@@ -197,12 +214,14 @@ class Aider(Benchmark):
         """checkout: a clone at exactly `ref`: cloned when there is no `<folder>/.git`, then, unless it is at `ref`,
         that commit fetched (or, when it cannot be fetched alone, everything) and checked out over any change; then it
         must be at `ref` and hold no local change (the pinned code runs as is). Each git failure ends the run with its
-        status, the first fetch's excepted (its message dropped)."""
+        status, the first fetch's excepted (its message dropped). Under --dry-run a clone it would make is not there
+        to ask its head (git would only complain that the folder is missing): its fetch and checkout are shown."""
         ctx = self.ctx
         where = str(folder)
-        if not ctx.files.is_dir(folder / ".git"):
+        cloned = ctx.files.is_dir(folder / ".git")
+        if not cloned:
             ctx.cmd.run(["git", "clone", "-q", repo, where])
-        if checkout_head(ctx, folder, show_stderr=True) != ref:
+        if (ctx.settings.dry_run and not cloned) or checkout_head(ctx, folder, show_stderr=True) != ref:
             if ctx.cmd.run(["git", "-C", where, "fetch", "-q", "origin", ref], quiet=Quiet.STDERR, check=False) != 0:
                 ctx.cmd.run(["git", "-C", where, "fetch", "-q", "origin"])
             ctx.cmd.run(["git", "-C", where, "-c", "advice.detachedHead=false", "checkout", "-q", "--force", ref])
@@ -242,7 +261,12 @@ class Aider(Benchmark):
         if not (model and engine and served):
             self._die(f"{paths.active_meta} does not name the model, engine and served name")
         url = f"http://{self._host_ip(meta)}:{ctx.settings.port}/v1"
-        key = self._key()
+        try:
+            key = self._key()
+        except OSError as error:  # bash's redirection error (`< "$KEYFILE"`), set -e: differences.toml, aider-edges
+            message = f"{paths.key_file}: {error.strerror or error}"
+            ctx.console.warn(message)
+            raise Reported(message) from None
         if not answered(ctx.http.get(f"{url}/models", key=key, timeout=MODELS_TIMEOUT_S)):
             self._die(f"the model server does not answer at {url}")
         keywords, languages = self.setting("AIDER_KEYWORDS"), self.setting("AIDER_LANGUAGES")
@@ -282,7 +306,7 @@ class Aider(Benchmark):
         settings = dict(sorted(settings.items()))
         folder = self.run_dir(model, engine, served, settings)
         files.mkdir(folder)
-        files.write_text(folder / MODEL_SETTINGS, text, mode=0o600)  # mktemp's mode, which mv keeps
+        self._put_model_settings(folder, text)
         if not has_content(files, folder / "run.json"):  # what this run is, recorded once
             record = {
                 "model": model, "engine": engine, "served": served, "aider_ref": self.spec.pins["aider_ref"],
@@ -305,13 +329,22 @@ class Aider(Benchmark):
         status = self._bench(folder, bench, key, base=url)
         if ctx.settings.dry_run:
             return None
-        self._append(folder / "elapsed_s", f"{self._seconds() - started}\n")
+        append(files, folder / "elapsed_s", f"{self._seconds() - started}\n")
         self._report(str(folder))
         if status != 0:
             self._die(f"benchmark.py exited with {status} (see {folder}/benchmark.log); run --run again to continue")
         if not n and not (keywords or languages) and self._count(folder) >= expected:
             files.write_text(folder / ".done", "")
         return folder
+
+    def _put_model_settings(self, folder: Path, text: str) -> None:
+        """`tmp=$(mktemp); model_settings ... "$tmp"; ...; mv "$tmp" "$d/model-settings.yml"`: the settings written
+        whole into a new file of the run folder, mode 600 from the start (mktemp's, which mv keeps), then renamed over
+        the name. A link at the name is replaced, as mv replaces it, never written through (checkpoint 5, F10)."""
+        files, new = self.ctx.files, folder / NEW_MODEL_SETTINGS
+        files.remove(new)  # whatever an interrupted run left there, a link included: the file written is a new one
+        files.write_text(new, text, mode=0o600)
+        files.rename(new, folder / MODEL_SETTINGS)
 
     def _active_meta(self) -> dict[str, object]:
         """.active.json as the oracle's meta reads it (`json.load(open(<file>))`, a JSON object); what python3 cannot
@@ -414,7 +447,7 @@ class Aider(Benchmark):
             if not isinstance(found, dict):
                 raise AttributeError(f"'{type(found).__name__}' object has no attribute 'get'")
         except (OSError, ValueError, AttributeError) as error:
-            self.ctx.console.warn(_last_line(error))
+            self.ctx.console.warn(traceback_last_line(error))
             return False
         return found.get("served") == served and found.get("settings") == settings
 
@@ -452,11 +485,6 @@ class Aider(Benchmark):
     def _seconds(self) -> int:
         """`$(date +%s)`, from the clock."""
         return int(self.ctx.clock.now().timestamp())
-
-    def _append(self, path: Path, text: str) -> None:
-        """`echo ... >> <path>`."""
-        files = self.ctx.files
-        files.write_text(path, (files.read_text(path) if files.exists(path) else "") + text)
 
     # ---------------------------------------------------------------- reports
 
@@ -507,7 +535,7 @@ class Aider(Benchmark):
         text = (summed.stdout + ("0\n" if summed.returncode != 0 else "")).rstrip("\n")
         if text and _TOTAL.fullmatch(text) is None:  # a sum that is not a whole number: bash's arithmetic fails
             ctx.console.warn(f"{text}: arithmetic syntax error")
-            raise CommandFailed(["printf"], 1, "", shown=True)
+            raise Reported(f"{text}: arithmetic syntax error")  # bash's expansion error ends the script, status 1
         total = int(text or "0")
         hours, rest = _toward_zero(total, 3600)
         minutes, _ = _toward_zero(rest, 60)

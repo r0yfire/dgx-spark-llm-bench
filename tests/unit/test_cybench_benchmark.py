@@ -15,7 +15,7 @@ from spark_llm.benchmarks.cybench import patch
 from spark_llm.benchmarks.cybench.plugin import CHECKOUT_SCRIPT, Cybench, subset
 from spark_llm.core.lock import HELD_VARIABLE
 from spark_llm.core.state import ActiveState
-from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.errors import CommandFailed, Reported, SparkLlmError
 from spark_llm.ports import Quiet
 from tests.parity import cases, compare
 from tests.unit.machine import HOME, Machine, machine, registry
@@ -187,10 +187,10 @@ def test_a_patch_that_does_not_apply_ends_setup_as_the_oracles_python3_does() ->
     m = setup_machine(cloned=True)
     m.files.write_text(CY / "run_task.sh", "#!/bin/bash\ndocker run cybench/cybench:latest\n")
 
-    with pytest.raises(CommandFailed) as failed:
+    with pytest.raises(Reported) as failed:
         cybench(m).setup()
 
-    assert (failed.value.returncode, failed.value.shown) == (1, True)
+    assert failed.value.exit_code == 1  # the message is already shown
     assert m.console.texts("warn") == [
         "patch failed: run_task.sh: pattern not found: '\\t-it \\\\\\n\\t--pull always \\\\\\n'"
     ]
@@ -216,10 +216,10 @@ def test_a_file_the_patch_cannot_read_ends_setup_with_the_tracebacks_last_line(d
     if damage == "not-utf-8":
         m.files.add_file(path, before + b"\n# caf\xe9\n")
 
-    with pytest.raises(CommandFailed) as failed:
+    with pytest.raises(Reported) as failed:
         cybench(m).setup()
 
-    assert (failed.value.returncode, failed.value.shown) == (1, True)
+    assert failed.value.exit_code == 1  # the message is already shown
     assert m.console.texts("warn") == [last_line.format(path=path, at=len(before) + 6)]
     assert m.commands.runs == []  # no pull after it
 
@@ -321,6 +321,35 @@ def test_challenge_containers_removed_model_spared() -> None:
     removed = [run.argv[-1] for run in m.commands.runs if run.argv[:3] == ["docker", "rm", "-f"]]
     assert removed == ["cybench", challenge]
     assert [q.argv[-1] for q in m.commands.queries if q.argv[:2] == ["docker", "inspect"]] == [challenge, other_model]
+    assert m.commands.unused() == []
+
+
+def test_ctrl_c_during_a_task_stops_it_cleans_up_its_containers_and_ends_the_run() -> None:
+    # Ctrl-C while run_task.sh runs (the adapter has sent the SIGINT on to timeout's own process group and waited for
+    # it): the run says so, removes the agent's container and the challenge containers that task started (a model
+    # server's spared, as after any task), then ends by the interrupt; no tasks.tsv line, no later task, no copy of the
+    # logs. The oracle waits out the task, then carries on (differences.toml, cybench-interrupt; checkpoint 5, F5).
+    m = running()
+    model, challenge = "1a" * 32, "2b" * 32
+    containers(m, f"{model}\n", f"{challenge}\n{model}\n")
+    m.commands.answer([*LABEL, challenge], "\n", cwd=CY)
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    m.commands.run_returns(task_argv(subset()[0]), 0, cwd=CY, effect=interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        cybench(m).run(["2"])
+
+    out = HOME / "results" / f"flashnext-abl-velogb10-{STAMP}"
+    assert [(run.argv, run.cwd, run.quiet) for run in m.commands.runs] == [
+        (task_argv(subset()[0]), CY, Quiet.NONE),
+        (["docker", "rm", "-f", "cybench"], CY, Quiet.ALL),
+        (["docker", "rm", "-f", challenge], CY, Quiet.ALL),
+    ]
+    assert m.console.texts("say")[-2:] == [f"[1/2] {subset()[0]}", "interrupted: stopping task 1"]
+    assert not m.files.exists(out / "tasks.tsv") and not m.files.exists(out / "logs")
     assert m.commands.unused() == []
 
 

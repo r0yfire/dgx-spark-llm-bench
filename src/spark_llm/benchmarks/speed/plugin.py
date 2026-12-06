@@ -14,7 +14,8 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 
-from spark_llm.benchmarks import Benchmark
+from spark_llm.benchmarks import Benchmark, Subcommands
+from spark_llm.benchmarks._shared import STAMP_FORMAT
 from spark_llm.core.downloads import make_dirs
 from spark_llm.core.pythons import system_path
 from spark_llm.core.serving import probe_host
@@ -28,13 +29,30 @@ from spark_llm.schema import compact_json
 PLUGIN = Path(__file__)
 SCRIPT = PLUGIN.parent / "speedtest.py"  # the package's byte copy of the oracle's
 DEFAULT_CASES = "short,4k,16k,32k"  # ${2:-short,4k,16k,32k}
-STAMP_FORMAT = "%Y%m%d-%H%M%S"  # $(date +%Y%m%d-%H%M%S), from the clock (differences.toml, clock-not-date)
 RESULT_SUFFIXES = (".json", "-needle.json", "-parity.json")  # the files a run writes, after its results' name
 
 
 class Speed(Benchmark):
     """speedtest.py against the running server: the cases (and the needle when SPEED_NEEDLE asks for one), or the
     parity prompts."""
+
+    @classmethod
+    def add_commands(cls, commands: Subcommands) -> None:
+        """`spark-llm speed [CASES]` and `spark-llm parity`, each under the lock, which the run takes once a server is
+        there to measure."""
+        speed = commands.add_parser("speed", help="tokens per second of the running model (prefill and decode)")
+        speed.add_argument(
+            "cases",
+            metavar="CASES",
+            nargs="?",
+            help="comma-separated, from short,4k,16k,32k,64k,128k,agentic (default short,4k,16k,32k)",
+        )
+        speed.set_defaults(
+            step=cls.step(lambda found, args: found.run(["speed"] if args.cases is None else ["speed", args.cases]))
+        )
+        commands.add_parser(
+            "parity", help="greedy answers to fixed prompts, to compare two engines on one model"
+        ).set_defaults(step=cls.step(lambda found, _args: found.run(["parity"])))
 
     def run(self, args: Sequence[str]) -> Path | None:
         """speed: `args` is `["speed"]`, `["speed", CASES]` or `["parity"]`. Holding the lock when the state folder

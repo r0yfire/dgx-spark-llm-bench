@@ -20,7 +20,7 @@ from spark_llm.core.engine import Launch, Prepared
 from spark_llm.core.lock import HELD_VARIABLE
 from spark_llm.core.state import ActiveState
 from spark_llm.engines.vllm_myllmbox.engine import RecipeError, VllmMyllmbox, readlink_f
-from spark_llm.errors import CommandFailed, EngineExited, SparkLlmError
+from spark_llm.errors import EngineExited, Reported, SparkLlmError
 from spark_llm.settings import Settings
 from tests.fakes import ConsoleLine, MemoryFiles
 from tests.fakes.http import HiddenKey
@@ -578,7 +578,7 @@ def test_a_recipe_without_one_line_for_a_key_ends_the_start_as_the_oracle_does(
     assert m.console.texts("warn") == [f"recipe.yaml: expected one line for {found}"]
     assert rendered([line for line in m.console.lines if line.kind != "warn"]) == oracle.stdout.rstrip("\n")
     if dry_run:
-        assert isinstance(raised.value, CommandFailed) and (raised.value.returncode, raised.value.shown) == (1, True)
+        assert isinstance(raised.value, Reported) and raised.value.exit_code == 1  # python3's message is shown
         assert oracle.stderr == f"recipe.yaml: expected one line for {found}\n"
     else:
         assert oracle.stderr == f"recipe.yaml: expected one line for {found}\nerror: {raised.value}\n"

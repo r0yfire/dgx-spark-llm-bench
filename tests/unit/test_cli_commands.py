@@ -11,7 +11,7 @@ import pytest
 from spark_llm import app, cli
 from spark_llm.core.lock import HELD_VARIABLE
 from spark_llm.environment import Environment
-from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.errors import CommandFailed, Reported, SparkLlmError
 from spark_llm.settings import Settings
 from tests.fakes import FakeClock, FakeCommands, FakeConsole, FakeHttp, FakeProcesses, MemoryFiles
 
@@ -63,7 +63,7 @@ def test_help_and_version_need_no_state_folder(argv: list[str], capsys: pytest.C
         (
             ["nope"],
             "argument COMMAND: invalid choice: 'nope' (choose from 'list', 'install', 'start', 'stop', "
-            "'status', 'speed', 'parity', 'cybench', 'aider', 'cleanup')",
+            "'status', 'aider', 'cybench', 'speed', 'parity', 'cleanup')",  # the benchmarks' in registry order
         ),
     ],
 )
@@ -95,6 +95,8 @@ def test_global_options_before_the_command(fakes: Fakes) -> None:
         (CommandFailed(["docker", "image", "inspect", "x"], 3, "Error: no such image\n"), 3, "Error: no such image\n"),
         (CommandFailed(["df"], 1, "df: gone\n", shown=True), 1, ""),
         (SparkLlmError("unknown model 'x' (see --list)"), 1, "error: unknown model 'x' (see --list)\n"),
+        # A message the run already printed where the oracle prints it (its die, python3's last line): only status 1
+        (Reported("aider-polyglot.sh's die"), 1, ""),
     ],
 )
 def test_failed_command_exits_with_its_status(

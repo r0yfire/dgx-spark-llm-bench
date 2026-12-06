@@ -1,98 +1,31 @@
 """Aider's model settings (aider-polyglot.sh model_settings, 93-133): each model's recommended sampling and its chat
 template's thinking switches, now in the model files (Model.aider; Task 5 pattern table, its open row), checked
-against the oracle's own function for every model, thinking setting and effort."""
+against the oracle's own function for every model, thinking setting and effort (tests/unit/aider_settings_cases.py,
+which the integration tier runs again on the Spark's bash 5.2 with the oracle's set -u on). Here the first bash on
+PATH=/usr/bin:/bin, the Mac's 3.2, with set -u off: 3.2 calls an empty array unbound."""
 
-import itertools
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from spark_llm.benchmarks.aider import settings
-from spark_llm.benchmarks.aider.settings import Refused, check_run_settings, model_settings
+from spark_llm.benchmarks.aider.settings import Refused, check_run_settings
+from spark_llm.schema import Model
+from tests.unit import aider_settings_cases as cases
 from tests.unit.machine import registry
-from tests.unit.oracle_shell import ORACLE
 
-AIDER_ORACLE = ORACLE / "aider-polyglot.sh"
-PARSER = '\ncase "${1:-}" in\n'
-SCRIPT = "/checkout/aider-polyglot.sh"  # what the package names where the oracle prints $0
-EFFORTS = ("", "low", "medium", "xhigh", "none", "minimal", "high", "max", "0", "0.5", "0.99", "0.999", "1", "Medium")
+BASH = "bash"  # found on PATH=/usr/bin:/bin: /bin/bash
 
 
-def oracle_model_settings(tmp_path: Path, model: str, served: str, env: dict[str, str]) -> tuple[int, str, str]:
-    """The oracle's model_settings, run by bash on its own definitions (aider-polyglot.sh up to its argument parser,
-    `set -u` off for the Mac's bash 3.2, which calls an empty array unbound): status, the file it wrote, its stderr
-    with its own path ($0) as the package's SCRIPT."""
-    text = AIDER_ORACLE.read_text()
-    script = tmp_path / "aider-polyglot.sh"
-    script.write_text(text[: text.rindex(PARSER)] + '\nset +u\nmodel_settings "$M" "$S" "$OUT"\n')
-    out = tmp_path / "settings.yml"
-    done = subprocess.run(
-        ["bash", str(script)],
-        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "M": model, "S": served, "OUT": str(out), **env},
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    written = out.read_text() if out.exists() else ""
-    return done.returncode, written, done.stderr.replace(str(script), SCRIPT)
-
-
-CASES = [
-    (model, thinking, effort)
-    for model, thinking, effort in itertools.product(
-        ("flashnext-abl", "qwen27b", "cybertiel-q8", "inkling2mini-heretic", "deepseek41"), ("on", "off"), EFFORTS
-    )
-]
-
-
-@pytest.mark.parametrize(("model", "thinking", "effort"), CASES)
+@pytest.mark.parametrize(("model", "thinking", "effort"), cases.CASES)
 def test_model_settings_are_the_oracles(model: str, thinking: str, effort: str, tmp_path: Path) -> None:
-    env = {"AIDER_THINKING": thinking, "AIDER_EFFORT": effort}
-    status, written, stderr = oracle_model_settings(tmp_path, model, "Served-Name", env)
-    found = registry().models[model]
-
-    try:
-        check_run_settings(thinking=thinking, effort=effort, max_tokens="32768")
-        ours = model_settings(
-            found.aider, model, "Served-Name", thinking=thinking, effort=effort, max_tokens="32768",
-            edit_format="diff", where=f"model_settings in {SCRIPT}",
-        )  # fmt: skip
-    except Refused as refused:
-        assert status == 1 and stderr == f"\x1b[1;31merror:\x1b[0m {refused}\n"
-        return
-    assert (status, stderr) == (0, "")
-    assert ours == written
+    cases.check_model_settings(model, thinking, effort, tmp_path, bash=BASH, set_u=False)
 
 
-@pytest.mark.parametrize(
-    "env",
-    [
-        {"AIDER_THINKING": "maybe"},
-        {"AIDER_MAX_TOKENS": "0"},
-        {"AIDER_MAX_TOKENS": "16k"},
-        {"AIDER_MAX_TOKENS": "16384", "AIDER_EDIT_FORMAT": "whole"},
-        {"AIDER_THINKING": "off", "AIDER_MAX_TOKENS": "x"},  # the order of the checks: thinking, tokens, effort
-        {"AIDER_THINKING": "maybe", "AIDER_MAX_TOKENS": "x"},
-    ],
-)
+@pytest.mark.parametrize("env", cases.RUN_SETTINGS)
 def test_the_run_settings_are_checked_as_the_oracle_checks_them(env: dict[str, str], tmp_path: Path) -> None:
-    status, written, stderr = oracle_model_settings(tmp_path, "flashnext-abl", "S", env)
-    thinking, max_tokens = env.get("AIDER_THINKING", "on"), env.get("AIDER_MAX_TOKENS", "32768")
-
-    try:
-        check_run_settings(thinking=thinking, effort="", max_tokens=max_tokens)
-        ours = model_settings(
-            registry().models["flashnext-abl"].aider, "flashnext-abl", "S", thinking=thinking, effort="",
-            max_tokens=max_tokens, edit_format=env.get("AIDER_EDIT_FORMAT", "diff"),
-            where=f"model_settings in {SCRIPT}",
-        )  # fmt: skip
-    except Refused as refused:
-        assert (status, stderr) == (1, f"\x1b[1;31merror:\x1b[0m {refused}\n")
-        return
-    assert (status, ours) == (0, written)
+    cases.check_run_settings_case(env, tmp_path, bash=BASH, set_u=False)
 
 
 def test_effort_requires_thinking_on() -> None:
@@ -112,3 +45,32 @@ def test_every_model_but_deepseeks_has_aider_settings_and_no_model_name_is_in_th
     names = {name for model in registry().models.values() for name in (model.id, *model.aliases)}
     source = Path(settings.__file__).read_text()
     assert not [name for name in names if re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", source, re.IGNORECASE)]
+
+
+def disagreement(model: Model) -> str | None:
+    """Where the model's Cybench sampling (cybench_temperature, cybench_extra) and its Aider sampling (the `aider`
+    table's temperature, top_p and extra_body) differ, when both are set; None when they agree or one is not set."""
+    if model.aider is None or model.cybench_temperature is None:
+        return None
+    aider = model.aider
+    ours = (aider.temperature, {**({"top_p": aider.top_p} if aider.top_p is not None else {}), **aider.extra_body})
+    theirs = (model.cybench_temperature, model.cybench_extra)
+    return None if ours == theirs else f"{model.id}: Aider {ours} but Cybench {theirs}"
+
+
+def test_each_models_cybench_and_aider_sampling_agree() -> None:
+    # Each model file writes its recommended sampling twice, for Cybench and for Aider, in two shapes; the oracle gives
+    # both benchmarks the same sampling ("the same as spark-llm.sh's Cybench runs", aider-polyglot.sh 98), so a typo in
+    # one table must not change one benchmark's sampling alone (checkpoint 5, F3)
+    models = registry().models.values()
+
+    assert [found for model in models if (found := disagreement(model)) is not None] == []
+    assert sorted(m.id for m in models if m.aider is not None) == sorted(
+        m.id for m in models if m.aider is not None and m.cybench_temperature is not None
+    )  # every model Aider runs is one Cybench runs, so each is checked
+    flashnext = registry().models["flashnext"]
+    assert flashnext.aider is not None
+    typo = flashnext.model_copy(update={"aider": flashnext.aider.model_copy(update={"extra_body": {"top_k": 2}})})
+    assert disagreement(typo) == (
+        "flashnext: Aider (0.6, {'top_p': 0.95, 'top_k': 2}) but Cybench (0.6, {'top_k': 20, 'top_p': 0.95})"
+    )

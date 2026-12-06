@@ -3,22 +3,30 @@ benchmarks/<folder>/ with its benchmark.toml (the registry) and its plugin.py na
 engine is found by its folder. A benchmark's part in `cleanup containers` is two hooks the Lifecycle calls at the
 oracle's points (spark-llm.sh 1845-1847): its containers and networks before the engine images, its images with them."""
 
+import argparse
+import os
+import re
 import types
 from collections.abc import Sequence
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 import spark_llm
-from spark_llm import app
-from spark_llm.benchmarks import Benchmark
+from spark_llm import app, cli
+from spark_llm.benchmarks import Benchmark, Step, Subcommands
 from spark_llm.benchmarks.aider.plugin import Aider
 from spark_llm.benchmarks.cybench.plugin import Cybench
 from spark_llm.benchmarks.speed.plugin import SCRIPT, Speed
 from spark_llm.core.lifecycle import BenchmarkCleanup
+from spark_llm.core.lock import HELD_VARIABLE
 from spark_llm.errors import SparkLlmError
+from spark_llm.schema import BenchmarkSpec
 from tests.unit.machine import HOME, machine, registry
-from tests.unit.test_speed_benchmark import STAMP, common, serving
+from tests.unit.test_speed_benchmark import STAMP, common, ports_of, serving
+
+ENV = {"HOME": "/home/ada", "SPARK_LLM_HOME": str(HOME), "PATH": "/usr/bin"}
 
 PACKAGE = Path(spark_llm.__file__).parent
 
@@ -177,3 +185,86 @@ def test_a_dry_run_returns_no_results() -> None:
     serving(m)
 
     assert app.benchmark(m.ctx, "speed").run(["speed"]) is None
+
+
+# ---------------------------------------------------------------- the command line (checkpoint 5, F3)
+
+
+def subcommands(owner: type[Benchmark]) -> dict[str, argparse.ArgumentParser]:
+    """The commands `owner.add_commands` adds to a command line of its own."""
+    parser = cli._Parser(prog="t")
+    commands = parser.add_subparsers(dest="command")
+    owner.add_commands(commands)
+    return dict(commands.choices)
+
+
+def leaves(parser: argparse.ArgumentParser) -> list[argparse.ArgumentParser]:
+    """The parsers under `parser` that run something: itself, or its subcommands' (one level of actions)."""
+    nested = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
+    return [leaf for action in nested for leaf in action.choices.values()] if nested else [parser]
+
+
+def test_every_benchmark_adds_its_own_commands_to_the_command_line() -> None:
+    # The command line builds every benchmark's subcommands through the contract's hook, in registry order, and each
+    # command runs a step of the class that added it
+    names: list[str] = []
+    for spec in registry().benchmarks.values():
+        owner = app.benchmark_class(spec)
+        added = subcommands(owner)
+        names += added
+        for parser in added.values():
+            for leaf in leaves(parser):
+                step = leaf.get_default("step")
+                assert isinstance(step, Step) and step.owner is owner, (spec.name, leaf.prog)
+    built = cli.build_parser()._subparsers
+    assert built is not None
+    [top] = [action for action in built._actions if isinstance(action, argparse._SubParsersAction)]
+    core = ["list", "install", "start", "stop", "status"]
+    assert list(top.choices) == [*core, *names, "cleanup"]
+    assert names == ["aider", "cybench", "speed", "parity"]
+    assert subcommands(Minimal) == {}  # nothing by default
+
+
+def test_the_command_line_names_no_benchmark_plugin() -> None:
+    source = (PACKAGE / "cli.py").read_text()
+    assert "spark_llm.benchmarks." not in source  # no plugin module imported by name
+    assert not re.search(r"\b(Aider|Cybench|Speed)\b", source)  # nor any plugin's class (an isinstance cast)
+
+
+class Planted(Minimal):
+    """A benchmark whose command `planted [X]` takes the run's lock and records the benchmark it ran on, its X and the
+    lock's holder; `planted-report` only records."""
+
+    seen: ClassVar[list[tuple[object, ...]]] = []
+
+    @classmethod
+    def add_commands(cls, commands: Subcommands) -> None:
+        planted = commands.add_parser("planted", help="a planted benchmark")
+        planted.add_argument("x", nargs="?")
+        planted.set_defaults(step=cls.step(lambda found, args: found.measure(args.x)))
+        commands.add_parser("planted-report").set_defaults(
+            step=cls.step(lambda found, _args: found.measure(None), locked=False)
+        )
+
+    def measure(self, x: str | None) -> None:
+        self.take_lock()
+        self.seen.append((type(self), x, self.held_env()))
+
+
+def test_a_benchmarks_command_runs_its_step_on_the_benchmark_built_for_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    m = machine()
+    found = app.benchmark_class
+
+    def planted(spec: BenchmarkSpec) -> type[Benchmark]:
+        return Planted if spec.name == "speed" else found(spec)
+
+    monkeypatch.setattr(app, "benchmark_class", planted)
+    Planted.seen.clear()
+
+    assert cli.main(["planted", "7"], env=ENV, ports=ports_of(m)) == 0
+    assert cli.main(["planted-report"], env=ENV, ports=ports_of(m)) == 0
+
+    held = {HELD_VARIABLE: str(os.getpid())}
+    # a locked step's benchmark has the run's lock (let go at its end), a step that only reads has none
+    assert Planted.seen == [(Planted, "7", held), (Planted, None, {})]
+    assert m.files.read_text(HOME / ".bench.lock") == ""

@@ -323,23 +323,18 @@ def planted(m: Machine, steps: list[str], folder: Path) -> list[Engine]:
 @pytest.mark.parametrize("level", ["weights", "all"])
 @pytest.mark.parametrize(
     "folder",
-    [HOME, Path("polystrata-data"), Path("."), Path("/"), USER, HOME / "x" / "..", HOME / ".." / "other", HOME.parent,
-     Path("/srv/elsewhere"), HOME / "out" / "models", HOME / "deep" / "out" / "models"],
-    ids=["the state folder", "relative", "dot", "root", "the home", "a dot-dot part", "up and over", "its parent",
-         "elsewhere", "through a link out", "through a nested link out"],
+    [HOME, Path("polystrata-data"), Path("."), Path(""), Path("/"), USER, HOME / "x" / "..", HOME / ".." / "other",
+     HOME.parent, Path("/srv/elsewhere")],
+    ids=["the state folder", "relative", "dot", "empty", "root", "the home", "a dot-dot part", "up and over",
+         "its parent", "elsewhere"],
 )  # fmt: skip
 def test_cleanup_refuses_to_remove_a_folder_not_strictly_below_the_state_folder(
     folder: Path, level: str, dry_run: bool, steps: list[str]
 ) -> None:
     # The oracle's rm -rf names models and its engines' weight folders by hand (spark-llm.sh 1850); the package takes
-    # them from every engine's weight_dirs(), so an engine that returns the state folder, a relative path or one
-    # outside it is a bug, refused before anything is shown, asked, stopped or removed. A link inside the state
-    # folder that leads out (`out`, `deep/out`) is followed for every part but the last: rm -rf would remove what is
-    # below it.
+    # them from every engine's weight_dirs(), so an engine that returns, as written, the state folder, a relative or
+    # empty path, a `..` part or one outside it is a bug, refused before anything is shown, asked, stopped or removed.
     m = yes_machine(dry_run=dry_run)
-    m.files.add_symlink(HOME / "out", Path("/srv"))
-    m.files.add_dir(HOME / "deep")
-    m.files.add_symlink(HOME / "deep" / "out", Path("/srv"))
 
     with pytest.raises(SparkLlmError) as raised:
         Lifecycle(m.ctx, planted(m, steps, folder)).cleanup(level)
@@ -348,6 +343,84 @@ def test_cleanup_refuses_to_remove_a_folder_not_strictly_below_the_state_folder(
         f"internal: cleanup {level} would remove '{folder}', which is not a folder inside the state folder '{HOME}'"
     )
     assert steps == [] and m.commands.calls == [] and m.console.lines == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize("level", ["weights", "all"])
+@pytest.mark.parametrize("folder", [HOME / "out" / "models", HOME / "deep" / "out" / "models"],
+                         ids=["through a link out", "through a nested link out"])  # fmt: skip
+def test_cleanup_removes_a_folder_below_the_state_folder_that_a_link_leads_out_as_the_oracle_does(
+    folder: Path, level: str, dry_run: bool, steps: list[str]
+) -> None:
+    # A folder whose path is strictly below the state folder but which a link on the way leads elsewhere (an owner who
+    # moved an engine's folder to another disk and left a link) is removed as the oracle removes it: `rm -rf` of the
+    # path, which takes what the link leads to (checkpoint 5, F2)
+    m = yes_machine(dry_run=dry_run)
+    m.files.add_symlink(HOME / "out", Path("/srv"))
+    m.files.add_dir(HOME / "deep")
+    m.files.add_symlink(HOME / "deep" / "out", Path("/srv"))
+    answer_usage(m)
+
+    assert Lifecycle(m.ctx, planted(m, steps, folder)).cleanup(level) == 0
+
+    removal = f"rm -rf {HOME}/models {folder}"
+    done = [line.removeprefix("+ ") for line in m.console.texts("info") if line.startswith("+ rm")] if dry_run else [
+        " ".join(run.argv) for run in m.commands.runs
+    ]  # fmt: skip
+    assert done[:1] == [removal]
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize("level", ["weights", "all"])
+@pytest.mark.parametrize(
+    ("link", "to", "name", "reason"),
+    [
+        ("out", "/home", "ada", f"your home folder ({USER})"),
+        ("out", "/", "home", "a parent of your home folder (/home)"),
+        ("deep/out", USER, "spark-llm", f"the state folder ({HOME})"),
+        ("out", "/srv", "x", None),  # elsewhere: removed, above
+    ],
+    ids=["the home", "a parent of the home", "the state folder", "elsewhere"],
+)
+def test_cleanup_refuses_a_folder_a_link_leads_to_a_folder_it_must_never_remove(
+    link: str, to: str, name: str, reason: str | None, level: str, dry_run: bool, steps: list[str]
+) -> None:
+    # ... unless it resolves to the root folder, the resolved home, a parent of the home or of the state folder, or the
+    # state folder itself: a user-facing refusal that names the link (not `internal:`: the owner made the link),
+    # before anything is shown, asked, stopped or removed (differences.toml, cleanup-linked-folder; checkpoint 5, F2)
+    m = yes_machine(dry_run=dry_run)
+    m.files.add_dir(HOME / "deep")
+    m.files.add_symlink(HOME / link, Path(to))
+    folder = HOME / link / name
+    if reason is None:
+        answer_usage(m)
+        assert Lifecycle(m.ctx, planted(m, steps, folder)).cleanup(level) == 0
+        return
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, planted(m, steps, folder)).cleanup(level)
+
+    assert str(raised.value) == (
+        f"refusing to delete '{folder}': through the link '{HOME / link}' it is {reason}: point the link at a folder "
+        "of its own"
+    )
+    assert steps == [] and m.commands.calls == [] and m.console.lines == []
+
+
+def test_cleanup_refuses_a_folder_a_link_leads_to_a_parent_of_the_state_folder() -> None:
+    m = yes_machine({"SPARK_LLM_HOME": "/srv/cache/spark-llm"})
+    base = Path("/srv/cache/spark-llm")
+    m.files.add_dir(base)
+    m.files.add_symlink(base / "box", Path("/srv"))
+    folder = base / "box" / "cache"
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, planted(m, [], folder)).cleanup("weights")
+
+    assert str(raised.value) == (
+        f"refusing to delete '{folder}': through the link '{base / 'box'}' it is a parent of the state folder "
+        "(/srv/cache): point the link at a folder of its own"
+    )
 
 
 @pytest.mark.parametrize("level", ["weights", "all"])
@@ -375,3 +448,63 @@ def test_cleanup_checks_against_the_state_folder_as_it_is_spelled_and_as_it_reso
     assert Lifecycle(m.ctx, planted(m, steps, home / "polystrata-data")).cleanup("weights") == 0
 
     assert [" ".join(run.argv) for run in m.commands.runs] == [f"rm -rf {home}/models {home}/polystrata-data"]
+
+
+# ---------------------------------------------------------------- the real vllm-myllmbox engine (checkpoint 5, F2)
+
+
+def oracle_weights(base: Path) -> str:
+    """The oracle's weights removal for the state folder `base`: `rm -rf "$BASE/models" "$PS_DATA" "$VF_HF"
+    "$VM_DIR/models" "$VM_DIR/cache"` (spark-llm.sh 1850), from its own constants."""
+    removal = 'printf "%s\\n" "$BASE/models" "$PS_DATA" "$VF_HF" "$VM_DIR/models" "$VM_DIR/cache"'
+    [(status, words)] = oracle_calls([removal])
+    assert status == 0
+    return "rm -rf " + " ".join(words.replace(ORACLE_BASE, str(base)).split("\n"))
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_a_linked_myllmbox_folder_is_cleaned_up_as_the_oracle_cleans_it_up(dry_run: bool) -> None:
+    # vllm-myllmbox's weight folders are <state folder>/myllmbox/models and .../cache; an owner who moved myllmbox to
+    # another disk and left a link at its name gets the oracle's `rm -rf` of the two paths, through the link
+    m = yes_machine(dry_run=dry_run)
+    m.files.add_dir(Path("/nvme/myllmbox/models"))
+    m.files.add_dir(Path("/nvme/myllmbox/cache"))
+    m.files.add_symlink(HOME / "myllmbox", Path("/nvme/myllmbox"))
+    answer_usage(m)
+    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"], "", repeat=True)
+    m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"], repeat=True)
+
+    assert app.lifecycle(m.ctx).cleanup("weights") == 0
+
+    done = [line.removeprefix("+ ") for line in m.console.texts("info") if line.startswith("+ rm")] if dry_run else [
+        " ".join(run.argv) for run in m.commands.runs if run.argv[0] == "rm"
+    ]  # fmt: skip
+    assert done == [oracle_weights(HOME)]
+    assert f"{HOME}/myllmbox/models {HOME}/myllmbox/cache" in done[0]
+
+
+@pytest.mark.parametrize(
+    ("env", "link_to", "reason"),
+    [
+        ({"SPARK_LLM_HOME": "/srv/cache/spark-llm"}, "/srv", "a parent of the state folder (/srv/cache)"),
+        ({"SPARK_LLM_HOME": "/srv/spark-llm", "HOME": "/home/cache"}, "/home", "your home folder (/home/cache)"),
+    ],
+    ids=["a parent of the state folder", "the home"],
+)
+def test_a_myllmbox_link_that_would_remove_a_folder_it_must_never_is_refused(
+    env: dict[str, str], link_to: str, reason: str
+) -> None:
+    m = yes_machine(env)
+    base = m.ctx.paths.home
+    m.files.add_dir(base)
+    m.files.add_dir(Path(env.get("HOME", str(USER))))
+    m.files.add_symlink(base / "myllmbox", Path(link_to))
+
+    with pytest.raises(SparkLlmError) as raised:
+        app.lifecycle(m.ctx).cleanup("weights")
+
+    assert str(raised.value) == (
+        f"refusing to delete '{base}/myllmbox/cache': through the link '{base}/myllmbox' it is {reason}: point the "
+        "link at a folder of its own"
+    )
+    assert m.commands.calls == [] and m.console.lines == []

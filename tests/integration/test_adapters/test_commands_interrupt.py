@@ -10,8 +10,10 @@ test started are killed, by the IDs they wrote: never pkill or pgrep.
 
 import contextlib
 import os
+import re
 import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -50,6 +52,8 @@ argv = [sys.executable, "-c", child, ready, marker]
 try:
     if mode == "run":
         commands.run(argv, check=False)
+    elif mode == "run-timeout":  # timeout(1) moves itself and the program into a process group of their own
+        commands.run(["timeout", "60", *argv], check=False)
     elif mode == "query":
         commands.query(argv)
     else:
@@ -100,6 +104,24 @@ def test_ctrl_c_lets_the_program_clean_up_before_the_run_ends(tmp_path: Path, mo
     assert marker.read_text() == "cleaned up after 1 SIGINT\n"
     assert report.read_text() == "KeyboardInterrupt, the program cleaned up first: True"
     assert status == -signal.SIGINT  # the interrupt goes on: Python ends on SIGINT, which a shell shows as 130
+
+
+def test_ctrl_c_reaches_a_program_that_runs_in_its_own_process_group_at_once(tmp_path: Path) -> None:
+    # `run timeout 60 <program>` (Cybench's run_task.sh under CYBENCH_TASK_TIMEOUT): timeout(1) puts itself and the
+    # program in a process group of their own, which the terminal's Ctrl-C never reaches. The adapter sends the
+    # SIGINT on to that group, so the program cleans up and the run ends now, not when the time limit is up (the runner
+    # is waited for 30 s at most: _interrupt; checkpoint 5, F5). timeout relays the SIGINT to the program too, so it may
+    # count more than one.
+    ready, marker, report = tmp_path / "ready", tmp_path / "marker", tmp_path / "report"
+    argv = [PYTHON, "-c", RUNNER, "run-timeout", CHILD, str(ready), str(marker), str(report)]
+
+    started = time.monotonic()
+    status = _interrupt(argv, tmp_path)
+
+    assert time.monotonic() - started < 30
+    assert re.fullmatch(r"cleaned up after \d SIGINT\n", marker.read_text())
+    assert report.read_text() == "KeyboardInterrupt, the program cleaned up first: True"
+    assert status == -signal.SIGINT
 
 
 def test_bash_run_waits_the_same_way(tmp_path: Path) -> None:

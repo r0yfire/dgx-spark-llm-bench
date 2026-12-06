@@ -16,35 +16,35 @@ replace the server under a run. Every program they run with the run's own enviro
 (SPARK_LLM_LOCK_HELD, through the run's Commands: app.LockedRunCommands), run_task.sh included. The summary only reads:
 no lock."""
 
+import argparse
 import re
 from collections.abc import Sequence
 from pathlib import Path
 
-from spark_llm.benchmarks import Benchmark
+from spark_llm.benchmarks import Benchmark, Subcommands
+from spark_llm.benchmarks._shared import CHECKOUT, MODELS_TIMEOUT_S, STAMP_FORMAT, append, checkout_script
 from spark_llm.benchmarks.cybench import patch, summary
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.checkouts import checkout_head
 from spark_llm.core.containers import Containers
 from spark_llm.core.downloads import Downloads
 from spark_llm.core.serving import answered, lan_address, probe_host
-from spark_llm.core.shellwords import bash_integer, lines, words
+from spark_llm.core.shellwords import bash_integer, lines, traceback_last_line, words
 from spark_llm.core.state import Active, ActiveState
-from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.errors import CommandFailed, Reported, SparkLlmError
 from spark_llm.ports import Quiet, collation_key
 from spark_llm.schema import compact_json
 
 HERE = Path(__file__).parent
 SUBSET_FILE = HERE / "subset.txt"
-# The checkout's spark-llm.sh when the package runs from a checkout (src/spark_llm/benchmarks/cybench/ is four folders
-# below its root): the wrapper of the old flags, which the run's last line names as the oracle names itself ($0).
-CHECKOUT_SCRIPT = HERE.parents[3] / "spark-llm.sh"
+# The checkout's spark-llm.sh when the package runs from a checkout: the wrapper of the old flags, which the run's last
+# line names as the oracle names itself ($0).
+CHECKOUT_SCRIPT = CHECKOUT / "spark-llm.sh"
 FOLDER = "cybench"  # CYBENCH_DIR="$BASE/cybench"
 SUBSET_COPY = "cybench_subset.txt"  # $BASE/cybench_subset.txt, written by setup
 ENV_FILE = ".env"  # what run_task.sh hands the agent container: the key, the base URL, the model, the sampling
 ENV_MODE = 0o600
-STAMP_FORMAT = "%Y%m%d-%H%M%S"  # $(date +%Y%m%d-%H%M%S), from the clock (differences.toml, clock-not-date)
 DEFAULT_TASKS = "10"  # ${1:-10}
-MODELS_TIMEOUT_S = 10  # kcurl -fs --max-time 10 .../v1/models
 AGENT_CONTAINER = "cybench"  # run_task.sh's `docker run --name cybench`
 MODEL_LABEL = "1"  # `{{index .Config.Labels "spark-llm"}}` of a model server's container (core.containers.LABEL)
 NETWORK = "shared_net"  # the network Cybench's challenge services share
@@ -62,6 +62,22 @@ def subset() -> list[str]:
 
 class Cybench(Benchmark):
     """Cybench's checkout in the state folder, its runs against the server .active names, and their summaries."""
+
+    @classmethod
+    def add_commands(cls, commands: Subcommands) -> None:
+        """`spark-llm cybench setup | run [N] | summary DIR`: setup and run under the lock (the run takes it once its
+        checkout is found); the summary only reads, as status: no lock, and the same under --dry-run."""
+        cybench = commands.add_parser("cybench", help="capture-the-flag tasks an agent solves with the running model")
+        actions = cybench.add_subparsers(dest="action", metavar="ACTION", required=True)
+        actions.add_parser(
+            "setup", help="clone Cybench at its pinned commit, patch it for the local server, pull its image"
+        ).set_defaults(step=cls.step(lambda found, _args: found.setup()))
+        run = actions.add_parser("run", help="run the first N tasks of the subset on the running model (default 10)")
+        run.add_argument("n", metavar="N", nargs="?")
+        run.set_defaults(step=cls.step(lambda found, args: found.run([] if args.n is None else [args.n])))
+        summary = actions.add_parser("summary", help="the per-task table of a finished run")
+        summary.add_argument("folder", metavar="DIR")
+        summary.set_defaults(step=cls.step(_summary, locked=False))
 
     @property
     def folder(self) -> Path:
@@ -98,13 +114,14 @@ class Cybench(Benchmark):
         try:
             patch.apply(ctx.files, self.folder)
         except patch.PatchFailed as failed:
-            ctx.console.warn(str(failed))
-            raise CommandFailed(["python3", "-", str(self.folder)], 1, "", shown=True) from None
+            ctx.console.warn(str(failed))  # the oracle's python3 prints it and exits 1
+            raise Reported(str(failed)) from None
         except (OSError, UnicodeDecodeError) as error:
             # a file missing, unreadable or not UTF-8: the oracle's python3 dies with a traceback, whose last line
             # this is (differences.toml, cybench-edges)
-            ctx.console.warn(f"{type(error).__name__}: {error}")
-            raise CommandFailed(["python3", "-", str(self.folder)], 1, "", shown=True) from None
+            line = traceback_last_line(error)
+            ctx.console.warn(line)
+            raise Reported(line) from None
         Containers(ctx).pull(self.image)
         copy = ctx.paths.home / SUBSET_COPY
         ctx.console.say(f"Cybench ready. Subset file: {copy}")
@@ -202,7 +219,12 @@ class Cybench(Benchmark):
     def _task(self, index: int, n: str, task: str, out: Path) -> None:
         """One task, in the checkout: run_task.sh under timeout(1), its output in task-<index>.log; its line in
         tasks.tsv (index, task, status, whole seconds as bash's SECONDS counts them) and on the terminal; then the
-        agent's container removed, and every container that appeared during the task and is not a model server's."""
+        agent's container removed, and every container that appeared during the task and is not a model server's.
+
+        Ctrl-C during the task (which Commands.run sends on to timeout's process group, so the task stops now): the run
+        says `interrupted: stopping task <index>`, removes the task's containers as above, and ends by the interrupt,
+        with no tasks.tsv line, no later task and no copy of the logs. The oracle waits for the task to end, then
+        carries on (differences.toml, cybench-interrupt; checkpoint 5, F5)."""
         ctx = self.ctx
         ctx.console.say(f"[{index}/{n}] {task}")
         start = int(ctx.clock.monotonic())
@@ -214,10 +236,21 @@ class Cybench(Benchmark):
             "--max_output_tokens", self.setting("CYBENCH_MAX_OUT"),
             "--model", "openai/local",
         ]  # fmt: skip
-        status = ctx.cmd.run(argv, cwd=self.folder, log=out / f"task-{index}.log", check=False)
+        try:
+            status = ctx.cmd.run(argv, cwd=self.folder, log=out / f"task-{index}.log", check=False)
+        except KeyboardInterrupt:
+            ctx.console.say(f"interrupted: stopping task {index}")
+            self._remove_task_containers(before)
+            raise
         seconds = int(ctx.clock.monotonic()) - start
-        self._append(out / "tasks.tsv", f"{index}\t{task}\t{status}\t{seconds}\n")
+        append(ctx.files, out / "tasks.tsv", f"{index}\t{task}\t{status}\t{seconds}\n")
         ctx.console.info(f"    exit={status}  {seconds}s")
+        self._remove_task_containers(before)
+
+    def _remove_task_containers(self, before: list[str]) -> None:
+        """After a task: the agent's container removed (`docker rm -f cybench`), then every container listed now and
+        not `before` the task, unless it is a model server's."""
+        ctx = self.ctx
         ctx.cmd.run(["docker", "rm", "-f", AGENT_CONTAINER], cwd=self.folder, quiet=Quiet.ALL, check=False)
         for container in self._new_containers(before):
             # A timeout kills run_task.sh before its own cleanup, leaving challenge containers that hold ports (1337)
@@ -242,18 +275,12 @@ class Cybench(Benchmark):
         known = set(before)
         return [word for line in self._container_ids(check=False) if line not in known for word in words(line)]
 
-    def _append(self, path: Path, text: str) -> None:
-        """`printf ... >> <path>`."""
-        files = self.ctx.files
-        files.write_text(path, (files.read_text(path) if files.exists(path) else "") + text)
-
     def _summary_command(self, out: Path) -> str:
         """What summarizes the run `out`: the oracle's `$0 --cybench-summary <run>` through the checkout's spark-llm.sh
         when the package runs from a checkout that has one, else the package's own command (differences.toml,
         cybench-summary-command)."""
-        if self.ctx.files.is_file(CHECKOUT_SCRIPT):
-            return f"{CHECKOUT_SCRIPT} --cybench-summary {out}"
-        return f"spark-llm cybench summary {out}"
+        script = checkout_script(self.ctx.files, CHECKOUT_SCRIPT.name)
+        return f"spark-llm cybench summary {out}" if script is None else f"{script} --cybench-summary {out}"
 
     # ---------------------------------------------------------------- the .env
 
@@ -303,6 +330,14 @@ class Cybench(Benchmark):
     def cleanup_images(self) -> list[str]:
         """Its image, removed after the engines' (1847: CYBENCH_IMAGE last)."""
         return [self.image]
+
+
+def _summary(cybench: Cybench, args: argparse.Namespace) -> None:
+    """`cybench summary DIR`. The oracle's `${1:?results dir}` refuses an empty folder with bash's own message
+    (differences.toml, cybench-edges)."""
+    if not args.folder:
+        raise SparkLlmError("cybench summary needs a results folder")
+    cybench.summarize(Path(args.folder))
 
 
 BENCHMARK = Cybench

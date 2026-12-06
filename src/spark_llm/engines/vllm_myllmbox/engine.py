@@ -22,7 +22,8 @@ from spark_llm.core.containers import LABEL, Containers
 from spark_llm.core.engine import ImageRole, Launch, Prepared, check_max_ctx, weights_missing
 from spark_llm.core.recipes import RecipeCheckout, refuse_whitespace
 from spark_llm.core.serving import show_log_tail
-from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.core.shellwords import traceback_last_line
+from spark_llm.errors import Reported, SparkLlmError
 from spark_llm.ports import Files
 from spark_llm.schema import Build
 
@@ -159,7 +160,7 @@ class VllmMyllmbox(vllm.VllmEngine):
         try:
             source = ctx.files.read_text(self.recipe_dir / "recipe.yaml")
         except (OSError, UnicodeDecodeError) as error:
-            raise RecipeError(f"{type(error).__name__}: {error}") from None
+            raise RecipeError(traceback_last_line(error)) from None
         lines = source.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         model_line = build.options["recipe_model_line"]
         assert isinstance(model_line, str)  # the option's declared type (engine.toml), checked when the registry loads
@@ -253,8 +254,8 @@ class VllmMyllmbox(vllm.VllmEngine):
         try:
             text = self.recipe_copy(build, prepared.context)
         except RecipeError as error:
-            ctx.console.warn(str(error))
-            raise CommandFailed(["python3", "-", str(recipe), "/dev/stdout"], 1, "", shown=True) from None
+            ctx.console.warn(str(error))  # the oracle's python3 dies with it, status 1
+            raise Reported(str(error)) from None
         for line in text.split("\n"):
             if PREVIEW.match(line):
                 ctx.console.info(f"    {line}")
@@ -277,7 +278,7 @@ class VllmMyllmbox(vllm.VllmEngine):
             ctx.console.warn(str(error))
             raise SparkLlmError(f"could not write {copy} from the recipe") from None
         except OSError as error:
-            ctx.console.warn(f"{type(error).__name__}: {error}")
+            ctx.console.warn(traceback_last_line(error))
             raise SparkLlmError(f"could not write {copy} from the recipe") from None
         ctx.console.say(
             f"Starting {build.title} with {OWNER}'s run.sh ({prepared.context} ctx; its output: {log}; a first boot "

@@ -14,7 +14,7 @@ from spark_llm import app, cli
 from spark_llm.benchmarks.aider import plugin
 from spark_llm.benchmarks.aider.plugin import ERROR, SAY, SCRIPT, SUBSET, Aider
 from spark_llm.core.lock import HELD_VARIABLE
-from spark_llm.errors import CommandFailed
+from spark_llm.errors import Reported
 from spark_llm.ports import Quiet
 from tests.parity import cases, compare
 from tests.unit.machine import HOME, Machine, machine, registry
@@ -232,10 +232,10 @@ def test_setup_refuses_a_checkout_that_is_not_the_pinned_code(problem: str) -> N
     m.commands.answer(head, f"{'2' * 40 if problem == 'off-pin' else AIDER_REF}\n", repeat=True)
     m.commands.answer(["git", "-C", str(AIDER_DIR), "status", "--porcelain"], " M benchmark/benchmark.py\n")
 
-    with pytest.raises(CommandFailed) as failed:
+    with pytest.raises(Reported) as failed:
         aider(m).setup()
 
-    assert (failed.value.returncode, failed.value.shown) == (1, True)
+    assert failed.value.exit_code == 1  # the message is already shown
     expected = f"{AIDER_DIR} is not at {AIDER_REF}" if problem == "off-pin" else (
         f"{AIDER_DIR} has local changes; the pinned code must run as is"
     )  # fmt: skip
@@ -249,7 +249,7 @@ def test_a_failed_build_shows_the_end_of_its_log() -> None:
     m.commands.run_returns(build, 1, cwd=AIDER_DIR, stdout="step 1\nfailed\n")
     m.commands.answer(["tail", "-25", str(log)], "")
 
-    with pytest.raises(CommandFailed):
+    with pytest.raises(Reported):
         aider(m).setup()
 
     [tail] = [q for q in m.commands.queries if q.argv[0] == "tail"]
@@ -260,7 +260,7 @@ def test_a_failed_build_shows_the_end_of_its_log() -> None:
 def test_setup_needs_docker() -> None:
     m = machine({"PATH": "/usr/bin"}, which={"git": "/usr/bin/git"})
 
-    with pytest.raises(CommandFailed):
+    with pytest.raises(Reported):
         aider(m).setup()
 
     assert m.console.texts("warn") == [f"{ERROR}docker is not installed"]
@@ -336,7 +336,7 @@ def test_run_reads_the_active_json_a_real_start_wrote(tmp_path: Path) -> None:
     m.files.add_file(base / "aider-bench" / "polyglot-benchmark" / ".git" / "HEAD", f"{POLYGLOT_REF}\n")
     m.commands.answer(["docker", "image", "inspect", IMAGE], "[]\n", repeat=True)
 
-    with pytest.raises(CommandFailed):
+    with pytest.raises(Reported):
         aider(m).run(["1"])
     assert m.console.texts("warn")[-1] == (
         f"{ERROR}the model listens on 127.0.0.1 only, which the benchmark container cannot reach: start it with "
@@ -389,7 +389,7 @@ def test_a_subset_that_names_no_exercise_or_one_twice_is_refused() -> None:
     m = serving()
     m.files.add_file(SUBSET, b"# header\npython/exercises/practice/bowling  # ok\nbowling\n  \nnope\nbowling\n")
 
-    with pytest.raises(CommandFailed):
+    with pytest.raises(Reported):
         aider(m).load_subset("aider-subset-60.txt")
 
     assert m.console.texts("info") == [
@@ -404,7 +404,7 @@ def test_a_subset_that_names_no_exercise_or_one_twice_is_refused() -> None:
 def test_a_subset_that_is_nowhere_is_refused() -> None:
     m = serving()
 
-    with pytest.raises(CommandFailed):
+    with pytest.raises(Reported):
         aider(m).load_subset("nowhere.txt")
 
     assert m.console.texts("warn") == [f"{ERROR}AIDER_SUBSET: no file 'nowhere.txt' (here or in {SUBSET.parent})"]
@@ -418,28 +418,53 @@ def settings_of(**changed: object) -> dict[str, object]:
     return {**base, **changed}
 
 
-def bash_run_json(model: str, engine: str, served: str, settings: dict[str, object]) -> str:
-    """run.json as the oracle's heredoc writes it (indent=1, its key order; `server` the .active.json it read)."""
-    record = {"model": model, "engine": engine, "served": served, "aider_ref": AIDER_REF, "polyglot_ref": POLYGLOT_REF,
-              "settings": dict(sorted(settings.items())), "started": "2026-11-28T19:20:50+0000",
-              "server": json.loads(active_json(model, engine, served))}  # fmt: skip
-    return json.dumps(record, indent=1)
+def oracle_heredoc(lines: list[str], first: str, last: str) -> list[str]:
+    """The oracle's lines from the one that starts with `first` to the next that is `last`."""
+    start = next(i for i, line in enumerate(lines) if line.startswith(first))
+    return lines[start : lines.index(last, start) + 1]
 
 
-def test_resume_picks_latest_unfinished_run() -> None:
+def bash_run_json(tmp_path: Path, model: str, engine: str, served: str, env: dict[str, str] | None = None) -> str:
+    """run.json as the oracle itself writes it (review of Task 23, F6): its run's two python3 heredocs, run by bash on
+    its own definitions, SETTINGS (aider-polyglot.sh 224-231) from the run's settings in `env` (AIDER_* as the oracle
+    reads them; SF, SS and N for the SUBSET_FILE and SUBSET_SHA load_subset sets and the run's argument), then run.json
+    (236-242), its `server` the .active.json of `active_json`."""
+    import subprocess
+
+    text = (ORACLE_DIR / "aider-polyglot.sh").read_text()
+    lines = text.splitlines()
+    settings = oracle_heredoc(lines, '  SETTINGS=$(python3 - "$THINKING"', ")")
+    record = oracle_heredoc(lines, '    python3 - "$d/run.json" "$ACTIVE_META"', "PY")
+    home, out = tmp_path / "oracle-home", tmp_path / "oracle-run"
+    out.mkdir(parents=True)
+    (home).mkdir()
+    (home / ".active.json").write_text(active_json(model, engine, served))
+    body = ["n=$N; m=$M; e=$E; served=$S; d=$D; SUBSET_FILE=$SF; SUBSET_SHA=$SS", *settings, *record]
+    script = tmp_path / "aider-polyglot.sh"
+    script.write_text(text[: text.rindex('\ncase "${1:-}" in\n')] + "\n" + "\n".join(body) + "\n")
+    given = {"N": "", "SF": "", "SS": "", **(env or {})}
+    subprocess.run(["bash", str(script)], env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SPARK_LLM_HOME":
+                   str(home), "M": model, "E": engine, "S": served, "D": str(out), **given}, check=True,
+                   capture_output=True, timeout=30)  # fmt: skip
+    return (out / "run.json").read_text()
+
+
+def test_resume_picks_latest_unfinished_run(tmp_path: Path) -> None:
     # run_dir: the latest run folder of the model and engine (timestamped names: glob order is age order) that is not
-    # done, has a run.json, and was made with the same served name and settings
+    # done, has a run.json, and was made with the same served name and settings; each run.json the oracle's own
     m = serving()
     ours = settings_of()
+    written = bash_run_json(tmp_path / "ours", "flashnext-abl", "velogb10", SERVED)
+    other = bash_run_json(tmp_path / "other", "flashnext-abl", "velogb10", SERVED, {"AIDER_TRIES": "1"})
     folders = {
-        "20251201-000000": (ours, False),  # older, unfinished, same settings
-        "20251202-000000": (ours, False),  # the one to continue
-        "20251203-000000": (ours, True),  # done
-        "20251204-000000": (settings_of(tries=1), False),  # other settings
+        "20251201-000000": (written, False),  # older, unfinished, same settings
+        "20251202-000000": (written, False),  # the one to continue
+        "20251203-000000": (written, True),  # done
+        "20251204-000000": (other, False),  # other settings
     }
-    for stamp, (settings, done) in folders.items():
+    for stamp, (record, done) in folders.items():
         folder = run_folder(stamp=stamp)
-        m.files.add_file(folder / "run.json", bash_run_json("flashnext-abl", "velogb10", SERVED, settings))
+        m.files.add_file(folder / "run.json", record)
         if done:
             m.files.add_file(folder / ".done", "")
     m.files.add_file(run_folder(stamp="20251205-000000") / "run.json", "")  # empty: skipped
@@ -449,12 +474,12 @@ def test_resume_picks_latest_unfinished_run() -> None:
     assert aider(m).run_dir("flashnext-abl", "velogb10", "Other", ours) == run_folder()  # other served name: new
 
     fresh = serving(env={"AIDER_NEW": "1"})
-    fresh.files.add_file(run_folder(stamp="20251202-000000") / "run.json", bash_run_json("flashnext-abl", "velogb10",
-                         SERVED, ours))  # fmt: skip
+    fresh.files.add_file(run_folder(stamp="20251202-000000") / "run.json", written)
     assert aider(fresh).run_dir("flashnext-abl", "velogb10", SERVED, ours) == run_folder()
+    assert json.loads(other)["settings"] == settings_of(tries=1)  # the oracle's SETTINGS for AIDER_TRIES=1
 
 
-def test_resumes_unfinished_bash_run_folder() -> None:
+def test_resumes_unfinished_bash_run_folder(tmp_path: Path) -> None:
     # A copy of a run the Bash script started and did not finish: the package continues it (design, Verification:
     # "it continues a copy of an unfinished Bash run folder") with the same settings, keeps its run.json, replaces its
     # model settings, appends to its log and its elapsed time, and counts what is already done
@@ -463,8 +488,13 @@ def test_resumes_unfinished_bash_run_folder() -> None:
     m.files.add_file(SCRIPT, "#!/bin/bash\n")
     m.files.add_file(SCRIPT.parent / "aider-subset-60.txt", (ORACLE_DIR / "aider-subset-60.txt").read_text())
     folder = run_folder(stamp="20261128-192050")
-    settings = settings_of(subset="aider-subset-60.txt", subset_sha256=SUBSET_SHA, reasoning_effort="medium")
-    written = bash_run_json("flashnext-abl", "velogb10", SERVED, settings)
+    # run.json as the oracle wrote it for this run: its SETTINGS from the same environment, with load_subset's name
+    # and SHA-256 of the same file
+    written = bash_run_json(tmp_path, "flashnext-abl", "velogb10", SERVED,
+                            {**env, "SF": "aider-subset-60.txt", "SS": SUBSET_SHA})  # fmt: skip
+    assert json.loads(written)["settings"] == settings_of(
+        subset="aider-subset-60.txt", subset_sha256=SUBSET_SHA, reasoning_effort="medium"
+    )
     m.files.add_file(folder / "run.json", written)
     m.files.add_file(folder / "model-settings.yml", "- name: old\n", mode=0o664)
     m.files.add_file(folder / "elapsed_s", "1880\n")
@@ -504,10 +534,10 @@ def test_a_whole_run_is_marked_done() -> None:
 def test_effort_requires_thinking_on() -> None:
     m = serving(env={"AIDER_THINKING": "off", "AIDER_EFFORT": "medium"})
 
-    with pytest.raises(CommandFailed) as failed:
+    with pytest.raises(Reported) as failed:
         aider(m).run(["2"])
 
-    assert (failed.value.returncode, failed.value.shown) == (1, True)
+    assert failed.value.exit_code == 1  # the message is already shown
     assert m.console.texts("warn") == [f"{ERROR}AIDER_EFFORT sets the effort of thinking: it needs AIDER_THINKING=on"]
     assert not m.files.exists(HOME / "results") and m.commands.runs == []
 
@@ -517,10 +547,10 @@ def test_a_failing_benchmark_ends_with_its_status_after_the_report() -> None:
     out = run_folder()
     script_run(m, out, run_args(SERVED, "--num-tests", "2"), status=3)
 
-    with pytest.raises(CommandFailed) as failed:
+    with pytest.raises(Reported) as failed:
         aider(m).run(["2"])
 
-    assert failed.value.returncode == 1
+    assert failed.value.exit_code == 1
     assert m.console.texts("warn") == [
         f"{ERROR}benchmark.py exited with 3 (see {out}/benchmark.log); run --run again to continue"
     ]
@@ -559,10 +589,10 @@ def test_run_refusals_are_the_oracles(change: str, message: str) -> None:
     if change == "no-active":
         m.files.remove(HOME / ".active.json")
 
-    with pytest.raises(CommandFailed) as failed:
+    with pytest.raises(Reported) as failed:
         aider(m).run([n])
 
-    assert (failed.value.returncode, failed.value.shown) == (1, True)
+    assert failed.value.exit_code == 1  # the message is already shown
     assert m.console.texts("warn") == [f"{ERROR}{message}"]
     assert not m.files.exists(HOME / "results")
 
@@ -570,10 +600,10 @@ def test_run_refusals_are_the_oracles(change: str, message: str) -> None:
 def test_a_bad_active_json_ends_the_run_with_pythons_last_line() -> None:
     m = serving(meta="[1, 2]")
 
-    with pytest.raises(CommandFailed) as failed:
+    with pytest.raises(Reported) as failed:
         aider(m).run(["2"])
 
-    assert failed.value.returncode == 1
+    assert failed.value.exit_code == 1
     assert m.console.texts("warn") == ["AttributeError: 'list' object has no attribute 'get'"]
 
 
@@ -677,7 +707,7 @@ def test_toolchains_needs_the_image() -> None:
     m.files.add_file(SCRIPT, "#!/bin/bash\n")
     m.commands.answer(["docker", "image", "inspect", IMAGE], "", returncode=1)
 
-    with pytest.raises(CommandFailed):
+    with pytest.raises(Reported):
         aider(m).toolchains()
 
     assert m.console.texts("warn") == [f"{ERROR}run {SCRIPT} --setup first"]
@@ -741,11 +771,11 @@ def test_stats_without_a_folder_reports_the_latest_started_run() -> None:
 def test_stats_needs_a_run() -> None:
     m = machine({"PATH": "/usr/bin"}, which=TOOLS)
 
-    with pytest.raises(CommandFailed):
+    with pytest.raises(Reported):
         aider(m).stats("")
     assert m.console.texts("warn") == [f"{ERROR}no runs yet"]
 
-    with pytest.raises(CommandFailed):
+    with pytest.raises(Reported):
         aider(m).stats(str(HOME / "results" / "x"))
     assert m.console.texts("warn")[-1] == f"{ERROR}{HOME}/results/x holds no run"
 

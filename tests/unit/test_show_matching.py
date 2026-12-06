@@ -58,3 +58,18 @@ def test_the_locks_wrapper_passes_it_on() -> None:
     LockedRunCommands(inner, Environment({"PATH": "/usr/bin"})).run(["x"], log=LOG, show_matching=SHOWN)
 
     assert inner.runs[0].show_matching is SHOWN
+
+
+def test_a_run_whose_lines_are_shown_takes_no_input_text_in_the_dry_run_either() -> None:
+    # One check for the real adapter, the dry run and the fake (check_output_options): a caller that passes input text
+    # with show_matching fails every --dry-run check too, not only a real run (review of Task 23, F5)
+    console = FakeConsole()
+    message = "a run whose lines are shown as they come takes no input text"
+
+    with pytest.raises(ValueError, match=message):
+        check_output_options(LOG, False, Quiet.NONE, show_matching=SHOWN, input="x")
+    for commands in (DryRunCommands(FakeCommands(), console), FakeCommands()):
+        with pytest.raises(ValueError, match=message):
+            commands.run(["cat"], log=LOG, input="x", show_matching=SHOWN)
+    assert console.lines == []  # nothing printed for the refused dry run
+    check_output_options(LOG, False, Quiet.NONE, input="x")  # input text with a log alone is fine

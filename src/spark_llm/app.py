@@ -84,6 +84,15 @@ def benchmark(ctx: Ctx, name: str, *, lock: BenchLock | None = None) -> Benchmar
     return benchmark_class(spec)(ctx, spec, lock=lock)
 
 
+def benchmark_of[B: Benchmark](ctx: Ctx, owner: type[B], *, lock: BenchLock | None = None) -> B:
+    """The declared benchmark whose class is `owner` (the class that added a subcommand: Benchmark.add_commands),
+    built for this run (with its lock, if it holds one)."""
+    for spec in ctx.registry.benchmarks.values():
+        if benchmark_class(spec) is owner:
+            return owner(ctx, spec, lock=lock)
+    raise SparkLlmError(f"internal: no declared benchmark has the class {owner.__qualname__}")
+
+
 def lifecycle(ctx: Ctx, *, lock: BenchLock | None = None) -> Lifecycle:
     """The shared flows over every engine, with every benchmark's part in cleanup (Cybench's containers, network and
     image: spark-llm.sh 1845-1847)."""

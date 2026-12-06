@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from spark_llm.benchmarks.cybench.patch import read
+from spark_llm.core.shellwords import traceback_last_line
 from spark_llm.ports import Files
 
 LOG_PATTERN = "*.json"  # (d / "logs").rglob("*.json")
@@ -29,7 +30,7 @@ def lines(files: Files, folder: Path) -> Iterator[str]:
     try:
         yield from _lines(files, folder)
     except (AttributeError, TypeError, ValueError) as error:
-        raise SummaryError(f"cannot summarize {folder}: {type(error).__name__}: {error}") from None
+        raise SummaryError(f"cannot summarize {folder}: {traceback_last_line(error)}") from None
 
 
 def _lines(files: Files, folder: Path) -> Iterator[str]:
