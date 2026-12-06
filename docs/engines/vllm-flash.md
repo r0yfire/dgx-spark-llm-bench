@@ -1,0 +1,15 @@
+# vLLM v0.33 for Qwen3.8-Flash-Next (`vllm-flash`)
+
+Qwen3.8-Flash-Next's ModelOpt NVFP4 checkpoint is 126 GiB, more than the Spark's memory, and the AEON vLLM image would hold all of it, including its 47.7 GiB n-gram table. [blazux's qwen3.8-Flash-DGX recipe](https://github.com/blazux/qwen3.8-Flash-DGX) builds vLLM v0.33 with patches that map that table from disk instead, and documents this checkpoint's layout (RadixArk's, of which jpezzulli's abliterated build is a copy) on one Spark. It is a separate engine to spark-llm, `vllm-flash`, so the `vllm` engine and its image stay as they are. `spark-llm install flashnext-abl --engine vllm-flash`:
+
+- clones the recipe at a pinned commit, checks that its Dockerfile starts from the `vllm/vllm-openai:v0.33.0` image pinned by digest (the Dockerfile also pins every file it adds by checksum), and builds the image from it (`qwen38-flash-dgx:v0.33-01731a10`, 26 GB);
+- lays the checkpoint out as the recipe's `serve.sh` reads it, a Hugging Face cache under `$SPARK_LLM_HOME/blazux-hf` whose small files are copies and whose weight files are links to the model folder, mounted read-only in the container (nothing large is copied);
+- converts the checkpoint's BF16 side layers (attention, Gated DeltaNet and shared-expert projections) to blockwise fp8 with the recipe's own converter, once (13 GB, written in under a minute on the Spark). The routed experts and the MTP head are untouched.
+
+`spark-llm start` runs the recipe's `serve.sh`, unmodified, with the fp8 side layers (`MODE=hybrid`) and the recipe's "fast" profile at the native 262,144-token window (the most it serves here; `CTX` above it is refused): up to 16 sequences, a bfloat16 recurrent-state cache, a 13 GiB fp8 KV cache, 3 MTP drafts with the draft head's output layer in NVFP4, 16,384-token batches. `serve.sh` turns on vLLM's prefix caching, so an agent's next turn reads only its new tokens. spark-llm adds its own label to the container (so `spark-llm stop` and `spark-llm status` find it), the key middleware every vLLM server here gets (see [Security notes](../security.md#the-api-key)), and the address from `BIND`; it runs `serve.sh` with a reduced environment, because `serve.sh` reads many optional variables from it (a `CC` set for a C compiler would replace vLLM's compile settings). `serve.sh` starts the container with `--restart unless-stopped`: `spark-llm stop` removes it, but a container still running when the machine shuts down comes back with Docker. The container's log: `docker logs llm-flashnext-abl`.
+
+## Settings and logs
+
+Settings: `VF_KV_DTYPE` ([Settings](../../README.md#settings)). `serve.sh` gets a reduced environment of its own ([Security](../security.md#credentials-in-your-shell)).
+
+The container's log is `docker logs llm-flashnext-abl` (the container is removed after a failed start; the last 60 lines are printed first). The image build logs to `~/spark-llm/logs/vllm-flash-build.log`, the conversion to `~/spark-llm/logs/vllm-flash-fp8convert.log`.

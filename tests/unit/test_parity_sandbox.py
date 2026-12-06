@@ -442,7 +442,8 @@ def test_every_uv_run_of_the_gate_loads_no_env_file_and_gets_nothing_injected(tm
 
     assert done.returncode == 0, done.stdout + done.stderr
     runs = [line for line in (tmp_path / "calls").read_text().splitlines() if line.startswith("run ")]
-    assert len(runs) == 7 and all(line.startswith("run --frozen --no-env-file ") for line in runs), runs
+    # ruff check, ruff format, mypy, pytest, no_xfail, the secret scan, the two docs tools, the oracle drift check
+    assert len(runs) == 9 and all(line.startswith("run --frozen --no-env-file ") for line in runs), runs
     seen = (tmp_path / "pytest-env").read_text().splitlines()
     assert [line for line in seen if line.split("=")[0] in INJECTED] == []
     # and every uv run in the script, the Spark part's included

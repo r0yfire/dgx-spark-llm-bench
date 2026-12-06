@@ -1,0 +1,180 @@
+"""Fail when a link in the repository's Markdown files leads nowhere inside the repository.
+
+    uv run python tools/check_links.py [--repo PATH] [FILE ...]
+
+With no FILE it reads every Markdown file (`*.md`) under the repository, outside folders whose name starts with a dot
+(.git, .venv, .pytest_cache). For each inline link or image (`[text](target)`, `![alt](target)`) and each reference
+definition (`[name]: target`) outside code (fenced blocks and inline code spans):
+
+- a target with a scheme (`https:`, `mailto:`) is a link to another site: counted, never fetched;
+- any other target is a path relative to the file (an absolute path is refused) that must name a file or folder
+  inside the repository; with an anchor (`path#name`, or `#name` for the file itself) the file must be Markdown and
+  hold a heading whose GitHub anchor is `name`, or an HTML element with `id="name"` or `name="name"`.
+
+GitHub's heading anchor: the heading's text (inline code, emphasis and links as their text), lower case, every
+character but letters, digits, `-`, `_` and space dropped, each space made `-`; a repeated anchor gets `-1`, `-2`, ...
+Only ATX headings (`#` to `######`) are read.
+
+Exit status 0 when every link inside the repository leads where it says, 1 naming each one that does not (file, line,
+target, why), 2 for a FILE that is not there.
+"""
+
+import argparse
+import re
+import sys
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import unquote
+
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+INLINE_LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*(<[^>]*>|[^\s)]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
+DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)")
+HTML_ID = re.compile(r"""<[a-zA-Z][^>]*?\s(?:id|name)\s*=\s*["']([^"']+)["']""")
+SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+CODE_SPAN = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
+MARKUP_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+
+
+@dataclass(frozen=True)
+class Link:
+    file: Path
+    line: int
+    target: str
+
+
+def prose_lines(text: str) -> Iterator[tuple[int, str]]:
+    """Each line outside fenced code blocks, with its number, its inline code spans blanked out."""
+    fence: str | None = None
+    for number, line in enumerate(text.splitlines(), start=1):
+        opened = FENCE.match(line)
+        if fence is not None:
+            if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence):
+                fence = None
+            continue
+        if opened:
+            fence = opened.group(1)
+            continue
+        yield number, CODE_SPAN.sub(lambda span: " " * len(span.group(0)), line)
+
+
+def slug(heading: str) -> str:
+    """GitHub's anchor for a heading's text (before the -1, -2 of a repeated one)."""
+    text = MARKUP_LINK.sub(r"\1", heading)
+    text = re.sub(r"[^\w\- ]", "", text.lower())
+    return text.replace(" ", "-")
+
+
+def anchors(text: str) -> set[str]:
+    """Every anchor a Markdown file has: its headings' (repeated ones numbered) and its HTML ids and names."""
+    found: set[str] = set()
+    seen: dict[str, int] = {}
+    fence: str | None = None
+    for line in text.splitlines():
+        opened = FENCE.match(line)
+        if fence is not None:
+            if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence):
+                fence = None
+            continue
+        if opened:
+            fence = opened.group(1)
+            continue
+        heading = HEADING.match(line)
+        if heading:
+            base = slug(heading.group(2))
+            count = seen.get(base, 0)
+            seen[base] = count + 1
+            found.add(base if count == 0 else f"{base}-{count}")
+        found.update(HTML_ID.findall(line))
+    return found
+
+
+def links(path: Path, text: str) -> Iterator[Link]:
+    for number, line in prose_lines(text):
+        definition = DEFINITION.match(line)
+        if definition:
+            yield Link(path, number, definition.group(1).strip("<>"))
+            continue
+        for found in INLINE_LINK.finditer(line):
+            yield Link(path, number, found.group(1).strip("<>"))
+
+
+def markdown_files(repo: Path) -> list[Path]:
+    """Every *.md file under `repo`, outside folders whose name starts with a dot, in name order."""
+    return sorted(
+        path
+        for path in repo.rglob("*.md")
+        if path.is_file() and not any(part.startswith(".") for part in path.relative_to(repo).parts[:-1])
+    )
+
+
+def problem(repo: Path, link: Link, texts: dict[Path, str]) -> str | None:
+    """Why `link` (inside the repository) leads nowhere, or None when it leads where it says."""
+    path_part, _, anchor = link.target.partition("#")
+    path_part = unquote(path_part)
+    if path_part.startswith("/"):
+        return "not a relative link"
+    target = (link.file.parent / path_part).resolve() if path_part else link.file.resolve()
+    if not target.is_relative_to(repo.resolve()):
+        return "leads out of the repository"
+    if not target.exists():
+        return "no such file or folder"
+    if not anchor:
+        return None
+    if target.suffix != ".md" or not target.is_file():
+        return "an anchor in a file that is not Markdown cannot be checked"
+    if target not in texts:
+        texts[target] = target.read_text(encoding="utf-8")
+    if unquote(anchor) not in anchors(texts[target]):
+        return f"{target.relative_to(repo.resolve())} has no heading or id '{unquote(anchor)}'"
+    return None
+
+
+def plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1], help="the repository")
+    parser.add_argument("files", nargs="*", help="Markdown files to read, relative to the repository (default: all)")
+    args = parser.parse_args(argv)
+    repo: Path = args.repo
+    if args.files:
+        files = [repo / name for name in args.files]
+        for name, path in zip(args.files, files, strict=True):
+            if not path.is_file():
+                print(f"check_links: no such Markdown file: {name}", file=sys.stderr)
+                return 2
+    else:
+        files = markdown_files(repo)
+
+    texts: dict[Path, str] = {}
+    inside = outside = 0
+    problems: list[str] = []
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        texts[path.resolve()] = text
+        for link in links(path, text):
+            if SCHEME.match(link.target):
+                outside += 1
+                continue
+            inside += 1
+            why = problem(repo, link, texts)
+            if why is not None:
+                problems.append(f"{path.relative_to(repo)}:{link.line}: {link.target}: {why}")
+    for line in problems:
+        print(f"check_links: {line}", file=sys.stderr)
+    if problems:
+        print(f"check_links: {plural(len(problems), 'broken link')} of {inside} inside the repository", file=sys.stderr)
+        return 1
+    print(
+        f"check_links: {plural(len(files), 'Markdown file')}, {plural(inside, 'link')} inside the repository, all "
+        f"found; {outside} to other sites, not fetched"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

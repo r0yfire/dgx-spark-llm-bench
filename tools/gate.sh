@@ -4,7 +4,9 @@
 #   tools/gate.sh [--mac | --spark] [-- <extra pytest args>]
 #
 # The Mac half: uv sync --locked (fails on a stale uv.lock), ruff check, ruff format --check, mypy, the unit
-# tests with coverage, the secret scan, the oracle drift check (tests/oracle/ is the Bash tools at the commit
+# tests with coverage, the secret scan, the docs (tools/check_links.py: links inside the repository lead somewhere;
+# tools/readme_numbers.py: every table row and number of the README at ORACLE_COMMIT is in README.md or docs/; no em
+# dash in README.md, docs, CONTRIBUTING.md or CHANGELOG.md), the oracle drift check (tests/oracle/ is the Bash tools at the commit
 # ORACLE_COMMIT names, and origin/main holds the same Bash tools; never fetched).
 # The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, holding the benchmark lock
 # ~/spark-llm/.bench.lock, installs the locked environment on a uv-managed CPython (the version in .python-version;
@@ -177,6 +179,18 @@ scan_literals() {
   fi
 }
 
+# no_em_dash: grep -rn for an em dash (U+2014, written as its UTF-8 bytes) in the docs: status 0 when it finds none, 1
+# when it finds one (each printed as file:line:text) or cannot read a doc (grep's status 2: a doc missing).
+no_em_dash() {
+  local status=0
+  grep -rn $'\xe2\x80\x94' README.md docs CONTRIBUTING.md CHANGELOG.md || status=$?
+  case $status in
+    1) return 0 ;;
+    0) echo "gate: the lines above hold an em dash: use a colon, a comma or parentheses" >&2 ;;
+  esac
+  return 1
+}
+
 mac_half() {
   # Nothing of the caller's environment adds to the unit run (as on the Spark: gate_remote).
   drop_injected_env
@@ -199,6 +213,11 @@ mac_half() {
   step "the tests ran (tools/no_xfail.py --ran-only)" \
     "${run[@]}" python -I tools/no_xfail.py tests "$report" 0 --ran-only
   step "secret scan" "${run[@]}" python tools/secret_scan.py --literals-file "$GATE_LITERALS"
+  # The docs: every link inside the repository leads somewhere, every table row and number of the README at
+  # ORACLE_COMMIT (the Bash tool's results) is in README.md or docs/, and no doc holds an em dash.
+  step "links (tools/check_links.py)" "${run[@]}" python -I tools/check_links.py
+  step "README numbers (tools/readme_numbers.py)" "${run[@]}" python -I tools/readme_numbers.py
+  step "no em dash in README.md, docs, CONTRIBUTING.md and CHANGELOG.md" no_em_dash
   # Offline: tests/oracle/ against the files at ORACLE_COMMIT, and those against origin/main's Bash tools as origin/main
   # already is here (fetch first to compare with GitHub's main), followed along its own commits; the wrappers are never
   # compared.

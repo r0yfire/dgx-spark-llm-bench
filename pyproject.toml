@@ -26,7 +26,9 @@ dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6", "mypy>=2.4.1"]
 [tool.ruff]
 line-length = 120
 target-version = "py315"
-# The existing standalone scripts keep their form; they are not part of the package yet.
+# The Bash tool's standalone scripts keep their form, byte for byte, wherever they are: the package's copies
+# (src/spark_llm/benchmarks/speed/speedtest.py, src/spark_llm/core/data/auth-proxy.py), which it runs as programs, and
+# the oracle's (tests/oracle/).
 extend-exclude = ["speedtest.py", "auth-proxy.py"]
 
 [tool.ruff.lint]
