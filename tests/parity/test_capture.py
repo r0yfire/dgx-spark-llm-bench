@@ -483,14 +483,16 @@ def test_the_plan_reads_every_path_the_oracle_names(oracle_runs: list) -> None:
 def test_a_recorded_scenario_runs_every_action_with_its_owner(recorded: tuple[Path, Path]) -> None:
     found = cases.recorded_cases(RECORDED)
     ids = {case.id for case in found}
-    assert len(ids) == len(found) == 99
+    assert len(ids) == len(found) == 101
+    serving = cases._serving(RECORDED)  # the menu's number of the build the recording's .active names
     assert f"{RECORDED}-default-list-real-en_US.UTF-8" in ids
     for model, engine in cases.BUILDS:
         for action in ("start", "install"):
             for mode in ("real", "dry"):
                 assert f"{RECORDED}-default-{action}-{model}-{engine}-{mode}-en_US.UTF-8" in ids
     actions = {case.action for case in found}
-    assert actions >= {"status", "stop", "cleanup", "speed", "parity", "cybench-setup", "cybench-run", "aider-run"}
+    assert actions >= {"status", "stop", "cleanup", "speed", "parity", "cybench-setup", "cybench-run", "aider-run",
+                       "menu"}  # fmt: skip
     landed_builds = ["qwen27b-abl-tensorfold", "qwen27b-abl-vllm", "qwen27b-tensorfold", "qwen27b-vllm",
                      "cybertiel-polystrata", "cybertiel-llamacpp", "cybertiel-q8-polystrata", "cybertiel-q8-llamacpp",
                      "flashnext-polystrata", "flashnext-llamacpp", "flashnext-abl-polystrata", "flashnext-abl-llamacpp",
@@ -517,5 +519,7 @@ def test_a_recorded_scenario_runs_every_action_with_its_owner(recorded: tuple[Pa
         f"{RECORDED}-default-aider-run-2-real-en_US.UTF-8",
         f"{RECORDED}-default-aider-toolchains-real-en_US.UTF-8",
         f"{RECORDED}-default-aider-stats-real-en_US.UTF-8",
+        f"{RECORDED}-default-menu-t-real-en_US.UTF-8",
+        f"{RECORDED}-default-menu-{serving}-dry-en_US.UTF-8",
     ]  # fmt: skip
     assert [case.id for case in found if case.owner not in cases.LANDED] == []  # every owner has landed (Task 23)

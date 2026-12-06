@@ -8,11 +8,12 @@ import os
 import signal
 import sys
 import tempfile
+import traceback
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from spark_llm import __version__, app, pins
+from spark_llm import __version__, app, menu, pins
 from spark_llm.adapters import (
     DryRunCommands,
     DryRunFiles,
@@ -99,7 +100,12 @@ def build_parser() -> argparse.ArgumentParser:
     --engine E`). Each declared benchmark adds its own (Benchmark.add_commands, in registry order), after status and
     before cleanup."""
     parser = _Parser(
-        prog=PROG, description="Install, serve, benchmark and clean up open-weight models on an NVIDIA DGX Spark."
+        prog=PROG,
+        description=(
+            "Install, serve, benchmark and clean up open-weight models on an NVIDIA DGX Spark. With no command, it "
+            "opens the interactive menu: every build by number (a number installs what a start of it needs, then "
+            "starts it) and a letter for each other action."
+        ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("-y", "--yes", action="store_true", help="no confirmations")
@@ -129,16 +135,19 @@ def build_parser() -> argparse.ArgumentParser:
     pin_commands = pinned.add_subparsers(dest="pins_command", metavar="COMMAND", required=True)
     pin_commands.add_parser(
         "check",
-        help="report, for every pin, whether upstream has something newer (exit 1 when anything is outdated)",
+        help=(
+            "report, for every pin, whether upstream has something newer (exit 0 when every pin it follows is current, "
+            "1 when one is outdated, 3 when none is but one could not be looked up, 2 on a usage error)"
+        ),
         description=(
             "For every pin in the model, engine and benchmark files and tools.toml, ask upstream what it follows "
             "holds now (the Hugging Face revision API, with HF_TOKEN when set; image registries; git ls-remote, run "
-            "in a temporary folder with no git configuration; GitHub releases; PyPI) and print one line per pin, "
-            "current, outdated with the newer value, held (its file says it must not move: what upstream has and "
-            "why), or unknown, then the counts of each kind. It only reads: no GPU, no Docker, no state folder. Exit "
-            "status 0 when every pin it follows is current, 1 when one is outdated, 3 when none is outdated but one "
-            "could not be looked up (offline, a gated repo without HF_TOKEN); a held pin never counts. A usage error "
-            "is 2, and any other error 1."
+            "in a temporary folder with no git configuration and no .netrc; GitHub releases; PyPI) and print one "
+            "line per pin, current, outdated with the newer value, held (its file says it must not move: what "
+            "upstream has and why), or unknown, then the counts of each kind. It only reads: no GPU, no Docker, no "
+            "state folder. Exit status 0 when every pin it follows is current, 1 when one is outdated, 3 when none "
+            "is outdated but one could not be looked up (offline, a gated repo without HF_TOKEN); a held pin never "
+            "counts. A usage error is 2, and any other error 1."
         ),
         epilog=(
             "Bumping a pin stays a manual edit, followed by the checks for that build. An image pin bumped needs its "
@@ -243,12 +252,36 @@ def _pins_check(args: argparse.Namespace) -> int:
     return pins.exit_status(statuses)
 
 
+def _menu(args: argparse.Namespace) -> int:
+    """No command: the interactive menu (menu.py; the oracle's `case "$ACTION" in "") menu`). Each action it picks is
+    a run of the command line of its own (_again), as the oracle's `self` runs the script again, with the global
+    options passed on: --yes and --dry-run, as `self` passes them, and --no-wait."""
+    ctx, _ = _context(args)
+    options = (("--yes", args.yes), ("--dry-run", args.dry_run), ("--no-wait", args.no_wait))
+    passed = [option for option, given in options if given]
+    return menu.menu(ctx, app.engines(ctx), lambda argv: _again(args, [*passed, *argv]))
+
+
+def _again(args: argparse.Namespace, arguments: list[str]) -> int:
+    """A run of the command line `arguments` inside this one (a menu's action), on the same environment and adapters'
+    factory: its errors shown and its exit status returned as main returns them. An exception it does not expect (a
+    bug) ends that run as it would end a process of its own, its traceback on stderr and status 1, and the menu goes
+    on, as the oracle's menu goes on after a child that failed any way. Ctrl-C goes on up: it ends the menu too, as
+    bash ends a script whose child died of SIGINT."""
+    try:
+        return _run(arguments, args.env, args.ports)
+    except Exception:
+        traceback.print_exc()
+        sys.stderr.flush()
+        return 1
+
+
 def _dispatch(args: argparse.Namespace) -> int:
     if getattr(args, "step", None) is not None:  # a benchmark's own subcommand
         return _benchmark(args)
     handler: Handler | None = getattr(args, "handler", None)
-    if handler is None:
-        raise UsageError(f"no command given (see {PROG} --help)")
+    if handler is None:  # no command
+        return _menu(args)
     return handler(args)
 
 
@@ -276,6 +309,20 @@ def main(
     `args.ports`. Ctrl-C ends the process by SIGINT, with nothing printed (_raise_sigint)."""
     _set_collation(env)
     arguments = sys.argv[1:] if argv is None else list(argv)
+    try:
+        return _run(arguments, os.environ if env is None else env, real_ports if ports is None else ports)
+    except KeyboardInterrupt:
+        # Ctrl-C, once what the run holds is let go on the way out (the lock's `finally`; a program it runs finishes
+        # its own SIGINT first: Commands): no traceback and no message, as the oracle prints nothing beyond the
+        # terminal's ^C, and the process ends by SIGINT so a calling shell sees what it sees for bash (checkpoint 4,
+        # F7); 130 (128 + SIGINT) only where the signal cannot end it.
+        _raise_sigint()
+        return 130
+
+
+def _run(arguments: list[str], env: Mapping[str, str], ports: PortsFactory) -> int:
+    """One run of the command line `arguments`: parsed, dispatched, and the error that ends it turned into its exit
+    status and its one message. Ctrl-C (KeyboardInterrupt) is the caller's: main's, which ends the process."""
     parser = build_parser()
     try:
         try:
@@ -283,8 +330,8 @@ def main(
         except SystemExit as exc:  # --help and --version, which print and end the parse
             return exc.code if isinstance(exc.code, int) else 0
         args.argv = arguments
-        args.env = os.environ if env is None else env
-        args.ports = real_ports if ports is None else ports
+        args.env = env
+        args.ports = ports
         return _dispatch(args)
     except CommandFailed as exc:
         # A failed program ends the run as `set -e` ends the oracle: with its own status and only its own message,
@@ -304,13 +351,6 @@ def main(
         # traceback (the wording is the package's: differences.toml, file-error-message).
         print(f"error: {_os_error_text(exc)}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        # Ctrl-C, once what the run holds is let go on the way out (the lock's `finally`; a program it runs finishes
-        # its own SIGINT first: Commands): no traceback and no message, as the oracle prints nothing beyond the
-        # terminal's ^C, and the process ends by SIGINT so a calling shell sees what it sees for bash (checkpoint 4,
-        # F7); 130 (128 + SIGINT) only where the signal cannot end it.
-        _raise_sigint()
-        return 130
 
 
 def _raise_sigint() -> None:

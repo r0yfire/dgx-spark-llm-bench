@@ -15,6 +15,7 @@ import dataclasses
 import fnmatch
 import functools
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -42,7 +43,8 @@ TASKS: dict[int, str] = {
     23: "aider",
     26: "the menu",
 }
-LANDED: frozenset[int] = frozenset({5, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23})  # add a task's number when it lands
+# add a task's number when it lands
+LANDED: frozenset[int] = frozenset({5, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26})
 
 ENGINE_TASK = {
     "llamacpp": 13,
@@ -108,8 +110,9 @@ def is_invalid(name: str, value: str) -> bool:
 @dataclass(frozen=True)
 class Case:
     scenario: str
-    action: str  # list status stop start install cleanup, or eval (harness tests only: a Bash snippet)
-    args: tuple[str, ...] = ()  # model and engine (install, start), the level (cleanup), the snippet (eval)
+    action: str  # list status stop start install cleanup menu ..., or eval (harness tests only: a Bash snippet)
+    # model and engine (install, start), the level (cleanup; none: it asks), the lines typed (menu), the snippet (eval)
+    args: tuple[str, ...] = ()
     env: Mapping[str, str] = field(default_factory=dict)
     variant: str = "default"
     locale: str = "en_US.UTF-8"
@@ -123,6 +126,7 @@ class Case:
     xtrace: bool = (
         False  # the oracle runs under `set -x` into <case folder>/xtrace (test_capture.py; not a parity case)
     )
+    runs: tuple[str, ...] = ()  # a menu case: the actions its choices run (menu_case)
 
     def __hash__(self) -> int:
         return hash(self.id)
@@ -152,6 +156,12 @@ class Case:
         """Which oracle script runs the case: spark-llm.sh (its functions) or aider-polyglot.sh (the whole script)."""
         return "aider" if self.action.startswith("aider-") else "spark-llm"
 
+    @property
+    def actions(self) -> tuple[str, ...]:
+        """The actions the case runs, which scope the intentional differences (compare.applies): its own, or a menu
+        case's, those its choices run."""
+        return self.runs if self.action == "menu" else (self.action,)
+
     def bash_call(self) -> list[str]:
         """The oracle function and its arguments (aider-polyglot.sh: the script's own command line)."""
         if self.oracle == "aider":
@@ -168,14 +178,18 @@ class Case:
             "cybench-setup": ["cybench_setup"],
             "cybench-run": ["cybench_run", *self.args],
             "cybench-summary": ["cybench_summary", *self.args],
+            "menu": ["menu"],  # what it reads is the case's input
             "eval": ["eval", *self.args],
         }
         return calls[self.action]
 
     def package_argv(self) -> list[str]:
         """The package's command line for the action (the design's `spark-llm` commands; the global options first)."""
-        flags = (["--dry-run"] if self.dry_run else []) + (["--yes"] if self.yes and self.action == "cleanup" else [])
+        yes = self.yes and self.action in ("cleanup", "menu")  # the runs that can ask to confirm (the menu: cleanup)
+        flags = (["--dry-run"] if self.dry_run else []) + (["--yes"] if yes else [])
         match self.action:
+            case "menu":  # no command
+                return flags
             case "start" | "install":
                 model, engine = self.args
                 return [*flags, self.action, model, "--engine", engine]
@@ -205,7 +219,7 @@ class Case:
         if self.action in ("start", "install"):
             return f"{self.action} of {self.args[0]} on {self.args[1]}"
         if self.action == "cleanup":
-            return f"cleanup {self.args[0]}"
+            return f"cleanup {self.args[0]}" if self.args else "cleanup without a level"
         return self.action
 
 
@@ -276,6 +290,19 @@ def _refused_before_the_engine(case: Case) -> bool:
     )
 
 
+LEVEL_ANSWERS = {"1": "stop", "2": "containers", "3": "weights", "4": "all"}  # cleanup's prompt (spark-llm.sh 1831)
+
+
+def _cleanup_answers(case: Case) -> tuple[str | None, str]:
+    """A cleanup's level and the input its confirmation reads: the level given, or (none given: its prompt,
+    spark-llm.sh 1826-1832) the one the input's first line picks, None when it picks none (the prompt returns) or
+    has no newline (`read` fails there, and set -e ends the run), and the rest of the input."""
+    if case.args:
+        return case.args[0], case.input
+    first, newline, rest = case.input.partition("\n")
+    return (LEVEL_ANSWERS.get(first.strip(" \t")) if newline else None), rest
+
+
 def _confirms(answer: str) -> bool:
     """Whether the case's input answers confirm's `[y/N]` with yes: its first line, without the spaces and tabs
     `read -r -p` trims at both ends, is `y` or `Y` (`[[ "$a" =~ ^[Yy]$ ]]`), whether or not a newline ends it."""
@@ -307,14 +334,16 @@ def owner(case: Case) -> int:
             needed.add(13)
         case "start" | "install":
             needed |= {13, ENGINE_TASK[case.args[1]], *(ENGINE_TASK[e] for e in _engines_running(case))}
-        case "cleanup" if not case.yes and not _confirms(case.input):
+        case "cleanup" if _cleanup_answers(case)[0] is None:
+            needed.add(13)  # no level read: its prompt only (1826-1832)
+        case "cleanup" if not case.yes and not _confirms(_cleanup_answers(case)[1]):
             needed.add(13)  # no --yes and no `y`: `aborted` before anything is stopped (1841)
         case "cleanup" if not case.dry_run and _port_stays_busy(case):
             # stop_all ends the run waiting for PORT (1481-1482) before any level's own removals
             needed |= {13, *(ENGINE_TASK[e] for e in _engines_running(case))}
         case "cleanup":
             needed |= {13, *(ENGINE_TASK[e] for e in _engines_running(case))}
-            if case.args[0] != "stop":
+            if _cleanup_answers(case)[0] != "stop":
                 needed.add(22)
         case "speed" | "parity":
             needed |= {12, 21}
@@ -322,6 +351,8 @@ def owner(case: Case) -> int:
             needed |= {9, 12, 22}
         case "aider-setup" | "aider-run" | "aider-toolchains" | "aider-stats":
             needed |= {9, 12, 23}
+        case "menu":  # whatever its choices run, it needs the menu, the last task
+            needed.add(26)
         case _:
             raise ValueError(f"no owner for {case.action}")
     return max(needed)
@@ -525,6 +556,83 @@ ACTIVE = tuple(
 )
 
 
+# ---------------------------------------------------------------- the menu (Task 26)
+
+# What each letter at the menu's prompt runs (spark-llm.sh 1881-1882); a build's number installs what is missing and
+# starts it (1876-1880).
+MENU_LETTERS = {"s": "stop", "t": "status", "p": "speed", "c": "cybench-setup", "r": "cybench-run", "x": "cleanup"}
+
+
+def _menu_runs(choice: str) -> tuple[str, ...]:
+    if choice in MENU_LETTERS:
+        return (MENU_LETTERS[choice],)
+    if re.fullmatch(r"[0-9]+", choice) and 1 <= int(choice) <= len(BUILDS):
+        return ("install", "start")
+    return ()
+
+
+def menu_case(scenario: str, *steps: tuple[str, ...], **more: object) -> Case:
+    """A case of the interactive menu (action `menu`): each step is a choice typed at its prompt and then the lines its
+    action's own prompts read (cleanup's level, a confirmation), each line ended by a newline; the input ends after
+    the last one (the menu then ends, status 0). The lines are its arguments (they name it); `runs`, the actions its
+    choices run, scope the intentional differences (Case.actions)."""
+    lines = tuple(line for step in steps for line in step)
+    runs = tuple(dict.fromkeys(action for step in steps for action in _menu_runs(step[0])))
+    text = "".join(f"{line}\n" for line in lines)
+    return Case(scenario=scenario, action="menu", args=lines, input=text, runs=runs, **more)  # type: ignore[arg-type]
+
+
+TF_SHA_WRONG = {"TF_SHA256": "ab" * 32}  # TensorFold's install refuses its tarball (as the tf-sha-wrong variant)
+
+
+def _menu() -> list[Case]:
+    """The menu as the oracle runs it, each action a new run of the script (harness.py, the SELF wrapper): every
+    letter, a build's number on a machine that has the build (a start only), on one that misses its image (an install,
+    then the start), with an install that fails (no start) and with a start that fails, each failure returning to the
+    menu; in real runs and dry runs, with --yes and without; and what is no choice."""
+    running = "bash-server-running"
+    return [
+        menu_case("installed", ("t",), ("q",)),
+        menu_case("installed", ("s",)),  # then the input ends
+        menu_case(running, ("t",), ("s",), ("t",)),
+        menu_case("installed", ("6",)),  # cybertiel on llama.cpp (Docker)
+        menu_case("installed", ("6",), dry_run=True),
+        menu_case("installed", ("14",), ("t",)),  # flashnext-abl on veloGB10 (native, behind its key proxy)
+        menu_case("installed", ("14",), dry_run=True),
+        menu_case("image-missing", ("6",)),
+        menu_case("image-missing", ("6",), dry_run=True),
+        menu_case("empty-home", ("13",), ("Q",), variant="tf-sha-wrong", env=TF_SHA_WRONG),  # its install fails
+        menu_case("installed", ("6",), ("q",), variant="bind-invalid", env={"BIND": "localhost"}),  # its start fails
+        menu_case("installed", ("p",)),  # no model runs: the speed test fails
+        menu_case(running, ("p",)),
+        menu_case("installed", ("c",)),
+        menu_case(running, ("r",)),
+        menu_case("installed", ("x", "1")),
+        menu_case("installed", ("x", "3", "n"), ("q",), yes=False),
+        menu_case("installed", ("x", "4"), dry_run=True),
+        menu_case("installed", ("x",)),  # the level prompt finds the end of the input: cleanup fails
+        menu_case("installed", ("0",), ("20",), ("abc",), ("",), ("1a",), ("S",), ("Q",), locale="C"),
+    ]
+
+
+def _cleanup_prompts() -> list[Case]:
+    """cleanup without a level, on its own (its prompt, spark-llm.sh 1826-1832): each level, a dry run, no level, the
+    end of the input, and a level not confirmed."""
+    answers = (
+        ("1\n", "stop", {}),
+        ("2\n", "containers", {}),
+        ("3\n", "weights", {"dry_run": True}),
+        ("4\n", "all", {"dry_run": True}),
+        ("5\n", "none", {}),
+        ("", "eof", {}),
+        ("3\nn\n", "weights-not-confirmed", {"yes": False}),
+    )
+    return [
+        Case(scenario="installed", action="cleanup", input=text, variant=f"level-prompt-{name}", **more)  # type: ignore[arg-type]
+        for text, name, more in answers
+    ]
+
+
 NEEDLE = {"SPEED_NEEDLE": "200000"}  # the needle variant: a long-context check after the cases
 
 
@@ -614,7 +722,8 @@ def recorded_cases(name: str) -> list[Case]:
     every build's start and install, each cleanup level (all of them real and dry run where the oracle has both),
     speed, its needle and parity on the model it serves, Cybench's setup and a one-task run, Aider's setup, a
     two-exercise run, the toolchain check and the stats of its latest run. They run in the machine's own environment as
-    recorded, its locale (LANG) included; the owners are the same as on any scenario."""
+    recorded, its locale (LANG) included; the owners are the same as on any scenario. And the menu: its status, and a
+    dry run of the number of the build the machine serves."""
     more = recorded_settings(name)
     found = [Case(scenario=name, action="list", **more), Case(scenario=name, action="status", **more)]  # type: ignore[arg-type]
     found += [Case(scenario=name, action="stop", dry_run=dry, **more) for dry in (False, True)]  # type: ignore[arg-type]
@@ -629,7 +738,18 @@ def recorded_cases(name: str) -> list[Case]:
         Case(scenario=name, action=action, args=args, **more)  # type: ignore[arg-type]
         for action, args in (("aider-setup", ()), ("aider-run", ("2",)), ("aider-toolchains", ()), ("aider-stats", ()))
     ]
+    # the menu: the status, and a dry run of the number of the build the machine serves
+    serving = _serving(name)
+    found += [menu_case(name, ("t",), **more), menu_case(name, (str(serving),), dry_run=True, **more)]
     return found
+
+
+def _serving(name: str) -> int:
+    """The number at the menu of the build a recorded scenario's .active names (its first build when none)."""
+    scenario = scenarios.load(name)
+    active = next((entry.content for entry in scenario.tree if entry.path == "{BASE}/.active"), None)
+    words = (active or "").split()
+    return next((number for number, build in enumerate(BUILDS, 1) if list(build) == words[:2]), 1)
 
 
 @functools.cache
@@ -657,7 +777,9 @@ def all_cases() -> tuple[Case, ...]:
         for level in ("stop", "containers", "weights", "all"):
             found += [Case(scenario=name, action="cleanup", args=(level,), dry_run=dry) for dry in (False, True)]
     found.append(Case(scenario="installed", action="cleanup", args=("weights",), yes=False))
+    found += _cleanup_prompts()
     found += _benchmarks()
+    found += _menu()
     for variant in VARIANTS:
         for build in _matching_builds(variant.builds):
             for action in variant.actions:

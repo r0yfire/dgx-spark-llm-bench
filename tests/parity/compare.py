@@ -280,24 +280,27 @@ def _matches(record: Mapping[str, object], spec: Mapping[str, object]) -> bool:
 
 
 class Scope(Protocol):
-    """What a difference's scope is checked against: the case's action and mode (cases.Case)."""
+    """What a difference's scope is checked against: the actions the case runs (its own action; a menu case's, those
+    its choices run) and its mode (cases.Case)."""
 
     @property
-    def action(self) -> str: ...
+    def actions(self) -> tuple[str, ...]: ...
 
     @property
     def dry_run(self) -> bool: ...
 
 
 def applies(tolerates: Mapping[str, Any], case: Scope | None) -> bool:
-    """Whether a difference's tolerances apply to `case`: always, unless it names `actions` (the case's action must be
-    one of them) or `dry_run` (the case's mode must be it). A scoped difference applies to no run without a case."""
+    """Whether a difference's tolerances apply to `case`: always, unless it names `actions` (one of the actions the case
+    runs must be one of them: a menu case runs those its choices pick, each a run of its own) or `dry_run` (the case's
+    mode must be it). A scoped difference applies to no run without a case."""
     actions, dry_run = tolerates.get("actions"), tolerates.get("dry_run")
     if actions is None and dry_run is None:
         return True
     if case is None:
         return False
-    return (actions is None or case.action in actions) and (dry_run is None or case.dry_run == dry_run)
+    runs = actions is None or any(action in actions for action in case.actions)
+    return runs and (dry_run is None or case.dry_run == dry_run)
 
 
 def tolerate(

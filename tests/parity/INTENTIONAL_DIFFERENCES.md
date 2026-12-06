@@ -255,3 +255,9 @@ Tolerated, on the package side, only in `install`, `start`, `cleanup` and `cyben
 The Bash tool installs the latest Hugging Face CLI (`pip install -q -U huggingface_hub[cli]` into the state folder's venv) and ninja (into PolyStrata's venv); the package installs the versions on the Spark (tools.toml): `huggingface_hub[cli]==<version>` and `ninja==<version>`. Tolerated: on the package's side, in an install only, those exact requirements of a pip install (a run, or a dry run's line); another version is reported.
 
 Tolerated, on the package side, only in `install` cases: `pins {"requirement": "huggingface_hub[cli]", "tool": "huggingface_hub"}`; `pins {"requirement": "ninja", "tool": "ninja"}`.
+
+## menu-number-leading-zero
+
+The menu reads a build's number as the decimal number typed. The oracle checks it with `[ "$c" -ge 1 ]` and `-le` (decimal) and then picks the build with `${MODELS[$((c-1))]}`, whose arithmetic reads a number with a leading zero as octal: `010` passes as 10 and starts the 8th build, and `08` or `09` passes and then fails as an octal number (`value too great for base`), which ends the menu. The package starts the 10th build for `010` and the 8th for `08` (menu.py; tests/unit/test_menu.py runs `010` on both). Nothing is tolerated: no case types a number with a leading zero.
+
+Tolerated: nothing (the cases avoid it).

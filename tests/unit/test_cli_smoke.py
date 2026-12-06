@@ -2,6 +2,7 @@
 
 import argparse
 import locale
+import re
 import runpy
 import sys
 
@@ -19,11 +20,6 @@ def test_version_flag_prints_version(capsys: pytest.CaptureFixture[str]) -> None
 def test_unknown_command_is_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["no-such-command"]) == 2
     assert "no-such-command" in capsys.readouterr().err
-
-
-def test_no_command_is_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main([]) == 2
-    assert capsys.readouterr().err.startswith("error: ")
 
 
 def test_spark_llm_error_prints_error_and_exits_1(
@@ -60,6 +56,26 @@ def test_command_failed_says_whether_its_stderr_was_shown() -> None:
     # From a query's result: captured, nobody saw it. From run: already where Bash sends it.
     assert CommandFailed(["docker", "pull", "img"], 1, "denied\n").shown is False
     assert CommandFailed(["nope"], 127, "nope: command not found\n", shown=True).shown is True
+
+
+# The design's command line (design.md, Command line): each command, and the commands under it.
+COMMANDS = {
+    (): ["list", "install", "start", "stop", "status", "speed", "parity", "cybench", "aider", "cleanup", "pins"],
+    ("cybench",): ["setup", "run", "summary"],
+    ("aider",): ["setup", "run", "toolchains", "stats"],
+    ("pins",): ["check"],
+}
+
+
+def test_help_lists_every_command(capsys: pytest.CaptureFixture[str]) -> None:
+    # every command of the design's command line, in each listing, and no other; with no command, the menu
+    # (test_no_command_is_usage_error, Task 1's placeholder, is gone: test_cli_menu.test_no_command_opens_the_menu)
+    for parents, names in COMMANDS.items():
+        assert cli.main([*parents, "--help"], env={}) == 0
+        shown = capsys.readouterr().out
+        assert sorted(re.findall(r"^    (\S+)", shown, re.MULTILINE)) == sorted(names), parents
+        if not parents:
+            assert "With no command, it opens the interactive menu" in " ".join(shown.split())
 
 
 def test_module_entry_point_prints_version(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

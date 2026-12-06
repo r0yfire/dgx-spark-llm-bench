@@ -48,8 +48,9 @@ RECIPE = AllowList(names=_SHELL, prefixes=("LC_", "DOCKER_"))
 # What `pins check`'s `git ls-remote` gets (not the oracle's: a lookup of the package's own): the shell's, the proxy
 # and certificate settings a network may need, and nothing else (no HF_TOKEN, no cloud key, no GIT_DIR). lookup_env adds
 # what makes the lookup anonymous, as pins check's HTTP requests are: no git configuration of the user's, the system's
-# or a repository's (so no credential helper, no extra header and no `insteadOf` turning the URL into another) and no
-# prompt, so a repository that asks for credentials fails at once.
+# or a repository's (so no credential helper, no extra header and no `insteadOf` turning the URL into another), no
+# .netrc (git's HTTP transport lets libcurl answer a 401 with the login $HOME/.netrc names, so HOME is the lookup's own
+# empty folder) and no prompt, so a repository that asks for credentials fails at once.
 LOOKUP = AllowList(
     names=_SHELL
     | {"http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"}
@@ -66,10 +67,11 @@ def native_env(source: Mapping[str, str], **extra: str) -> Environment:
 def lookup_env(source: Mapping[str, str], *, folder: Path) -> Environment:
     """`git ls-remote`'s environment for pins check, run in `folder` (an empty folder of its own): `source` reduced to
     LOOKUP, reading no git configuration (the global one is /dev/null, the system one skipped, and no repository's:
-    git looks for a repository in `folder` only, never in a folder above it, GIT_CEILING_DIRECTORIES) and never
-    prompting."""
+    git looks for a repository in `folder` only, never in a folder above it, GIT_CEILING_DIRECTORIES), no .netrc (HOME
+    is `folder`: libcurl reads $HOME/.netrc, and the account's own home when HOME is unset) and never prompting."""
     return LOOKUP.apply(
         source,
+        HOME=str(folder),
         GIT_TERMINAL_PROMPT="0",
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL="/dev/null",

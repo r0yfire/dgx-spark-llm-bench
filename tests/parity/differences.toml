@@ -11,7 +11,8 @@
 #                  back to the oracle's unpinned form in argv, output and the named files (compare.resolve_pin)
 # An entry with none of them tolerates nothing: it documents a difference the cases avoid, and says how. Two optional
 # keys scope what an entry tolerates to the cases its reason names (compare.applies; without them, every case):
-#   actions        the case actions it applies to (cases.Case.action: start, install, stop, aider-run, ...)
+#   actions        the case actions it applies to (cases.Case.actions: start, install, stop, aider-run, ...; a menu
+#                  case's, the actions its choices run)
 #   dry_run        true: dry runs only; false: real runs only
 # Any other key (a misspelt scope would widen a tolerance to every case) is refused when the file is loaded
 # (compare.differences), as is a scope of the wrong type.
@@ -585,3 +586,13 @@ pins = [
   { tool = "huggingface_hub", requirement = "huggingface_hub[cli]" },
   { tool = "ninja", requirement = "ninja" },
 ]
+
+[[difference]]
+id = "menu-number-leading-zero"
+reason = """The menu reads a build's number as the decimal number typed. The oracle checks it with `[ "$c" -ge 1 ]` \
+and `-le` (decimal) and then picks the build with `${MODELS[$((c-1))]}`, whose arithmetic reads a number with a \
+leading zero as octal: `010` passes as 10 and starts the 8th build, and `08` or `09` passes and then fails as an \
+octal number (`value too great for base`), which ends the menu. The package starts the 10th build for `010` and the \
+8th for `08` (menu.py; tests/unit/test_menu.py runs `010` on both). Nothing is tolerated: no case types a number with a \
+leading zero."""
+[difference.tolerates]

@@ -202,20 +202,45 @@ def oracle_definitions() -> str:
     return text[: text.index(ARGS_MARKER)].replace(NVCC_LINE, "nvcc=$PARITY_MACHINE/usr/local/cuda/bin/nvcc;") + "\n"
 
 
+@functools.cache
+def oracle_arguments() -> str:
+    """The oracle's argument parser, from its marker to its end: what a new run of the script runs after the
+    definitions (bash_runner.sh parity_cli)."""
+    text = ORACLE.read_text()
+    return text[text.index(ARGS_MARKER) :]
+
+
+def self_wrapper(root: Path) -> str:
+    """The oracle's SELF in a case (bash_runner.sh): the menu's `self` runs `"$BASH" "$SELF" [--yes] [--dry-run]
+    ARGS...`, a new run of the whole script outside the runner's overrides (the launch recorder, the clock, the
+    unlisted-command handler); this runs it through the runner instead, on the same case folder."""
+    return (
+        "# The oracle's SELF in a parity case (harness.self_wrapper): a new run of the script, through bash_runner.sh\n"
+        f'exec {BASH} {shlex.quote(str(RUNNER))} {shlex.quote(str(root))} parity_cli "$@"\n'
+    )
+
+
 def _runner_conf(case: Case, root: Path) -> str:
-    """spark-llm.sh runs as its functions (its definitions, then one function); aider-polyglot.sh as the whole script,
-    with its own argument parser (it has no menu and nothing to override but what every run gets)."""
+    """spark-llm.sh runs as its functions (its definitions, then one function; a new run of it, from the menu, as its
+    argument parser through SELF); aider-polyglot.sh as the whole script, with its own argument parser (it has no menu
+    and nothing to override but what every run gets)."""
     definitions = root / "oracle-definitions.sh"
+    arguments = root / "oracle-arguments.sh"
+    wrapper = root / "oracle-self.sh"
     if case.oracle == "aider":
         oracle, mode = world.AIDER, "script"
     else:
         oracle, mode = ORACLE, "functions"
         definitions.write_text(oracle_definitions())
+        arguments.write_text(oracle_arguments())
+        wrapper.write_text(self_wrapper(root))
     return (
         f"PARITY_MODE={mode}\n"
         f"PARITY_ORACLE={shlex.quote(str(oracle))}\n"
         f"PARITY_ORACLE_DIR={shlex.quote(str(oracle.parent))}\n"
         f"PARITY_DEFS={shlex.quote(str(definitions))}\n"
+        f"PARITY_ARGS={shlex.quote(str(arguments))}\n"
+        f"PARITY_SELF={shlex.quote(str(wrapper))}\n"
         f"PARITY_DRY={1 if case.dry_run else 0}\n"
         f"PARITY_YES={1 if case.yes else 0}\n"
         f"PARITY_PY={shlex.quote(sys.executable)}\n"

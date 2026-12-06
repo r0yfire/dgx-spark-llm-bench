@@ -203,7 +203,7 @@ class Lifecycle:
         for engine in self.engines:
             for line in engine.status_lines():
                 ctx.console.say(line)
-        ctx.console.say(f"Active: {self._active_text()}")
+        ctx.console.say(f"Active: {ActiveState(ctx).shown()}")
         ctx.console.say("Memory")
         memory = ctx.cmd.query(["free", "-g"], show_stderr=True)
         for line in lines(memory.stdout)[:2]:  # | sed -n 1,2p
@@ -219,13 +219,6 @@ class Lifecycle:
         if not models:
             ctx.console.info("  no models installed")
         ctx.console.info(f"API key file: {ctx.paths.key_file}")
-
-    def _active_text(self) -> str:
-        """`$(cat "$ACTIVE" 2>/dev/null || echo none)`: the file's text without its trailing newlines, or none."""
-        try:
-            return self.ctx.files.read_bytes(self.ctx.paths.active).decode("utf-8", "replace").rstrip("\n")
-        except OSError:
-            return "none"
 
     # ---------------------------------------------------------------- cleanup
 

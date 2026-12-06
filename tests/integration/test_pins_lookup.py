@@ -6,13 +6,20 @@ search for a repository there (GIT_CEILING_DIRECTORIES).
 
 Nothing reaches the network: the pin's URL is https on 127.0.0.1 at a port nothing listens on, and the rewrite the
 checkout's config holds leads to a repository in a temporary folder, so a lookup that reads that config finds its
-commit and one that does not fails to connect."""
+commit and one that does not fails to connect.
+
+Nor does it read the caller's ~/.netrc (checkpoint 6 re-review): git's HTTP transport lets libcurl answer a 401 with the
+login a .netrc in $HOME names, so the lookup runs with HOME set to its own empty folder. A loopback server that answers
+every request with 401 records whether a login came."""
 
 import os
 import socket
+import ssl
 import subprocess
-from collections.abc import Mapping
+import threading
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -95,4 +102,89 @@ def test_pins_check_reads_no_repositorys_config(
 
     assert (status.state, status.latest) == ("unknown", None)
     assert status.reason == "git ls-remote failed (status 128)"
+    assert list(folder.iterdir()) == []  # git left nothing there
+
+
+# ---------------------------------------------------------------- the caller's ~/.netrc (checkpoint 6 re-review)
+
+NETRC_LOGIN = "netrc-canary-login"  # made up here: what a .netrc in the caller's home would send
+
+
+class AskForLogin(BaseHTTPRequestHandler):
+    """A git server that answers every request with 401 (Basic), recording each request's Authorization header (None
+    when it has none)."""
+
+    def do_GET(self) -> None:
+        seen: list[str | None] = self.server.seen  # type: ignore[attr-defined]
+        seen.append(self.headers.get("Authorization"))
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="git"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:  # quiet
+        pass
+
+
+@dataclass(frozen=True)
+class LoginServer:
+    """The server's repository URL, the Authorization header of each request it got, and the caller's environment:
+    its home's .netrc names the server, and git trusts the server's certificate (GIT_SSL_CAINFO, which pins check's
+    lookup passes on)."""
+
+    url: str
+    seen: list[str | None]
+    env: Mapping[str, str]
+
+
+@pytest.fixture
+def login_server(tmp_path: Path) -> Iterator[LoginServer]:
+    # https on 127.0.0.1 (pins check asks only https URLs), with a certificate made here for that address
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+                    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(key), "-out", str(cert)],
+                   capture_output=True, check=True, timeout=60)  # fmt: skip
+    home = tmp_path / "home"
+    home.mkdir()
+    netrc = home / ".netrc"
+    netrc.write_text(f"machine 127.0.0.1 login {NETRC_LOGIN} password netrc-canary-password\n")
+    netrc.chmod(0o600)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), AskForLogin)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    seen: list[str | None] = []
+    server.seen = seen  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "GIT_SSL_CAINFO": str(cert)}
+        yield LoginServer(f"https://127.0.0.1:{server.server_address[1]}/org/repo.git", seen, env)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+def test_git_with_the_callers_home_sends_its_netrc_login(login_server: LoginServer, tmp_path: Path) -> None:
+    # the case the re-review reproduced: git with the caller's HOME and no git configuration answers the 401 with the
+    # .netrc login
+    env = {**login_server.env, **NO_USER_CONFIG}
+    done = subprocess.run(["git", "ls-remote", login_server.url, "HEAD"], cwd=tmp_path, env=env, capture_output=True,
+                          text=True, timeout=60)  # fmt: skip
+
+    assert done.returncode != 0
+    assert any(header is not None and header.startswith("Basic ") for header in login_server.seen), done.stderr
+
+
+def test_pins_check_sends_no_netrc_login(login_server: LoginServer, tmp_path: Path) -> None:
+    folder = tmp_path / "spark-llm-pins-x"
+    folder.mkdir()
+    pin = pins.Pin("git", "o pins.ref", login_server.url, PINNED, "HEAD")
+    commands = SubprocessCommands(Environment.inherit(login_server.env))
+
+    [status] = pins.check([pin], FakeHttp(), commands, login_server.env, folder=folder)
+
+    assert (status.state, status.latest, status.reason) == ("unknown", None, "git ls-remote failed (status 128)")
+    assert login_server.seen and all(header is None for header in login_server.seen)
     assert list(folder.iterdir()) == []  # git left nothing there

@@ -17,8 +17,11 @@
 #   one line of ps_install     `nvcc=/usr/local/cuda/bin/nvcc` reads the machine outside the state folder: harness.py
 #                              writes the definitions with <case folder>/machine/usr/local/cuda/bin/nvcc there instead
 #                              (a scenario fact, kit machine-cuda), which the harness normalizes back to /usr/local
-#   SCRIPT_DIR, SELF, $0       the oracle's own folder and path (the sourced copy would name the case folder), so
+#   SCRIPT_DIR, $0             the oracle's own folder and path (the sourced copy would name the case folder), so
 #                              auth-proxy.py and speedtest.py are found beside the oracle
+#   SELF                       the harness's wrapper (<case folder>/oracle-self.sh): the menu runs each action as a new
+#                              run of the script, `"$BASH" "$SELF" [--yes] [--dry-run] ARGS...` (spark-llm.sh 1859-1862),
+#                              and the wrapper runs it here, as parity_cli, with every override of the case's own run
 #   SECONDS and sleep          the oracle's clock: SECONDS is unset (so it no longer counts real time) and starts at
 #                              0, and `sleep` becomes a function that calls the sleep stub (recorded, returns at once)
 #                              and adds its seconds to SECONDS. Waits and elapsed times are then as deterministic as
@@ -29,8 +32,8 @@ set -u
 umask 022
 PARITY_SIDE=$1
 shift
-. "$PARITY_SIDE/runner.conf"   # PARITY_MODE, PARITY_ORACLE, PARITY_ORACLE_DIR, PARITY_DEFS, PARITY_DRY, PARITY_YES,
-                               # PARITY_PY, PARITY_HELPERS, PARITY_ENV_BIN
+. "$PARITY_SIDE/runner.conf"   # PARITY_MODE, PARITY_ORACLE, PARITY_ORACLE_DIR, PARITY_DEFS, PARITY_ARGS, PARITY_SELF,
+                               # PARITY_DRY, PARITY_YES, PARITY_PY, PARITY_HELPERS, PARITY_ENV_BIN
 PARITY_MACHINE=$PARITY_SIDE/machine
 
 unset SECONDS
@@ -54,9 +57,14 @@ fi
 # sourced so they run exactly as the script runs them; then the function.
 . "$PARITY_DEFS"
 SCRIPT_DIR=$PARITY_ORACLE_DIR
-SELF=$PARITY_ORACLE
+SELF=$PARITY_SELF
 DRY=$PARITY_DRY
 YES=$PARITY_YES
+
+# A new run of the script with its own arguments (what the oracle's `self` starts, through SELF): its argument parser
+# (harness.oracle_arguments) after the same definitions and overrides. YES and DRY start as the definitions leave them
+# (0), so the run's own arguments set them, never the case's mode.
+parity_cli(){ YES=0; DRY=0; . "$PARITY_ARGS" "$@"; }
 
 native_launch(){   # parity: $1 pid file, $2 log, $3.. command (see the header)
   local pidf=$1 log=$2; shift 2

@@ -137,6 +137,14 @@ class ActiveState:
             )
         return Active(build, bind or DEFAULT_BIND)
 
+    def shown(self) -> str:
+        """`.active` as status and the menu show it, `$(cat "$ACTIVE" 2>/dev/null || echo none)`: the file's text
+        without its trailing newlines, or `none` when it cannot be read (missing, a folder)."""
+        try:
+            return self._ctx.files.read_bytes(self._ctx.paths.active).decode("utf-8", "replace").rstrip("\n")
+        except OSError:
+            return "none"
+
     def clear(self) -> None:
         """stop_all's `[ "$DRY" = 1 ] || rm -f "$ACTIVE" "$ACTIVE_META"`: both files go, except under --dry-run."""
         if self._ctx.settings.dry_run:

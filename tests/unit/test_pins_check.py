@@ -565,6 +565,31 @@ def test_the_help_names_each_exit_status(capsys: pytest.CaptureFixture[str]) -> 
         assert status in shown
 
 
+def test_the_pins_listing_gives_each_exit_status(capsys: pytest.CaptureFixture[str]) -> None:
+    # Checkpoint 6 re-review: `spark-llm pins --help` lists `check` with its one-line help, which gave only exit 1;
+    # a script author who reads only the listing must see the four statuses `pins check --help` gives
+    assert cli.main(["pins", "--help"], env={}) == 0
+    shown = " ".join(capsys.readouterr().out.split())
+
+    assert (
+        "(exit 0 when every pin it follows is current, 1 when one is outdated, 3 when none is but one could not be "
+        "looked up, 2 on a usage error)"
+    ) in shown
+
+
+def test_git_reads_no_netrc_its_home_is_its_own_folder() -> None:
+    # Checkpoint 6 re-review: git's HTTP transport lets libcurl read $HOME/.netrc and send its login to a host that
+    # answers 401 (and libcurl looks up the account's home when HOME is unset), so the lookup runs with HOME set to
+    # the empty folder made for it, where there is no .netrc; tests/integration/test_pins_lookup.py runs the real git
+    pin = Pin("git", "o pins.ref", "https://github.com/org/repo.git", COMMIT, "HEAD")
+    commands = FakeCommands()
+    Upstream(FakeHttp(), commands).git(pin.source, "HEAD", COMMIT)
+
+    assert pins.latest(pin, FakeHttp(), commands, ENV, folder=FOLDER) == COMMIT
+    [call] = commands.queries
+    assert call.env is not None and call.env.as_dict()["HOME"] == str(FOLDER) != ENV["HOME"]
+
+
 # ---------------------------------------------------------------- one lookup: latest (review of checkpoint 6, F6)
 
 
