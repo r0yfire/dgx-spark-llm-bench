@@ -618,8 +618,14 @@ def benchmark_containers(listing: str) -> list[str]:
     return found
 
 
+KEY_SHAPE = re.compile(r"sk-local-[0-9a-f]{32}")  # a key the package makes (core/apikey.py)
+
+
 def leaks(text: str, secret: Secret | None, canaries: Mapping[str, str]) -> list[str]:
-    """What a tool's output must never hold and does: the key, and each canary by its variable (review of Task 29,
-    F8)."""
-    found = ["the API key"] if secret is not None and secret.text and secret.text in text else []
+    """What a tool's output must never hold and does: the key, any other key-shaped string (another state's key, one
+    the harness could not read: re-review N3), and each canary by its variable (review of Task 29, F8)."""
+    own = secret.text if secret is not None and secret.text else None
+    found = ["the API key"] if own is not None and own in text else []
+    if any(match != own for match in KEY_SHAPE.findall(text)):
+        found.append("a key-shaped string")
     return found + [f"the {name} canary" for name, value in canaries.items() if value and value in text]

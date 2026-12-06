@@ -2,7 +2,7 @@
 a start, the harness's own key probes, status, and a stop that leaves nothing running as the design defines it.
 
 The builds run one after the other in registry order (tests/spark/conftest.py), each install, start and stop through
-the package as a program, with the canaries in its environment, on the tier's state folder and ports (a scratch copy
+the package as a program, with the canaries in its environment, on the tier's state folder and ports (a scratch state
 and free ports unless SPARK_LLM_SPARK_TESTS_HOME and SPARK_LLM_SPARK_TESTS_PORTS say otherwise)."""
 
 import pytest

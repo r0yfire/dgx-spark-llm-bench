@@ -1,91 +1,325 @@
-"""The scratch state the Spark tier works on by default (tests/spark/scratch.py; review of Task 29, F6): a copy of
-the real state folder whose small files are copied and large files linked, so the tools' writes land in the copy and
-the weights are read in place. Temporary folders only."""
+"""The scratch state (tests/spark/scratch.py; review of Task 29, F6, and its re-review, N2 and N8): an overlay mount
+whose read-only lower layer is the real state folder, prepared so that nothing run on it can reach the real state.
 
+An overlay mount needs Linux and root, so here a full copy of the lower layer stands in for the merged mount: what
+overlay gives (every write lands in the upper layer) a copy gives too. What these tests check is what the overlay
+cannot give by itself, and the harness must: a link out of the state that a write could follow is refused; every
+absolute reference into the real state (links, venv shebangs, pyvenv.cfg, .pth files, editable finders) is rewritten
+in the scratch to the scratch's own path, so its venvs and tools are its own; only the run markers at the top level are
+hidden. Each of the re-review's three attacks leaves the real state byte-identical. The overlay itself is checked on the
+Spark, in tests/integration/test_scratch_overlay.py."""
+
+import hashlib
 import os
+import shutil
+import subprocess
+import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from tests.spark import scratch
 
-SMALL = scratch.SMALL
+
+def digest(root: Path) -> dict[str, str]:
+    """Every entry under `root`, links not followed: a file's SHA-256, a link's target, a folder's mark."""
+    found = {}
+    for folder, dirs, files in os.walk(root):
+        for name in dirs + files:
+            path = Path(folder) / name
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                found[rel] = "link:" + os.readlink(path)
+            elif path.is_dir():
+                found[rel] = "dir"
+            else:
+                found[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return found
+
+
+def stand_in(lower: Path, merged: Path) -> None:
+    """What the overlay mount shows at `merged`: the lower layer's tree (here a copy, links kept as links)."""
+    shutil.copytree(lower, merged, symlinks=True)
 
 
 def make_state(root: Path) -> None:
-    (root / "models" / "m" / ".cache").mkdir(parents=True)
+    (root / "models" / "m").mkdir(parents=True)
     (root / "models" / "m" / "config.json").write_text("{}")
-    (root / "models" / "m" / "w.safetensors").write_bytes(b"w" * (SMALL + 1))
-    (root / "models" / "m" / ".cache" / "w.metadata").write_text("rev\n")
-    (root / "models" / "link").symlink_to(root / "models" / "m")
-    (root / "models" / "shard").symlink_to("m/w.safetensors")
-    for left_out in ("logs", "results", "speed", "verification", "cybench", "aider-bench"):
-        (root / left_out).mkdir()
-        (root / left_out / "x").write_text("x")
-    (root / ".api_key").write_text("sk-local-x\n")
-    for name in (".active", ".active.json", ".velogb10.pid", ".bench.lock"):
-        (root / name).write_text("x\n")
-    (root / "empty").mkdir()
+    (root / "models" / "m" / "w.safetensors").write_bytes(b"w" * 4096)
+    (root / "models" / "shard").symlink_to("m/w.safetensors")  # relative, inside: kept as it is
+    (root / "models" / "link-run-sh-reads").symlink_to(root / "models" / "m")  # absolute, inside: retargeted
+    (root / "velogb10").mkdir()
+    (root / "velogb10" / "velogb10-v0.8.1.tar.gz").write_bytes(b"t" * 4096)
+    for left in (".api_key", ".active", ".active.json", ".velogb10.pid", ".bench.lock"):
+        (root / left).write_text("x\n")
+    for kept in ("logs", "results", "speed"):
+        (root / kept).mkdir()
+        (root / kept / "x").write_text("x")
+    (root / "polystrata" / "logs").mkdir(parents=True)  # a folder named like a hidden one, deeper: kept (N8)
+    (root / "polystrata" / "logs" / "build.log").write_text("built\n")
+    (root / "polystrata" / "notes.pid").write_text("not a PID file of ours\n")
 
 
-@pytest.mark.parametrize("hard", [True, False])
-def test_small_files_are_copied_large_ones_linked_and_the_rest_left_out(tmp_path: Path, hard: bool) -> None:
-    source, target = tmp_path / "state", tmp_path / "scratch"
-    source.mkdir()
-    make_state(source)
-
-    made = scratch.make(source, target, hard_links=hard)
-
-    config, weights = target / "models" / "m" / "config.json", target / "models" / "m" / "w.safetensors"
-    assert config.is_file() and not config.is_symlink()
-    assert config.stat().st_ino != (source / "models" / "m" / "config.json").stat().st_ino
-    assert config.stat().st_mtime_ns == (source / "models" / "m" / "config.json").stat().st_mtime_ns
-    if hard:  # a container sees a hard link's file; a link to a host path is broken inside it
-        assert (
-            not weights.is_symlink()
-            and weights.stat().st_ino == (source / "models" / "m" / "w.safetensors").stat().st_ino
-        )
-    else:
-        assert weights.is_symlink() and weights.resolve() == (source / "models" / "m" / "w.safetensors").resolve()
-    assert (target / "models" / "m" / ".cache" / "w.metadata").read_text() == "rev\n"
-    assert os.readlink(target / "models" / "link") == str(target / "models" / "m")
-    assert os.readlink(target / "models" / "shard") == "m/w.safetensors"
-    assert (target / "empty").is_dir()
-    for left_out in (".api_key", ".active", ".active.json", ".velogb10.pid", ".bench.lock", "logs", "results", "speed",
-                     "verification", "cybench", "aider-bench"):  # fmt: skip
-        assert not (target / left_out).exists(), left_out
-    assert made.linked == ["models/m/w.safetensors"] and made.fallbacks == []
+@pytest.fixture
+def state(tmp_path: Path) -> Path:
+    lower = tmp_path / "spark-llm"
+    lower.mkdir()
+    make_state(lower)
+    return lower
 
 
-def test_writing_to_the_scratch_never_changes_the_real_state(tmp_path: Path) -> None:
-    source, target = tmp_path / "state", tmp_path / "scratch"
-    source.mkdir()
-    make_state(source)
-    scratch.make(source, target, hard_links=True)
+def test_prepare_hides_only_the_run_markers_at_the_top(state: Path, tmp_path: Path) -> None:
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
 
-    (target / "models" / "m" / "config.json").write_text('{"changed": 1}')
-    replaced = target / "models" / "m" / "w.safetensors"
-    replaced.unlink()  # how a download replaces a file: a new file under the name
-    replaced.write_bytes(b"new")
+    prepared = scratch.prepare(state, merged)
 
-    assert (source / "models" / "m" / "config.json").read_text() == "{}"
-    assert (source / "models" / "m" / "w.safetensors").read_bytes() == b"w" * (SMALL + 1)
+    assert sorted(prepared.hidden) == [".active", ".active.json", ".api_key", ".bench.lock", ".velogb10.pid"]
+    for gone in prepared.hidden:
+        assert not (merged / gone).exists()
+    for kept in ("logs/x", "results/x", "speed/x", "polystrata/logs/build.log", "polystrata/notes.pid"):
+        assert (merged / kept).exists(), kept
 
 
-def test_only_takes_the_paths_named(tmp_path: Path) -> None:
-    source, target = tmp_path / "state", tmp_path / "scratch"
-    source.mkdir()
-    make_state(source)
+def test_prepare_retargets_an_absolute_link_into_the_state(state: Path, tmp_path: Path) -> None:
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
 
-    scratch.make(source, target, hard_links=False, only=["models/m"])
+    prepared = scratch.prepare(state, merged)
 
-    assert sorted(path.name for path in (target / "models").iterdir()) == ["m"]
-    assert not (target / "empty").exists()
+    assert os.readlink(merged / "models" / "link-run-sh-reads") == str(merged / "models" / "m")
+    assert os.readlink(merged / "models" / "shard") == "m/w.safetensors"
+    assert prepared.links == ["models/link-run-sh-reads"]
 
 
-def test_the_target_must_be_new(tmp_path: Path) -> None:
-    (tmp_path / "scratch").mkdir()
-    (tmp_path / "scratch" / "x").write_text("x")
+def test_attack_a_folder_link_out_of_the_state_is_refused(state: Path, tmp_path: Path) -> None:
+    """Re-review N2(a): `models/deepseek41 -> /mnt/data/deepseek41` would let a byte flip in the scratch write the real
+    weights. The scratch is refused, naming the link, and nothing is changed anywhere."""
+    outside = tmp_path / "data" / "deepseek41"
+    outside.mkdir(parents=True)
+    (outside / "shard.gguf").write_bytes(b"d" * 4096)
+    (state / "models" / "deepseek41").symlink_to(outside)
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+    before, outside_before = digest(state), digest(outside)
 
-    with pytest.raises(FileExistsError):
-        scratch.make(tmp_path, tmp_path / "scratch", hard_links=False)
+    with pytest.raises(scratch.ScratchError, match="models/deepseek41"):
+        scratch.prepare(state, merged)
+
+    assert digest(state) == before and digest(outside) == outside_before
+
+
+def test_a_link_to_a_file_no_one_here_can_write_is_kept(state: Path, tmp_path: Path) -> None:
+    """A venv's bin/python links to the system interpreter: outside the state, but not writable here."""
+    target = Path(sys.executable).resolve()
+    if os.access(target, os.W_OK):
+        target = Path("/bin/sh").resolve()
+    (state / "venv" / "bin").mkdir(parents=True)
+    (state / "venv" / "bin" / "python3").symlink_to(target)
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    scratch.prepare(state, merged)
+
+    assert os.readlink(merged / "venv" / "bin" / "python3") == str(target)
+
+
+def test_attack_b_an_in_place_write_never_reaches_the_real_file(state: Path, tmp_path: Path) -> None:
+    """Re-review N2(b): `curl -o DEST` opens an existing file with O_TRUNC, and a transfer that breaks off leaves it
+    truncated. The scratch shares no file with the real state (no hard link: on the overlay the write copies the file
+    up first), so the real tarball is as it was."""
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+    scratch.prepare(state, merged)
+    before = digest(state)
+
+    with open(merged / "velogb10" / "velogb10-v0.8.1.tar.gz", "wb") as handle:  # what curl -o does first
+        handle.write(b"partial")
+
+    assert digest(state) == before
+    assert (merged / "velogb10" / "velogb10-v0.8.1.tar.gz").read_bytes() == b"partial"
+
+
+def wheel(folder: Path) -> Path:
+    """A minimal wheel that installs one module, so pip runs offline."""
+    path = folder / "canary_pkg-1.0-py3-none-any.whl"
+    files = {
+        "canary_pkg.py": "VALUE = 1\n",
+        "canary_pkg-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: canary-pkg\nVersion: 1.0\n",
+        "canary_pkg-1.0.dist-info/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: hand\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+    }
+    record = "".join(f"{name},,\n" for name in files) + "canary_pkg-1.0.dist-info/RECORD,,\n"
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+        archive.writestr("canary_pkg-1.0.dist-info/RECORD", record)
+    return path
+
+
+def test_attack_c_the_scratchs_pip_installs_into_the_scratch_only(state: Path, tmp_path: Path) -> None:
+    """Re-review N2(c): a venv's bin/pip is a small script whose shebang names the real venv's python, so a copied pip
+    installs into the real site-packages. Once prepared, the scratch's pip is its own: an install lands in the
+    scratch, and the real state is byte-identical."""
+    venv = state / "polystrata" / "terminal" / ".venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
+    if not (venv / "bin" / "pip").exists():
+        pytest.fail("the venv has no bin/pip to attack with")
+    package = wheel(tmp_path)
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+    before = digest(state)
+
+    prepared = scratch.prepare(state, merged)
+    done = subprocess.run(
+        [str(merged / "polystrata" / "terminal" / ".venv" / "bin" / "pip"), "install", "--no-index", str(package)],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert digest(state) == before
+    assert list((merged / "polystrata" / "terminal" / ".venv").rglob("canary_pkg.py"))
+    assert "polystrata/terminal/.venv/bin/pip" in prepared.texts
+    assert str(state) not in (merged / "polystrata" / "terminal" / ".venv" / "pyvenv.cfg").read_text()
+
+
+def test_without_preparing_the_copied_pip_writes_the_real_venv(state: Path, tmp_path: Path) -> None:
+    """The control: the attack is real, so the test above passes for the right reason."""
+    venv = state / "venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
+    package = wheel(tmp_path)
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    subprocess.run(
+        [str(merged / "venv" / "bin" / "pip"), "install", "--no-index", str(package)], capture_output=True, check=False
+    )
+
+    assert list(venv.rglob("canary_pkg.py"))
+
+
+def test_every_text_reference_to_the_state_is_rewritten(state: Path, tmp_path: Path) -> None:
+    """Whatever names the real state's path in text is made the scratch's own: where Python reads it (pyvenv.cfg, .pth
+    files, editable finders, direct_url.json), a venv's activate script (which puts the venv's bin first on PATH), a
+    build's Makefile (whose targets are absolute). A binary file and a longer name are left alone."""
+    site = state / "venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    (state / "venv" / "bin").mkdir()
+    (state / "venv" / "pyvenv.cfg").write_text(f"home = {state}/base/bin\ninclude-system-site-packages = false\n")
+    (state / "venv" / "bin" / "activate").write_text(f"VIRTUAL_ENV='{state}/venv'\nexport VIRTUAL_ENV\n")
+    (site / "_terminal.pth").write_text(f"{state}/polystrata/terminal\n")
+    (site / "__editable___strata_0_finder.py").write_text(f"MAPPING = {{'strata': '{state}/strata-dsv41/src'}}\n")
+    (site / "strata-0.dist-info").mkdir()
+    (site / "strata-0.dist-info" / "direct_url.json").write_text(f'{{"url": "file://{state}/strata-dsv41"}}')
+    (state / "build").mkdir()
+    (state / "build" / "Makefile").write_text(f'HOME_DIR = "{state}"\nall:\n\tcc -o {state}/build/x x.c\n')
+    (state / "build" / "Makefile").chmod(0o444)
+    (state / "build" / "x.so").write_bytes(b"\x7fELF\0\0" + f"{state}/lib".encode())
+    (state / "build" / "old.txt").write_text(f"{state}-old stays\n")
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+    before = digest(state)
+
+    prepared = scratch.prepare(state, merged)
+
+    rewritten = [
+        "build/Makefile",
+        "venv/bin/activate",
+        "venv/lib/python3.12/site-packages/__editable___strata_0_finder.py",
+        "venv/lib/python3.12/site-packages/_terminal.pth",
+        "venv/lib/python3.12/site-packages/strata-0.dist-info/direct_url.json",
+        "venv/pyvenv.cfg",
+    ]
+    assert sorted(prepared.texts) == rewritten
+    for rel in rewritten:
+        text = (merged / rel).read_text()
+        assert str(merged) in text and str(state) not in text, rel
+    assert (merged / "build" / "Makefile").read_text().startswith(f'HOME_DIR = "{merged}"\n')
+    assert (merged / "build" / "Makefile").stat().st_mode & 0o777 == 0o444
+    assert (merged / "build" / "Makefile").stat().st_mtime_ns == (state / "build" / "Makefile").stat().st_mtime_ns
+    assert (merged / "build" / "x.so").read_bytes() == (state / "build" / "x.so").read_bytes()
+    assert (merged / "build" / "old.txt").read_text() == f"{state}-old stays\n"
+    assert digest(state) == before
+
+
+def test_activating_the_scratchs_venv_puts_its_own_bin_first(state: Path, tmp_path: Path) -> None:
+    """`. bin/activate; pip install` in the scratch must reach the scratch's pip, not the real one."""
+    venv = state / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    scratch.prepare(state, merged)
+    done = subprocess.run(
+        ["/bin/sh", "-c", f". {merged}/venv/bin/activate && echo \"$VIRTUAL_ENV\" && command -v python"],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+
+    assert done.stdout.split() == [f"{merged}/venv", f"{merged}/venv/bin/python"]
+
+
+def test_a_folder_of_the_state_that_cannot_be_read_is_refused(state: Path, tmp_path: Path) -> None:
+    """N8: nothing of the state is left unchecked or out, silently."""
+    locked = state / "models" / "locked"
+    locked.mkdir()
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+    locked.chmod(0)
+    try:
+        with pytest.raises(scratch.ScratchError, match=r"cannot read .*models/locked"):
+            scratch.prepare(state, merged)
+        with pytest.raises(scratch.ScratchError, match=r"cannot read .*models/locked"):
+            scratch.fingerprint(state)
+    finally:
+        locked.chmod(0o755)
+
+
+def test_keep_shows_only_those_paths(state: Path, tmp_path: Path) -> None:
+    """A fresh install's state: the build's weights and nothing else of the real state."""
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    scratch.prepare(state, merged, keep=["models/m"])
+
+    assert sorted(path.name for path in merged.iterdir()) == ["models"]
+    assert sorted(path.name for path in (merged / "models").iterdir()) == ["m"]
+
+
+def test_the_overlay_mount_and_unmount_commands(tmp_path: Path) -> None:
+    overlay = scratch.Overlay(lower=tmp_path / "spark-llm", area=tmp_path / "area")
+
+    assert overlay.mount_argv() == [
+        "sudo", "-n", "mount", "-t", "overlay", "overlay", "-o",
+        f"lowerdir={tmp_path}/spark-llm,upperdir={tmp_path}/area/upper,workdir={tmp_path}/area/work",
+        f"{tmp_path}/area/merged",
+    ]  # fmt: skip
+    assert overlay.unmount_argv() == ["sudo", "-n", "umount", f"{tmp_path}/area/merged"]
+
+
+@pytest.mark.parametrize("name", ["spark,llm", "spark:llm"])
+def test_an_overlay_option_character_in_a_path_is_refused(tmp_path: Path, name: str) -> None:
+    with pytest.raises(scratch.ScratchError, match="cannot name"):
+        scratch.Overlay(lower=tmp_path / name, area=tmp_path / "area").mount_argv()
+
+
+def test_the_fingerprint_notices_any_change_and_leaves_the_evidence_out(state: Path) -> None:
+    before = scratch.fingerprint(state)
+    (state / "verification" / "c").mkdir(parents=True)
+    (state / "verification" / "c" / "e.json").write_text("{}")
+    same = scratch.fingerprint(state)
+    with open(state / "velogb10" / "velogb10-v0.8.1.tar.gz", "r+b") as handle:
+        handle.write(b"X")
+    changed = scratch.fingerprint(state)
+
+    assert same == before
+    assert scratch.fingerprint_changes(before, changed) == ["velogb10/velogb10-v0.8.1.tar.gz: changed"]
+
+
+def test_a_scratch_area_inside_the_state_is_refused(state: Path) -> None:
+    """The upper layer cannot sit in the lower one, and the state must not grow a scratch of itself."""
+    with pytest.raises(scratch.ScratchError, match="inside the state"):
+        scratch.ScratchHome(state, state / "tmp", run=lambda argv: 0).open()
+
+    assert not (state / "tmp").exists()

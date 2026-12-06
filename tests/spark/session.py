@@ -4,24 +4,22 @@ observe, and judge with tests/spark/observe.py. tests/unit/test_spark_session.py
 
 The session runs the package the way a user does, as a program (`SPARK_LLM_SPARK_CLI`, default this interpreter's
 `-m spark_llm`), with fresh canary values for HF_TOKEN, OPENAI_API_KEY and CC in its environment. Where it runs is a
-choice (review of Task 29, F6, held for the owner): by default a scratch copy of the state folder (tests/spark/
-scratch.py) and three free high ports; the real state folder (`SPARK_LLM_SPARK_TESTS_HOME=real`) and the tool's ports
-(`SPARK_LLM_SPARK_TESTS_PORTS=default`) only when asked. It never takes the benchmark lock itself, never signals a
-process and never stops a container: only `spark-llm stop` does, for a server the session started. It refuses to
-begin while anything is serving (the design's "nothing running", on the real state folder and the tool's ports as
-well as its own), while the benchmark lock is held, or while an Aider or Cybench container runs, so it never stops a
-server it did not start."""
+choice (review of Task 29, F6, held for the owner): by default a scratch state, an overlay of the state folder
+(tests/spark/scratch.py), and three free high ports; the real state folder (`SPARK_LLM_SPARK_TESTS_HOME=real`) and
+the tool's ports (`SPARK_LLM_SPARK_TESTS_PORTS=default`) only when asked. It never takes the benchmark lock itself,
+never signals a process and never stops a container: only `spark-llm stop` does, for a server the session started.
+It refuses to begin while anything is serving (the design's "nothing running", on the real state folder and the
+tool's ports as well as its own), while the benchmark lock is held, or while an Aider or Cybench container runs, so it
+never stops a server it did not start."""
 
 import json
 import os
 import shlex
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -98,14 +96,14 @@ def _ports_choice(env: Mapping[str, str]) -> PortsChoice:
 @dataclass(frozen=True)
 class SparkSettings:
     """The tier's settings, from the environment it runs in. `real_home` is the state folder the package's
-    SPARK_LLM_HOME names (default ~/spark-llm): the source of the scratch copy, or, by choice, the folder the tier
+    SPARK_LLM_HOME names (default ~/spark-llm): the lower layer of the scratch state, or, by choice, the folder the tier
     works on. The tier's own settings start with SPARK_LLM_SPARK_."""
 
     env: Mapping[str, str] = field(repr=False)
     real_home: Path
     home_choice: str  # "scratch", "real" or an absolute folder
     ports_choice: PortsChoice
-    scratch_parent: Path  # where a scratch state is made: beside the real one by default, so hard links work
+    scratch_parent: Path  # where a scratch state's area is made (its upper layer takes every write of the tier)
     bind: str
     cli: tuple[str, ...]
     lan: str | None
@@ -281,8 +279,9 @@ def cli_env(
 
 
 def redact(text: str, secret: Secret | None) -> str:
-    """`text` with every copy of the key replaced by {KEY}."""
-    return text.replace(secret.text, "{KEY}") if secret is not None and secret.text else text
+    """`text` with every copy of the key, and every key-shaped string, replaced by {KEY}."""
+    text = text.replace(secret.text, "{KEY}") if secret is not None and secret.text else text
+    return observe.KEY_SHAPE.sub("{KEY}", text)
 
 
 @dataclass(frozen=True)
@@ -306,10 +305,12 @@ def run_cli(
     args: Sequence[str],
     *,
     env: Mapping[str, str],
-    secret: Secret | None,
+    secret: Secret | Callable[[], Secret | None] | None,
     timeout: float,
     canaries: Mapping[str, str] | None = None,
 ) -> Run:
+    """Run the package; its output checked for leaks and redacted with the key as it is after the run (`secret`
+    may be a callable, read then: the run may have made the key: re-review N3)."""
     argv = (*cli, *args)
     began = time.monotonic()
     try:
@@ -321,8 +322,9 @@ def run_cli(
     except subprocess.TimeoutExpired as expired:
         returncode, raw = -1, (expired.stdout or b"") + f"\n(timed out after {timeout:.0f} s)\n".encode()
     text = raw.decode("utf-8", "replace")
-    leaked = tuple(observe.leaks(text, secret, canaries or {}))
-    return Run(argv, returncode, redact(text, secret), time.monotonic() - began, leaked)
+    key = secret() if callable(secret) else secret
+    leaked = tuple(observe.leaks(text, key, canaries or {}))
+    return Run(argv, returncode, redact(text, key), time.monotonic() - began, leaked)
 
 
 def not_installed(output: str) -> list[str]:
@@ -482,9 +484,9 @@ class Spark:
     def __init__(self, settings: SparkSettings) -> None:
         self.settings = settings
         self.ports = resolve_ports(settings.ports_choice, settings.env)
-        self.made_scratch: Path | None = None
+        self.scratch: scratch.ScratchHome | None = None
         if settings.home_choice == "scratch":
-            self.home = settings.scratch_parent / "spark-llm-tier-scratch"  # made by begin(), under a fresh name
+            self.home = settings.scratch_parent / "spark-llm-scratch.unmade"  # mounted by begin(), under a fresh name
         elif settings.home_choice == "real":
             self.home = settings.real_home
         else:
@@ -514,6 +516,11 @@ class Spark:
             if self.key_at_start is None:
                 self.key_at_start = self._secret
         return self._secret
+
+    def secret_after_run(self) -> Secret | None:
+        """The key as it is now, read again: a run may have made it (the scratch state starts without one)."""
+        self._secret = None
+        return self.secret()
 
     def _secret_bytes(self) -> bytes | None:
         secret = self.secret()
@@ -589,38 +596,59 @@ class Spark:
                 "(stopping a server needs the owner's OK):\n  " + "\n  ".join(found)
             )
         if self.settings.home_choice == "scratch":
-            self.settings.scratch_parent.mkdir(parents=True, exist_ok=True)
-            self.home = Path(tempfile.mkdtemp(prefix="spark-llm-tier-scratch.", dir=self.settings.scratch_parent))
-            scratch.make(self.settings.real_home, self.home, hard_links=True)
-            self.made_scratch = self.home
+            home = scratch.ScratchHome(self.settings.real_home, self.settings.scratch_parent)
+            try:
+                self.home = home.open()  # a failure leaves nothing mounted or made
+            except (scratch.ScratchError, OSError) as error:
+                raise SettingError(f"no scratch state of {self.settings.real_home}: {error}") from None
+            self.scratch = home
             self.names = observe.state_names(self.home)
-        self.baseline = self.snapshot()
-        self.secret()
-        self.watch.start()
+        try:
+            self.baseline = self.snapshot()
+            self.secret()
+            self.watch.start()
+        except BaseException:
+            self.end()
+            raise
 
     def end(self) -> None:
-        """Stop what the session started, if a test left it running, then the watch; then remove a scratch state
-        the session made, only once nothing runs from it."""
+        """Stop what the session started, if a test left it running, then the watch; then, once nothing runs from
+        it, unmount and remove the scratch state (re-review N7's order), and fail when the real state changed while
+        it was mounted. A scratch state something still runs from stays mounted, named in the error."""
         try:
             if self.current is not None:
                 self.stop()
         finally:
             self.watch.stop()
-        if self.made_scratch is not None and self.baseline is not None:
+        home = self.scratch
+        if home is None:
+            return
+        if self.baseline is not None:
             left = self.wait_nothing_running()
             if left:
                 raise RuntimeError(
-                    f"the scratch state {self.made_scratch} is kept: something still runs from it:\n  "
+                    f"the scratch state {self.home} stays mounted: something still runs from it:\n  "
                     + "\n  ".join(left)
                 )
-            shutil.rmtree(self.made_scratch, ignore_errors=True)
+        self.scratch = None
+        changes = home.close()
+        if changes:
+            raise RuntimeError(
+                f"the real state {self.settings.real_home} changed while its scratch state was mounted:\n  "
+                + "\n  ".join(changes[:40])
+            )
 
     def command(self, *args: str, bind: str | None = None, hf_canary: bool = True, timeout: float = 3600) -> Run:
         env = cli_env(
             self.settings.env, self.canaries, home=self.home, ports=self.ports, bind=bind, hf_canary=hf_canary
         )
         run = run_cli(
-            self.settings.cli, ["--yes", *args], env=env, secret=self.secret(), timeout=timeout, canaries=self.canaries
+            self.settings.cli,
+            ["--yes", *args],
+            env=env,
+            secret=self.secret_after_run,
+            timeout=timeout,
+            canaries=self.canaries,
         )
         if run.leaked:
             self.leaks.append(f"`{shlex.join(args)}` printed {', '.join(run.leaked)}")
@@ -633,7 +661,6 @@ class Spark:
         if self.current is not None and self.current.target == target and self.current.bind == bind:
             return self.current
         start = self.command("start", target.model, "--engine", target.engine, bind=bind)
-        self._secret = None  # a first start writes the key file
         served = Served(target, bind, start)
         self.current = served
         if served.up:

@@ -3,13 +3,16 @@ runs in, what it keeps of a server it observed, and the order of the tier's test
 runs the package, a server or Docker."""
 
 import os
+import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from tests.spark import observe, session
+from tests.spark import observe, scratch, session
 from tests.spark.observe import Listener, Secret
 from tests.spark.session import SparkSettings
 
@@ -22,7 +25,7 @@ SECRET = Secret(b"sk-local-" + b"9a" * 16 + b"\n")
 
 def test_settings_default_to_a_scratch_state_and_free_ports(tmp_path: Path) -> None:
     """The real state folder and the tool's ports only by explicit choice (review of Task 29, F6, held for the
-    owner): by default the tier works on a scratch copy of the state and three free high ports."""
+    owner): by default the tier works on a scratch state (an overlay of the state) and three free high ports."""
     settings = SparkSettings.from_env({"HOME": str(tmp_path)})
 
     assert settings.real_home == tmp_path / "spark-llm"
@@ -176,7 +179,8 @@ def test_redact_hides_the_key_in_output() -> None:
     text = f"error: refused {SECRET.text} twice {SECRET.text}\n"
 
     assert session.redact(text, SECRET) == "error: refused {KEY} twice {KEY}\n"
-    assert session.redact(text, None) == text
+    assert session.redact(text, None) == "error: refused {KEY} twice {KEY}\n"  # by its shape (re-review N3)
+    assert session.redact("nothing here\n", None) == "nothing here\n"
 
 
 def test_run_cli_captures_output_and_status(tmp_path: Path) -> None:
@@ -402,3 +406,202 @@ def test_the_spark_tier_skips_without_its_variable() -> None:
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert " passed" not in result.stdout and " skipped" in result.stdout
+
+
+# ---------------------------------------------------------------- re-review of Task 29 (fix round 1)
+
+
+def test_run_cli_reads_the_key_after_the_run_that_made_it(tmp_path: Path) -> None:
+    """In the scratch mode the first start writes the key: the output of that start must be checked and redacted with
+    it, so the key is read after the run (re-review N3)."""
+    key_file = tmp_path / ".api_key"
+    secret_text = "sk-local-" + "4e" * 16
+    script = f"open({str(key_file)!r}, 'w').write({secret_text!r} + '\\n'); print('made', {secret_text!r})"
+
+    run = session.run_cli((sys.executable, "-c", script), [], env={}, secret=lambda: Secret.read(key_file), timeout=30)
+
+    assert run.leaked == ("the API key",)
+    assert secret_text not in run.output and "{KEY}" in run.output
+
+
+def test_any_key_shaped_string_in_an_output_is_a_leak() -> None:
+    """A key the harness does not hold (another state's) is caught by its shape."""
+    other = "sk-local-" + "77" * 16
+    run = session.run_cli((sys.executable, "-c", f"print({other!r})"), [], env={}, secret=SECRET, timeout=30)
+
+    assert run.leaked == ("a key-shaped string",)
+    assert other not in run.output
+
+
+def stand_in_run(calls: list[list[str]]) -> Callable[[list[str]], int]:
+    """`sudo -n mount|umount|rm` for the overlay, played by a copy (no Linux, no root here)."""
+
+    def run(argv: list[str]) -> int:
+        calls.append(argv)
+        if argv[:4] == ["sudo", "-n", "mount", "-t"]:
+            options = dict(part.split("=", 1) for part in argv[7].split(","))
+            shutil.copytree(options["lowerdir"], argv[8], symlinks=True, dirs_exist_ok=True)
+        elif argv[:3] == ["sudo", "-n", "umount"]:
+            shutil.rmtree(argv[3])
+            Path(argv[3]).mkdir()
+        return 0
+
+    return run
+
+
+def test_a_scratch_home_opens_prepared_and_closes_with_the_real_state_unchanged(tmp_path: Path) -> None:
+    real = tmp_path / "spark-llm"
+    (real / "models" / "m").mkdir(parents=True)
+    (real / "models" / "m" / "w.bin").write_bytes(b"w" * 64)
+    (real / ".api_key").write_text("x\n")
+    calls: list[list[str]] = []
+    home = scratch.ScratchHome(real, tmp_path, run=stand_in_run(calls))
+
+    merged = home.open()
+    hidden = not (merged / ".api_key").exists()
+    (merged / "models" / "m" / "new.bin").write_bytes(b"n")
+    changes = home.close()
+
+    assert merged == home.area / "merged" and hidden
+    assert changes == []
+    assert [argv[2] for argv in calls] == ["mount", "umount"]
+    assert not home.area.exists()
+
+
+def test_a_scratch_home_reports_a_change_to_the_real_state(tmp_path: Path) -> None:
+    real = tmp_path / "spark-llm"
+    (real / "models").mkdir(parents=True)
+    home = scratch.ScratchHome(real, tmp_path, run=stand_in_run([]))
+    home.open()
+    (real / "models" / "escaped.bin").write_bytes(b"e")  # what an escape would do
+
+    assert home.close() == ["models/escaped.bin: added"]
+
+
+def test_a_scratch_home_that_cannot_be_prepared_is_unmounted_and_removed(tmp_path: Path) -> None:
+    real = tmp_path / "spark-llm"
+    outside = tmp_path / "data"
+    outside.mkdir()
+    real.mkdir()
+    (real / "models").symlink_to(outside)
+    calls: list[list[str]] = []
+    home = scratch.ScratchHome(real, tmp_path, run=stand_in_run(calls))
+
+    with pytest.raises(scratch.ScratchError, match="models"):
+        home.open()
+
+    assert [argv[2] for argv in calls] == ["mount", "umount"] and not home.area.exists()
+
+
+def test_a_scratch_home_that_cannot_be_mounted_leaves_nothing(tmp_path: Path) -> None:
+    real = tmp_path / "spark-llm"
+    real.mkdir()
+    home = scratch.ScratchHome(real, tmp_path / "scratch", run=lambda argv: 1)
+
+    with pytest.raises(scratch.ScratchError, match="could not mount"):
+        home.open()
+
+    assert list((tmp_path / "scratch").iterdir()) == []
+
+
+# ---------------------------------------------------------------- the session's scratch state (re-review N2, N3, N7)
+
+
+def scratch_session(tmp_path: Path, calls: list[list[str]]) -> session.Spark:
+    """A session on a scratch state of tmp_path/spark-llm, opened as begin() opens it (begin itself needs Linux)."""
+    real = tmp_path / "spark-llm"
+    (real / "models").mkdir(parents=True)
+    settings = SparkSettings.from_env({"HOME": str(tmp_path), "SPARK_LLM_SPARK_TESTS_SCRATCH": str(tmp_path / "s")})
+    spark = session.Spark(settings)
+    spark.scratch = scratch.ScratchHome(real, settings.scratch_parent, run=stand_in_run(calls))
+    spark.home = spark.scratch.open()
+    spark.baseline = cast(observe.Snapshot, object())  # begun; wait_nothing_running is stood in for below
+    return spark
+
+
+def test_the_session_unmounts_its_scratch_state_only_once_nothing_runs_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+    spark = scratch_session(tmp_path, calls)
+    running = ["something listens on 8000"]
+    monkeypatch.setattr(spark, "wait_nothing_running", lambda: list(running))
+
+    with pytest.raises(RuntimeError, match="stays mounted"):
+        spark.end()
+    assert [argv[2] for argv in calls] == ["mount"] and spark.home.is_dir()
+
+    running.clear()
+    spark.end()  # an end once it stopped: the scratch state the first end kept is still the session's to close
+    assert [argv[2] for argv in calls] == ["mount", "umount"] and spark.scratch is None
+
+
+def test_the_session_closes_its_scratch_state_and_fails_on_a_change_to_the_real_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+    spark = scratch_session(tmp_path, calls)
+    monkeypatch.setattr(spark, "wait_nothing_running", list)
+    (tmp_path / "spark-llm" / "models" / "escaped.bin").write_bytes(b"e")
+
+    with pytest.raises(RuntimeError, match=r"changed while its scratch state was mounted:\n  models/escaped.bin"):
+        spark.end()
+
+    assert [argv[2] for argv in calls] == ["mount", "umount"] and spark.scratch is None
+    assert not list((tmp_path / "s").iterdir())
+
+
+def test_a_session_command_checks_its_output_with_the_key_the_run_made(tmp_path: Path) -> None:
+    """The scratch state starts without a key; the first start makes one and may print it (re-review N3)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    made = "sk-local-" + "5c" * 16
+    script = (
+        "import os; open(os.environ['SPARK_LLM_HOME'] + '/.api_key', 'w').write("
+        f"{made!r} + '\\n'); print('key', {made!r})"
+    )
+    settings = SparkSettings.from_env(
+        {
+            "HOME": str(tmp_path),
+            "SPARK_LLM_SPARK_TESTS_HOME": str(home),
+            "SPARK_LLM_SPARK_CLI": f'{sys.executable} -c "{script}"',
+        }
+    )
+    spark = session.Spark(settings)
+
+    run = spark.command("start")
+
+    assert run.leaked == ("the API key",) and made not in run.output
+    assert spark.leaks == ["`start` printed the API key"]
+
+
+def test_a_scratch_home_closes_from_its_record_in_another_process(tmp_path: Path) -> None:
+    """verify/vtool.py opens a scratch state in one process and closes it in another, from the area's record."""
+    real = tmp_path / "spark-llm"
+    (real / "models").mkdir(parents=True)
+    home = scratch.ScratchHome(real, tmp_path / "s", run=stand_in_run([]))
+    home.open()
+    home.save()
+    (real / "models" / "x.bin").write_bytes(b"x")
+
+    again = scratch.ScratchHome.load(home.area, run=stand_in_run([]))
+
+    assert again.real == real and again.area == home.area
+    assert again.close() == ["models/x.bin: added"] and not home.area.exists()
+
+
+def test_a_scratch_home_keeps_apart_what_a_serving_server_writes(tmp_path: Path) -> None:
+    """The harness's cases need a server serving from the real state, and it writes its log there: a change to the
+    folders named live is recorded apart and is no finding; any other change is one."""
+    real = tmp_path / "spark-llm"
+    (real / "logs").mkdir(parents=True)
+    (real / "models").mkdir()
+    home = scratch.ScratchHome(real, tmp_path / "s", run=stand_in_run([]))
+    home.open()
+    (real / "logs" / "velogb10-flashnext.log").write_text("a request\n")
+    (real / "models" / "x.bin").write_bytes(b"x")
+
+    changes = home.close(live=["logs"])
+
+    assert changes == ["models/x.bin: added"]
+    assert home.live_changes == ["logs/velogb10-flashnext.log: added"]
