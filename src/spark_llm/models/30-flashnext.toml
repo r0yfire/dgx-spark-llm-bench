@@ -47,6 +47,11 @@ drafter_title = "Qwen3.8-Flash-Next"
 # EXPERIMENTAL (PS_REFUSAL_PROJECTION=on): the refusal-direction projection, made for the stock model
 refusal_projection_file = "terminal/data/experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf"
 
+# What `spark-llm pins check` follows: the revision is held with PS_REF (it reports what upstream has, never
+# "outdated"), as PolyStrata's CUDA wheels are
+[models.builds.tracks]
+revision = "held: the revision PolyStrata's setup.py pins at PS_REF (HF_REVISIONS): it moves with PS_REF, as the CUDA wheels do"
+
 [[models.builds]]
 engine = "llamacpp"
 title = "Qwen3.8-Flash-Next IQ3_S (GSQ-RCO)"
@@ -61,6 +66,9 @@ disk_gb = 90
 # the weights are read into memory, not mapped (this llama.cpp build refuses --no-mmap and takes --load-mode none)
 server_args = ["--load-mode", "none"]
 drafting = "no drafter"
+
+[models.builds.tracks]  # the same download as the polystrata build's (flashnext-iq3s): held with it
+revision = "held: the revision PolyStrata's setup.py pins at PS_REF (HF_REVISIONS): it moves with PS_REF, as the CUDA wheels do"
 
 [[models]]
 id = "flashnext-abl"

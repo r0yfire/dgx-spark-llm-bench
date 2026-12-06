@@ -6,7 +6,9 @@ name = "aider"
 title = "Aider Polyglot: 225 coding exercises in six languages, two tries each, scored as on Aider's leaderboard"
 
 [images]
-bench = "spark-llm-aider-benchmark:5dc9490bb35f"  # IMAGE: built by setup, tagged with the first 12 of aider_ref
+# IMAGE, built by setup from the checkout at aider_ref: tagged <bench_repo>:<the first 12 characters of aider_ref> (the
+# benchmark names it), so each commit of the harness builds an image of its own.
+bench_repo = "spark-llm-aider-benchmark"
 
 [pins]
 aider_repo = "https://github.com/Aider-AI/aider.git"

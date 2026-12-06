@@ -141,7 +141,9 @@ class Aider(Benchmark):
 
     @property
     def image(self) -> str:
-        return self.spec.images["bench"]
+        """IMAGE: `<images.bench_repo>:<the first 12 characters of pins.aider_ref>` (aider-polyglot.sh 56), derived
+        from the one pin, so a bumped aider_ref builds the image of its own harness."""
+        return f"{self.spec.images['bench_repo']}:{self.spec.pins['aider_ref'][:12]}"
 
     # ---------------------------------------------------------------- what the oracle prints
 

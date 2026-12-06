@@ -4,7 +4,11 @@ API (with HF_TOKEN when it is set, sent to huggingface.co only), a registry's ma
 anonymous pull token), `git ls-remote`, GitHub's latest release and PyPI's JSON. It needs no GPU, no Docker and no state
 folder. Each pin is current, outdated (upstream has another commit or digest, or a higher version), held (its file
 says it must not move, `held: <reason>` in its [tracks]: what upstream has is shown, never as outdated), or unknown (a
-lookup that failed, or a gated repo without HF_TOKEN); the check exits 1 when anything is outdated.
+lookup that failed, or a gated repo without HF_TOKEN). The check exits 1 (OUTDATED) when a pin it follows is outdated,
+else 3 (UNKNOWN) when one could not be looked up, else 0; a held pin never counts. (2 stays the usage error's.)
+
+`git ls-remote` runs in an empty folder the caller makes for the run (`folder`), looking for no repository above it,
+so no repository's git configuration (an `insteadOf`, a credential helper, a header) changes the lookup.
 
 Bumping a pin stays a manual edit, followed by the checks for that build. An image pin's bump also means reading the
 new image's ID for the parity tests (tests/parity/world.py PINNED_IMAGE_IDS: `docker image inspect -f '{{.Id}}'` of
@@ -18,12 +22,22 @@ import urllib.parse
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from spark_llm.core.allowlists import lookup_env
 from spark_llm.ports import Commands, Http
 from spark_llm.registry import Registry
-from spark_llm.schema import COMMIT, HELD, BenchmarkSpec, EngineSpec
+from spark_llm.schema import (
+    COMMIT,
+    COMMIT_KEY_ENDS,
+    HELD,
+    HF_FILE_SOURCE,
+    BenchmarkSpec,
+    EngineSpec,
+    pinned_images,
+    release_key,
+)
 from spark_llm.settings import hf_token
 
 type Kind = Literal["hf", "image", "git", "release", "pypi"]
@@ -31,6 +45,8 @@ type State = Literal["current", "outdated", "held", "unknown"]
 KINDS: tuple[Kind, ...] = ("hf", "image", "git", "release", "pypi")
 HTTP_TIMEOUT_S = 30.0  # each request's deadline
 GIT_TIMEOUT_S = 60.0  # each `git ls-remote`, as `timeout -k 5 60` would end it
+OUTDATED = 1  # the exit status when a pin it follows is outdated
+UNKNOWN = 3  # when none is, but one could not be looked up (not 2: a usage error's, argparse's)
 
 HF_API = "https://huggingface.co/api/models/"
 GITHUB_API = "https://api.github.com/repos/"
@@ -46,7 +62,6 @@ MANIFESTS = (
 )
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _GITHUB_RELEASES = re.compile(r"https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/releases/download/?")
-_HF_FILE_SOURCE = re.compile(r"(?P<repo>[\w.-]+/[\w.-]+)@(?P<revision>[0-9a-f]{40})")
 _VERSION = re.compile(r"v?(?P<numbers>[0-9]+(?:\.[0-9]+)*)")
 _CHALLENGE_PARAM = re.compile(r'(\w+)="([^"]*)"')
 
@@ -98,17 +113,19 @@ def collect(registry: Registry) -> list[Pin]:
     - pypi: each tools.toml version, and each `cuda_wheels` requirement.
 
     A SHA-256 is no pin of its own: it is the file the pinned version, release or revision holds. A pin whose file's
-    [tracks] says `held: <reason>` carries that reason (`held`): Strata's release, PolyStrata's CUDA wheels."""
+    [tracks] (or its build's `tracks`) says `held: <reason>` carries that reason (`held`): Strata's release and the
+    model revisions it fixes, PolyStrata's CUDA wheels, vllm-flash's base image."""
     found: list[Pin] = []
     for build in registry.builds():
         where = f"{build.model}:{build.engine}"
         if build.revision is not None:
-            found.append(Pin("hf", where, build.repo, build.revision, "main"))
+            found.append(Pin("hf", where, build.repo, build.revision, "main", _held(build.tracks, "revision")))
         for value in build.options.values():
             sources = value.items() if isinstance(value, dict) else ()
             for file, source in sources:
-                if (match := _HF_FILE_SOURCE.fullmatch(source)) is not None:
-                    found.append(Pin("hf", f"{where} {file}", match["repo"], match["revision"], "main"))
+                if (match := HF_FILE_SOURCE.fullmatch(source)) is not None:
+                    held = _held(build.tracks, file)
+                    found.append(Pin("hf", f"{where} {file}", match["repo"], match["revision"], "main", held))
     for setting in registry.settings.values():
         if setting.revision is not None:
             found.append(Pin("hf", setting.name, setting.default, setting.revision, "main"))
@@ -122,9 +139,8 @@ def collect(registry: Registry) -> list[Pin]:
     for owner, spec in owners:
         for requirement in spec.pins.get("cuda_wheels", "").split():
             package, _, version = requirement.partition("==")
-            pin = Pin(
-                "pypi", f"{owner} pins.cuda_wheels {package}", package, version, "latest", _held(spec, "cuda_wheels")
-            )
+            held = _held(spec.tracks, "cuda_wheels")
+            pin = Pin("pypi", f"{owner} pins.cuda_wheels {package}", package, version, "latest", held)
             found.append(pin)
     for package, version in registry.tools.items():
         found.append(Pin("pypi", f"tools.toml {package}", package, version, "latest"))
@@ -132,81 +148,83 @@ def collect(registry: Registry) -> list[Pin]:
 
 
 def _images(owner: str, spec: EngineSpec | BenchmarkSpec) -> list[Pin]:
-    named = [(f"images.{key}", key, image) for key, image in spec.images.items()]
-    named += [(setting.name, setting.name, setting.default) for setting in spec.env]
     found = []
-    for where, key, image in named:
-        name, at, digest = image.partition("@")
-        if not at or not _DIGEST.fullmatch(digest):
-            continue
+    for key, image in pinned_images(spec.images, spec.env).items():
+        where = f"images.{key}" if key in spec.images else key
+        name, _, digest = image.partition("@")
         track = spec.tracks.get(key, "")
         tag = spec.image_tags.get(key) or ("" if track.startswith(HELD) else track)
         repo, _, inline = name.rpartition(":") if ":" in name.rsplit("/", 1)[-1] else (name, "", "")
         followed = tag.removeprefix(f"{repo}:") if tag else inline
-        found.append(Pin("image", f"{owner} {where}", repo, digest, followed, _held(spec, key)))
+        found.append(Pin("image", f"{owner} {where}", repo, digest, followed, _held(spec.tracks, key)))
     return found
 
 
 def _commits(owner: str, spec: EngineSpec | BenchmarkSpec) -> list[Pin]:
     found = []
     for key, commit in spec.pins.items():
-        prefix = next((key.removesuffix(end) for end in ("ref", "commit") if key.endswith(end)), None)
+        prefix = next((key.removesuffix(end) for end in COMMIT_KEY_ENDS if key.endswith(end)), None)
         if prefix is None:
             continue
         tag = spec.pins.get(f"{prefix}tag")
         track = f"refs/tags/{tag}" if tag else "HEAD"
-        found.append(
-            Pin("git", f"{owner} pins.{key}", spec.pins.get(f"{prefix}repo", ""), commit, track, _held(spec, key))
-        )
+        source = spec.pins.get(f"{prefix}repo", "")
+        found.append(Pin("git", f"{owner} pins.{key}", source, commit, track, _held(spec.tracks, key)))
     settings = {setting.name: setting for setting in spec.env}
     for name, setting in settings.items():
         if name.endswith("_REF"):
             repo = settings.get(name.removesuffix("_REF") + "_REPO")
             repo_url = repo.default if repo else ""
-            found.append(Pin("git", f"{owner} {name}", repo_url, setting.default, "HEAD", _held(spec, name)))
+            found.append(Pin("git", f"{owner} {name}", repo_url, setting.default, "HEAD", _held(spec.tracks, name)))
     return found
 
 
 def _releases(owner: str, spec: EngineSpec | BenchmarkSpec) -> list[Pin]:
-    if "releases" not in spec.pins:
+    key = release_key(spec.pins, spec.env)  # its tag or version pin, its *_VERSION setting, or `releases` itself
+    if key is None:
         return []
     match = _GITHUB_RELEASES.fullmatch(spec.pins["releases"])
     source = match["repo"] if match else spec.pins["releases"]
-    for key in ("tag", "version"):
-        if key in spec.pins:
-            return [Pin("release", f"{owner} pins.{key}", source, spec.pins[key], "latest", _held(spec, key))]
-    version = next((setting for setting in spec.env if setting.name.endswith("_VERSION")), None)
-    current, where = (version.default, version.name) if version else ("", "pins.releases")
-    return [Pin("release", f"{owner} {where}", source, current, "latest", _held(spec, where.removeprefix("pins.")))]
+    settings = {setting.name: setting.default for setting in spec.env}
+    if key in settings:
+        current, where = settings[key], key
+    else:  # nothing names the version when the key is `releases` itself
+        current, where = ("" if key == "releases" else spec.pins[key]), f"pins.{key}"
+    return [Pin("release", f"{owner} {where}", source, current, "latest", _held(spec.tracks, key))]
 
 
-def _held(spec: EngineSpec | BenchmarkSpec, key: str) -> str:
-    """Why the pin `key` of the file must not move (its `held: <reason>` track), or "" when it follows upstream."""
-    track = spec.tracks.get(key, "")
+def _held(tracks: Mapping[str, str], key: str) -> str:
+    """Why the pin `key` must not move (its `held: <reason>` track), or "" when it follows upstream."""
+    track = tracks.get(key, "")
     return track.removeprefix(HELD) if track.startswith(HELD) else ""
 
 
 # ---------------------------------------------------------------- what upstream holds
 
 
-def latest(pin: Pin, http: Http, cmd: Commands, env: Mapping[str, str]) -> str | None:
+def latest(
+    pin: Pin, http: Http, cmd: Commands, env: Mapping[str, str], *, folder: Path, why: list[str] | None = None
+) -> str | None:
     """What `pin` follows holds now upstream (a commit, `sha256:<digest>`, a tag or a version), or None when that is
-    unknown. `env` is the run's environment (Settings.env): HF_TOKEN comes from it, for huggingface.co only, and git
-    gets an allow-listed part of it."""
+    unknown, the reason then added to `why` when it is given. `env` is the run's environment (Settings.env): HF_TOKEN
+    comes from it, for huggingface.co only, and git gets an allow-listed part of it. `folder` is an empty folder git
+    runs in (lookup_env): the caller makes it, and removes it after."""
     try:
-        return _latest(pin, http, cmd, env)
-    except _Unknown:
+        return _latest(pin, http, cmd, env, folder)
+    except _Unknown as unknown:
+        if why is not None:
+            why.append(str(unknown))
         return None
 
 
-def _latest(pin: Pin, http: Http, cmd: Commands, env: Mapping[str, str]) -> str:
+def _latest(pin: Pin, http: Http, cmd: Commands, env: Mapping[str, str], folder: Path) -> str:
     match pin.kind:
         case "hf":
             return _hf(pin, http, env)
         case "image":
             return _image(pin, http)
         case "git":
-            return _git(pin, cmd, env)
+            return _git(pin, cmd, env, folder)
         case "release":
             url = f"{GITHUB_API}{_path(pin.source)}/releases/latest"
             return _field(_json(http, url, "GitHub"), "tag_name", "GitHub")
@@ -307,12 +325,14 @@ def _anonymous_token(http: Http, challenge: str, path: str) -> str:
     raise _Unknown("the registry's token service gave no token")
 
 
-def _git(pin: Pin, cmd: Commands, env: Mapping[str, str]) -> str:
-    """The commit the repo's HEAD, or the tag `track` names (peeled: an annotated tag's commit), points at now."""
+def _git(pin: Pin, cmd: Commands, env: Mapping[str, str], folder: Path) -> str:
+    """The commit the repo's HEAD, or the tag `track` names (peeled: an annotated tag's commit), points at now. git
+    runs in `folder`, outside any repository (lookup_env), so it reads no git configuration at all."""
     if not pin.source.startswith("https://"):
         raise _Unknown("not a repository URL")
     patterns = [pin.track] if pin.track == "HEAD" else [pin.track, f"{pin.track}^{{}}"]
-    found = cmd.query(["git", "ls-remote", pin.source, *patterns], env=lookup_env(env), timeout=GIT_TIMEOUT_S)
+    argv = ["git", "ls-remote", pin.source, *patterns]
+    found = cmd.query(argv, cwd=folder, env=lookup_env(env, folder=folder), timeout=GIT_TIMEOUT_S)
     if found.returncode != 0:
         raise _Unknown(f"git ls-remote failed (status {found.returncode})")
     refs = {}  # `<oid> TAB <ref>` lines: a ref's commit, and an annotated tag's as `<ref>^{}`
@@ -340,18 +360,16 @@ def _newer(pin: Pin, upstream: str) -> bool:
     return upstream != pin.current
 
 
-def check(pins: Sequence[Pin], http: Http, cmd: Commands, env: Mapping[str, str]) -> list[PinStatus]:
-    """Each pin's status, in order; each source (kind, source, track) asked once. A held pin is held whatever its
-    source answers (unknown when it answers nothing)."""
+def check(pins: Sequence[Pin], http: Http, cmd: Commands, env: Mapping[str, str], *, folder: Path) -> list[PinStatus]:
+    """Each pin's status, in order; each source (kind, source, track) asked once, through `latest` (git in `folder`).
+    A held pin is held whatever its source answers (unknown when it answers nothing)."""
     asked: dict[tuple[str, str, str], tuple[str | None, str]] = {}
     found = []
     for pin in pins:
         key = (pin.kind, pin.source, pin.track)
         if key not in asked:
-            try:
-                asked[key] = (_latest(pin, http, cmd, env), "")
-            except _Unknown as why:
-                asked[key] = (None, str(why))
+            why: list[str] = []
+            asked[key] = (latest(pin, http, cmd, env, folder=folder, why=why), "; ".join(why))
         upstream, reason = asked[key]
         if upstream is None:
             found.append(PinStatus(pin, "unknown", None, reason))
@@ -391,5 +409,8 @@ def report(statuses: Sequence[PinStatus]) -> list[str]:
 
 
 def exit_status(statuses: Sequence[PinStatus]) -> int:
-    """1 when a pin is outdated, else 0 (a held or unknown one is not)."""
-    return int(any(status.state == "outdated" for status in statuses))
+    """OUTDATED (1) when a pin it follows is outdated, else UNKNOWN (3) when one could not be looked up, else 0: a
+    check that could look nothing up never passes for one that found everything current. A held pin never counts,
+    whatever its lookup gave."""
+    followed = {status.state for status in statuses if not status.pin.held}
+    return OUTDATED if "outdated" in followed else UNKNOWN if "unknown" in followed else 0

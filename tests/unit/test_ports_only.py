@@ -35,6 +35,9 @@ MODULES = {
     "socket": "the network: Http",
     "ssl": "the network: Http",
     "urllib": "the network: Http",
+    # Only builds and splits URLs, but its package's urllib.request is the network: a rule of its own, so an exception
+    # can name urllib.parse without covering urllib.request (review of Task 25, F2)
+    "urllib.parse": "the urllib package (urllib.request is the network: Http)",
     "http": "the network: Http",
     "asyncio": "programs and the network: Commands, Http",
     "select": "file descriptors: the adapters",
@@ -152,9 +155,8 @@ ALLOWED = (
     ),
     Allowed(
         "pins.py",
-        frozenset({"urllib"}),
-        "urllib.parse only (quote, urlencode): pins check builds the URLs it asks; every request goes through the "
-        "Http port",
+        frozenset({"urllib.parse"}),
+        "urllib.parse (quote, urlencode): pins check builds the URLs it asks; every request goes through the Http port",
     ),
     Allowed(
         "settings.py",
@@ -176,10 +178,12 @@ class Violation:
 
 
 def _module_rule(name: str) -> tuple[str, str] | None:
-    for module, why in MODULES.items():
-        if name == module or name.startswith(f"{module}."):
-            return module, why
-    return None
+    """The rule of the most specific module of MODULES that `name` is or is inside (urllib.parse, not urllib)."""
+    found = [module for module in MODULES if name == module or name.startswith(f"{module}.")]
+    if not found:
+        return None
+    module = max(found, key=len)
+    return module, MODULES[module]
 
 
 def _name_rule(dotted: str) -> tuple[str, str] | None:
@@ -247,16 +251,18 @@ def scan(source: str, module: str) -> list[Violation]:
                     aliases[alias.name.split(".")[0]] = alias.name.split(".")[0]
                 add(node, _module_rule(alias.name))
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            add(node, _module_rule(node.module))
+            rules = []  # each name's: a name's own, else its module's or submodule's (`from urllib import parse`)
             for alias in node.names:
                 dotted = f"{node.module}.{alias.name}"
                 aliases[alias.asname or alias.name] = dotted
-                add(node, _name_rule(dotted) or (_module_rule(dotted) if not _module_rule(node.module) else None))
+                rules.append(_name_rule(dotted) or _module_rule(dotted))
+            for rule in dict.fromkeys(rules):  # each once
+                add(node, rule)
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            dotted = _dotted(node, aliases)
+            dotted = _dotted(node, aliases)  # a name, or a submodule reached through its package (urllib.request)
             if dotted is not None:
-                add(node, _name_rule(dotted))
+                add(node, _name_rule(dotted) or _module_rule(dotted))
         elif isinstance(node, ast.Call):
             function = node.func
             if isinstance(function, ast.Name) and function.id in BUILTINS and function.id not in aliases:
@@ -306,6 +312,11 @@ CAUGHT = [
     ("import subprocess as sp", "subprocess"),
     ("from subprocess import run", "subprocess"),
     ("import urllib.request", "urllib"),
+    ("from urllib import request", "urllib"),
+    ("import urllib.parse", "urllib.parse"),  # a rule of its own: only an exception that names it covers it
+    ("from urllib import parse", "urllib.parse"),
+    ("from urllib.parse import quote", "urllib.parse"),
+    ("import urllib.parse\nurllib.request.urlopen('https://x')", "urllib"),  # reached through the package
     ("from http import client", "http"),
     ("import http.client", "http"),
     ("import socket", "socket"),
@@ -395,3 +406,29 @@ def test_exceptions_cover_only_what_they_name() -> None:
     assert allowed(environ) is None  # settings.py gets the environment from cli.py
     assert allowed(scan("import subprocess", "adapters/commands.py")[0]) is not None
     assert allowed(scan("import subprocess", "core/serving.py")[0]) is None
+
+
+@pytest.mark.parametrize(
+    "source", ["import urllib.parse", "from urllib.parse import quote, urlencode", "from urllib import parse"]
+)
+def test_the_pins_exception_covers_urllib_parse(source: str) -> None:
+    assert [violation.rule for violation in scan(source, "pins.py")] == ["urllib.parse"]
+    assert all(allowed(violation) is not None for violation in scan(source, "pins.py"))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import urllib.request",
+        "from urllib import request",
+        "from urllib.request import urlopen",
+        "import urllib",
+        "import urllib.parse\nurllib.request.urlopen('https://x').read()",
+        "import urllib.parse, urllib.request",
+    ],
+)
+def test_the_pins_exception_does_not_cover_urllib_request(source: str) -> None:
+    # review of Task 25, F2: pins.py may build URLs (urllib.parse), never make a request outside the Http port
+    left = [violation for violation in scan(source, "pins.py") if allowed(violation) is None]
+
+    assert [violation.rule for violation in left][:1] == ["urllib"]

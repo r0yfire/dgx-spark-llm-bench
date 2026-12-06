@@ -7,7 +7,9 @@ import locale
 import os
 import signal
 import sys
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import NoReturn
 
 from spark_llm import __version__, app, pins
@@ -130,11 +132,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="report, for every pin, whether upstream has something newer (exit 1 when anything is outdated)",
         description=(
             "For every pin in the model, engine and benchmark files and tools.toml, ask upstream what it follows "
-            "holds now (the Hugging Face revision API, with HF_TOKEN when set; image registries; git ls-remote; "
-            "GitHub releases; PyPI) and print one line per pin, current, outdated with the newer value, held (its "
-            "file says it must not move: what upstream has and why), or unknown, then the counts of each kind. It "
-            "only reads: no GPU, no Docker, no state folder. Exit status 1 when anything is outdated (a held pin "
-            "never is)."
+            "holds now (the Hugging Face revision API, with HF_TOKEN when set; image registries; git ls-remote, run "
+            "in a temporary folder with no git configuration; GitHub releases; PyPI) and print one line per pin, "
+            "current, outdated with the newer value, held (its file says it must not move: what upstream has and "
+            "why), or unknown, then the counts of each kind. It only reads: no GPU, no Docker, no state folder. Exit "
+            "status 0 when every pin it follows is current, 1 when one is outdated, 3 when none is outdated but one "
+            "could not be looked up (offline, a gated repo without HF_TOKEN); a held pin never counts. A usage error "
+            "is 2, and any other error 1."
         ),
         epilog=(
             "Bumping a pin stays a manual edit, followed by the checks for that build. An image pin bumped needs its "
@@ -230,7 +234,10 @@ def _pins_check(args: argparse.Namespace) -> int:
     # same under --dry-run (its lookups are queries).
     settings = Settings.from_env(args.env, yes=args.yes, dry_run=args.dry_run)
     ports = for_run(settings, args.ports(settings))
-    statuses = pins.check(pins.collect(Registry.load()), ports.http, ports.commands, settings.env)
+    # git ls-remote runs in an empty folder made for this run, outside any repository (pins.check), removed after it
+    with tempfile.TemporaryDirectory(prefix="spark-llm-pins-") as folder:
+        statuses = pins.check(pins.collect(Registry.load()), ports.http, ports.commands, settings.env,
+                              folder=Path(folder))  # fmt: skip
     for line in pins.report(statuses):
         ports.console.info(line)
     return pins.exit_status(statuses)

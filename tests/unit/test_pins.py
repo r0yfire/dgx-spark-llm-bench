@@ -25,9 +25,11 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 DIGEST_REF = re.compile(r"[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}")  # a tag beside it is ignored
 VERSION = re.compile(r"[0-9]+(\.[0-9]+)+")
-# Images made here, not downloaded: each built from a pinned checkout whose commit its tag names (vllm-flash's from
-# blazux's recipe at recipe_ref, on a base pinned by digest; Aider's benchmark image from aider_ref).
-BUILT = {("vllm-flash", "built_prefix"), ("aider", "bench")}
+# Images made here, not downloaded: each built from a pinned checkout whose commit its tag names, derived from that
+# pin (vllm-flash's from blazux's recipe at recipe_ref, on a base pinned by digest; Aider's benchmark image from
+# aider_ref). What Aider's Dockerfile fetches while the image builds (its base image, toolchains and packages) is not
+# pinned: it is whatever is current then (the owner's policy: only what was measured is pinned).
+BUILT = {("vllm-flash", "built_prefix"), ("aider", "bench_repo")}
 # The tools the code installs from PyPI (the Hugging Face CLI into the state folder's venv, ninja into PolyStrata's):
 # each needs its tools.toml version, or it installs the latest
 INSTALLED_TOOLS = frozenset({HF_CLI_PACKAGE, NINJA_PACKAGE})

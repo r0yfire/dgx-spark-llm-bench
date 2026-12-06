@@ -813,7 +813,7 @@ def test_the_declaration_is_the_oracles() -> None:
 
     assert spec.pins == {"aider_repo": oracle["AIDER_REPO"], "aider_ref": oracle["AIDER_REF"],
                          "polyglot_repo": oracle["POLYGLOT_REPO"], "polyglot_ref": oracle["POLYGLOT_REF"]}  # fmt: skip
-    assert spec.images == {"bench": oracle["IMAGE"]}
+    assert aider(machine()).image == oracle["IMAGE"] == IMAGE  # IMAGE="spark-llm-aider-benchmark:${AIDER_REF:0:12}"
     defaults = {s.name: s.default for s in spec.env}
     assert defaults == {
         "AIDER_SUBSET": "", "AIDER_KEYWORDS": "", "AIDER_LANGUAGES": "", "AIDER_TRIES": oracle["TRIES"],
@@ -821,6 +821,17 @@ def test_the_declaration_is_the_oracles() -> None:
         "AIDER_THINKING": oracle["THINKING"], "AIDER_EFFORT": oracle["EFFORT"],
         "AIDER_MAX_TOKENS": oracle["MAX_TOKENS"],
     }  # fmt: skip
+
+
+def test_the_image_tag_follows_aider_ref() -> None:
+    # review of checkpoint 6, F1: the tag is the ref's first 12 characters, from the one pin (as the oracle computes
+    # it), so a bumped aider_ref builds an image of its own instead of finding the old harness's image already built
+    m = machine()
+    spec = registry().benchmarks["aider"]
+    bumped = spec.model_copy(update={"pins": {**spec.pins, "aider_ref": "0123456789ab" + "c" * 28}})
+
+    assert Aider(m.ctx, bumped).image == "spark-llm-aider-benchmark:0123456789ab" != aider(m).image
+    assert AIDER_REF[:12] not in str(spec.images)  # no second copy of the ref to forget when bumping it
 
 
 def test_the_subset_file_is_the_oracles_byte_for_byte() -> None:

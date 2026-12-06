@@ -258,7 +258,7 @@ def test_a_pinned_image_without_an_image_tag_declares_the_tag_pins_check_follows
     ("tracks", "problem"),
     [
         ({"server": "other/image:v1"}, "is not a tag of org/image"),
-        ({"OTHER": "org/image:v1"}, "names no image or setting"),
+        ({"OTHER": "org/image:v1"}, "names no pin"),
         ({"IMG": "org/image:latest"}, "already in image_tags"),
     ],
     ids=["other-repo", "nothing", "both"],
@@ -277,6 +277,9 @@ def test_a_held_pin_names_its_reason_beside_it() -> None:
     assert spec.tracks == {"tag": "held: the last release that runs it"}
 
 
+RELEASES = "https://github.com/o/r/releases/download"
+
+
 @pytest.mark.parametrize(
     ("tracks", "problem"),
     [({"tag": "held: "}, "needs its reason"), ({"other": "held: why"}, "names no pin")],
@@ -284,4 +287,101 @@ def test_a_held_pin_names_its_reason_beside_it() -> None:
 )
 def test_a_held_track_needs_a_reason_and_a_pin(tracks: dict[str, str], problem: str) -> None:
     with pytest.raises(ValidationError, match=problem):
-        EngineSpec.model_validate({**ENGINE, "pins": {"tag": "v1"}, "tracks": tracks})
+        EngineSpec.model_validate({**ENGINE, "pins": {"tag": "v1", "releases": RELEASES}, "tracks": tracks})
+
+
+# Each kind of pin pins check reads from an engine's or benchmark's file, and the name it is held by (pins.collect)
+HOLDABLE = [
+    ({"images": {"server": f"org/image@{DIGEST}"}}, "server"),  # an image pinned by digest
+    ({"env": [PINNED]}, "IMG"),  # a setting's default pinned by digest
+    ({"pins": {"repo": "https://github.com/o/r.git", "ref": "0" * 40}}, "ref"),  # a commit
+    ({"pins": {"recipe_repo": "https://github.com/o/r.git", "recipe_commit": "0" * 40}}, "recipe_commit"),
+    ({"env": [{"name": "X_REPO", "default": "https://github.com/o/r.git"}, {"name": "X_REF", "default": "0" * 40}]},
+     "X_REF"),  # a commit setting
+    ({"pins": {"tag": "v1", "releases": RELEASES}}, "tag"),  # a release, at its tag
+    ({"pins": {"version": "v1", "releases": RELEASES}}, "version"),  # or its version
+    ({"pins": {"releases": RELEASES}, "env": [{"name": "X_VERSION", "default": "1.0"}]}, "X_VERSION"),  # or setting
+    ({"pins": {"releases": RELEASES}}, "releases"),  # a release with nothing naming its version
+    ({"pins": {"cuda_wheels": "a==1 b==2"}}, "cuda_wheels"),  # PyPI requirements
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("fields", "name"), HOLDABLE)
+def test_a_held_track_can_name_any_pin_of_its_file(fields: dict[str, object], name: str) -> None:
+    spec = EngineSpec.model_validate({**ENGINE, **fields, "tracks": {name: "held: why"}})
+
+    assert spec.tracks == {name: "held: why"}
+    assert BenchmarkSpec.model_validate({"name": "b", "title": "B", **fields, "tracks": {name: "held: why"}})
+
+
+# Review of Task 25, F1: names of a file that collect reads no pin from (a hold there would be silently ignored)
+NO_PIN = [
+    ({"pins": {"version": "v1", "releases": RELEASES, "tarball_sha256": "a" * 64}}, "releases"),  # velogb10's
+    ({"pins": {"version": "v1", "releases": RELEASES, "tarball_sha256": "a" * 64}}, "tarball_sha256"),
+    ({"pins": {"repo": "https://github.com/o/r.git", "tag": "v1", "ref": "0" * 40, "releases": RELEASES}}, "repo"),
+    ({"pins": {"tag": "v1", "ref": "0" * 40, "releases": RELEASES, "engine_version": "0.1"}}, "engine_version"),
+    ({"pins": {"tag": "v1"}}, "tag"),  # a tag with no releases: the git pin follows it, nothing is read from it
+    ({"pins": {"tag": "v1", "version": "v2", "releases": RELEASES}}, "version"),  # the release is read at its tag
+    ({"pins": {"releases": RELEASES}, "env": [{"name": "X_VERSION", "default": "1.0"}]}, "releases"),
+    ({"images": {"bench": "spark-llm-aider-benchmark:5dc9490bb35f"}}, "bench"),  # built here: no digest
+    ({"images": {"built_prefix": "qwen38-flash-dgx:v0.33"}}, "built_prefix"),
+    ({"env": [{"name": "VG_PORT", "default": "8101"}]}, "VG_PORT"),  # a setting that pins nothing
+    ({"env": [{"name": "X_REPO", "default": "https://github.com/o/r.git"}, {"name": "X_REF", "default": "0" * 40}]},
+     "X_REPO"),
+]  # fmt: skip
+
+
+def test_a_track_in_a_file_with_no_pin_says_so_plainly() -> None:
+    # ruling CP6-2: the refusal names the pins a file has, or says it has none (not an empty list)
+    with pytest.raises(ValidationError) as refused:
+        EngineSpec.model_validate({**ENGINE, "env": [{"name": "VG_PORT", "default": "8101"}],
+                                   "tracks": {"VG_PORT": "held: why"}})  # fmt: skip
+    message = refused.value.errors()[0]["msg"]
+
+    assert message.endswith("tracks.VG_PORT names no pin of this file: pins check reads no pin from it")
+    with pytest.raises(
+        ValidationError, match=r"tracks.repo names no pin of this file \(pins check reads one from: ref\)"
+    ):
+        EngineSpec.model_validate({**ENGINE, "pins": {"repo": "https://github.com/o/r.git", "ref": "0" * 40},
+                                   "tracks": {"repo": "held: why"}})  # fmt: skip
+
+
+@pytest.mark.parametrize("value", ["held: why", "org/image:v1"], ids=["held", "tag"])
+@pytest.mark.parametrize(("fields", "name"), NO_PIN)
+def test_a_track_on_a_name_that_builds_no_pin_is_refused(fields: dict[str, object], name: str, value: str) -> None:
+    with pytest.raises(ValidationError, match=f"tracks.{name} names no pin"):
+        EngineSpec.model_validate({**ENGINE, **fields, "tracks": {name: value}})
+    with pytest.raises(ValidationError, match=f"tracks.{name} names no pin"):
+        BenchmarkSpec.model_validate({"name": "b", "title": "B", **fields, "tracks": {name: value}})
+
+
+# ---------------------------------------------------------------- a build's held pins (review of Task 25, F3)
+
+SOURCES = {"a.gguf": "org/other@" + "1" * 40, "b.gguf": "org/other"}  # a file at a revision, and one at none
+SOURCED = {**BUILD, "revision": "0" * 40, "options": {"file_sources": SOURCES, "n": "x"}}
+
+
+def test_a_build_can_hold_its_revision_and_its_file_sources() -> None:
+    # a pin another held pin fixes (Strata v0.2.13 names these revisions): `held: <reason>` beside it, in the build
+    build = Build.model_validate({**SOURCED, "tracks": {"revision": "held: why", "a.gguf": "held: why"}})
+
+    assert build.tracks == {"revision": "held: why", "a.gguf": "held: why"}
+    assert Build.model_validate(SOURCED).tracks == {}
+
+
+@pytest.mark.parametrize(
+    ("build", "tracks", "problem"),
+    [
+        ({**SOURCED, "revision": None}, {"revision": "held: why"}, "tracks.revision names no pin"),  # not pinned
+        (SOURCED, {"b.gguf": "held: why"}, "tracks.b.gguf names no pin"),  # no revision: no pin read from it
+        (SOURCED, {"c.gguf": "held: why"}, "tracks.c.gguf names no pin"),
+        (SOURCED, {"n": "held: why"}, "tracks.n names no pin"),
+        (SOURCED, {"revision": "main"}, "only holds"),  # a build's pin follows its repo's main
+        (SOURCED, {"a.gguf": "held: "}, "needs its reason"),
+    ],
+    ids=["no-revision", "unpinned-source", "no-source", "option", "not-held", "no-reason"],
+)
+def test_a_build_holds_only_its_own_pins_with_a_reason(build: dict[str, object], tracks: dict[str, str],
+                                                        problem: str) -> None:  # fmt: skip
+    with pytest.raises(ValidationError, match=problem):
+        Build.model_validate({**build, "tracks": tracks})

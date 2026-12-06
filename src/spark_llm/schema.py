@@ -86,6 +86,40 @@ def check_image_tags(
 
 # A `tracks` value that holds its pin: `held: <why it must not move>` (ruling R25-7).
 HELD = "held: "
+# The ends of a [pins] key that holds a commit (`ref`, `recipe_ref`, `commit`), cloned from its `<prefix>repo`.
+COMMIT_KEY_ENDS = ("ref", "commit")
+# A model file a build fetches from another repo (Strata's file_sources): `<repo>@<commit>`.
+HF_FILE_SOURCE = re.compile(r"(?P<repo>[\w.-]+/[\w.-]+)@(?P<revision>[0-9a-f]{40})")
+
+
+def pinned_images(images: Mapping[str, str], env: list[EnvSetting]) -> dict[str, str]:
+    """The images of an engine's or benchmark's file pinned by digest, by their name there: an `images` key, or the
+    setting whose default it is (images first, each in its file's order)."""
+    found = {name: image for name, image in images.items() if PINNED_IMAGE.fullmatch(image)}
+    return found | {setting.name: setting.default for setting in env if PINNED_IMAGE.fullmatch(setting.default)}
+
+
+def release_key(pins: Mapping[str, str], env: list[EnvSetting]) -> str | None:
+    """The name a file's GitHub release pin (its `releases`) is read from: its `tag` or `version` pin, else its
+    `*_VERSION` setting, else `releases` itself; None when the file has no `releases`."""
+    if "releases" not in pins:
+        return None
+    for key in ("tag", "version"):
+        if key in pins:
+            return key
+    return next((setting.name for setting in env if setting.name.endswith("_VERSION")), "releases")
+
+
+def pin_keys(images: Mapping[str, str], pins: Mapping[str, str], env: list[EnvSetting]) -> list[str]:
+    """Every name of an engine's or benchmark's file that `spark-llm pins check` reads a pin from (pins.collect): an
+    image pinned by digest (an `images` key or a setting), a commit (a [pins] key ending in `ref` or `commit`, a
+    `*_REF` setting), the release's name (release_key) and `cuda_wheels`. Only these can be held or tracked."""
+    found = [*pinned_images(images, env), *(key for key in pins if key.endswith(COMMIT_KEY_ENDS))]
+    found += [setting.name for setting in env if setting.name.endswith("_REF")]
+    release = release_key(pins, env)
+    found += [release] if release is not None else []
+    found += ["cuda_wheels"] if "cuda_wheels" in pins else []
+    return list(dict.fromkeys(found))
 
 
 def check_tracks(
@@ -95,19 +129,22 @@ def check_tracks(
     pins: Mapping[str, str],
     env: list[EnvSetting],
 ) -> None:
-    """Each `tracks` entry: what `spark-llm pins check` follows upstream, where the file does not say it otherwise.
-    Either the tag of an image pinned by digest that has no `image_tags` entry (cleanup removes such an image by its
-    digest alone, as the oracle does: the tag is only what the digest was read from), checked as an `image_tags` entry
-    is (an image has one or the other); or `held: <reason>` for any pin of the file (a [pins] key, an image, a setting)
-    that must not move: pins check reports what upstream has and why it is held, never that it is outdated."""
+    """Each `tracks` entry: what `spark-llm pins check` follows upstream, where the file does not say it otherwise,
+    on a name it reads a pin from (pin_keys; any other is refused, so no entry is silently ignored). Either the tag of
+    an image pinned by digest that has no `image_tags` entry (cleanup removes such an image by its digest alone, as
+    the oracle does: the tag is only what the digest was read from), checked as an `image_tags` entry is (an image has
+    one or the other); or `held: <reason>` for any pin of the file that must not move: pins check reports what
+    upstream has and why it is held, never that it is outdated."""
+    keys = pin_keys(images, pins, env)
     tags = {}
     for name, value in tracks.items():
+        if name not in keys:
+            read = f" (pins check reads one from: {', '.join(keys)})" if keys else ": pins check reads no pin from it"
+            raise ValueError(f"tracks.{name} names no pin of this file{read}")
         if not value.startswith(HELD):
             tags[name] = value
         elif not value.removeprefix(HELD).strip():
             raise ValueError(f"tracks.{name}: a held pin needs its reason (`held: <reason>`)")
-        elif name not in pins and name not in images and name not in {setting.name for setting in env}:
-            raise ValueError(f"tracks.{name} names no pin, image or setting of this file")
     check_image_tags(tags, images, env, table="tracks")
     for name in tags:
         if name in image_tags:
@@ -127,6 +164,29 @@ class Build(_Schema):
     served: str  # the served model name
     disk_gb: int = 80  # GB an install needs (disk_gb; DeepSeek's is computed by its engine)
     options: dict[str, Annotated[OptionValue, PlainValidator(_option_value)]] = {}
+    # Its pins another held pin fixes, each `held: <reason>` (pins check reports what upstream has, never that it is
+    # outdated): `revision`, or a file of a map option whose source is `<repo>@<commit>` (Strata's file_sources).
+    tracks: dict[str, str] = {}
+
+    @model_validator(mode="after")
+    def _held(self) -> Self:
+        sources = {
+            file
+            for value in self.options.values()
+            if isinstance(value, dict)
+            for file, source in value.items()
+            if HF_FILE_SOURCE.fullmatch(source)
+        }
+        for name, value in self.tracks.items():
+            if name not in sources and not (name == "revision" and self.revision is not None):
+                raise ValueError(f"tracks.{name} names no pin of this build (its revision, or a file of a "
+                                 "<repo>@<commit> source)")  # fmt: skip
+            if not value.startswith(HELD):
+                raise ValueError(f"tracks.{name}: a build's pin follows its repo's main; a track here only holds it "
+                                 "(`held: <reason>`)")  # fmt: skip
+            if not value.removeprefix(HELD).strip():
+                raise ValueError(f"tracks.{name}: a held pin needs its reason (`held: <reason>`)")
+        return self
 
 
 class AiderSettings(_Schema):

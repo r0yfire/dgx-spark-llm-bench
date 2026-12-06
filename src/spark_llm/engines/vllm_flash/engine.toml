@@ -13,12 +13,17 @@ max_ctx = 262144  # the model's native window (the recipe's YaRN option is not u
 
 [pins]
 recipe_repo = "https://github.com/blazux/qwen3.8-Flash-DGX.git"
+# Bumping it means reading the base image again from the new commit's Dockerfile (its FROM line): the install refuses
+# a recipe whose Dockerfile does not start FROM images.base.
 recipe_ref = "01731a10c93dfab07ec6fabf6a30cde7f4bfc25d"
 
 [images]
 base = "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"
 # The image built from the recipe is tagged <built_prefix>-<the first 8 characters of recipe_ref> (the engine names it).
 built_prefix = "qwen38-flash-dgx:v0.33"
+
+[tracks]  # what `spark-llm pins check` follows: the base is held (it reports what upstream has, never "outdated")
+base = "held: the recipe's Dockerfile at recipe_ref names it (FROM, as the install checks): it moves with recipe_ref"
 
 [paths]  # under the state folder
 recipe = "blazux"  # the recipe's checkout
