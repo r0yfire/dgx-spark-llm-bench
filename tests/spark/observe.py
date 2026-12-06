@@ -27,8 +27,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 GIB = 1 << 30
+SMALL_FILE = 1 << 20  # a file at least this large in an engine folder is a release or a binary
 PROC = Path("/proc")
 NET = Path("/sys/class/net")
+ROUTES = Path("/proc/net/route")
+BENCHMARK_CONTAINERS_ARGV = ["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"]
+BENCHMARK_IMAGES = ("spark-llm-aider-benchmark", "cybench/cybench")  # Aider's benchmark image, Cybench's agent
 LISTENERS_ARGV = ["ss", "-ltnpH"]
 CONTAINERS_ARGV = ["docker", "ps", "-a", "--format", '{{.Names}}\t{{.Label "spark-llm"}}']
 LABEL_VALUE = "1"  # docker run --label spark-llm=1
@@ -92,11 +96,19 @@ def _same_address(listening: str, bind: str) -> bool:
 
 
 def exposure_problems(listeners: Iterable[Listener], *, bind: str, port: int) -> list[str]:
-    """The design's exposure rule: every new listener is BIND:PORT or on the loopback; one line per other one."""
+    """The design's exposure rule: every new listener is BIND:PORT or on the loopback; one line per other one. With
+    BIND=0.0.0.0, Docker's `-p PORT:...` also listens on [::]:PORT: beside a 0.0.0.0:PORT listener that is the same
+    exposure on IPv6, and is accepted (review of Task 29, F20); alone it is not."""
+    found = list(listeners)
+    v4_wildcard = any(item.port == port and _same_address(item.address, bind) for item in found)
     return [
         f"{listener.described()} is neither {bind}:{port} (BIND:PORT) nor on the loopback"
-        for listener in listeners
-        if not (is_loopback(listener.address) or (listener.port == port and _same_address(listener.address, bind)))
+        for listener in found
+        if not (
+            is_loopback(listener.address)
+            or (listener.port == port and _same_address(listener.address, bind))
+            or (listener.port == port and listener.address == "::" and bind == "0.0.0.0" and v4_wildcard)
+        )
     ]
 
 
@@ -502,6 +514,15 @@ def refused(outcome: str) -> bool:
     return outcome in ("HTTP 401", "HTTP 403", "refused")
 
 
+def lan_answer_ok(port: int, outcome: str, *, bind: str, bind_port: int) -> bool:
+    """A LAN probe without the key, or with a wrong one: at BIND:PORT, with BIND not on the loopback, the server must
+    answer 401 or 403 (a refused connection there means no server was probed: review of Task 29, F18); any other
+    port may also refuse the connection."""
+    if port == bind_port and not is_loopback(bind):
+        return outcome in ("HTTP 401", "HTTP 403")
+    return refused(outcome)
+
+
 def lan_address() -> str | None:
     """The address this machine reaches its network from (the source of its default route); no packet is sent."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -544,10 +565,61 @@ def tree_changes(before: TreeState, after: TreeState) -> list[str]:
     return lines
 
 
-def rx_bytes(net: Path = NET) -> int:
-    """The bytes every network interface but the loopback has received."""
-    total = 0
-    for interface in sorted(net.iterdir()):
-        if interface.name != "lo":
-            total += int((interface / "statistics" / "rx_bytes").read_text().strip())
-    return total
+def default_interface(routes: str) -> str | None:
+    """The interface of the default route (destination 0.0.0.0, the lowest metric) in /proc/net/route's text."""
+    found: list[tuple[int, str]] = []
+    for line in routes.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) >= 7 and fields[1] == "00000000" and fields[6].isdigit():
+            found.append((int(fields[6]), fields[0]))
+    return min(found)[1] if found else None
+
+
+def rx_bytes(net: Path = NET, routes: Path = ROUTES) -> int:
+    """The bytes the default route's interface has received: container traffic also crosses docker0 and a veth, and
+    a veth that goes away takes its count with it (review of Task 29, F21). Without a default route, every interface
+    but the loopback."""
+    try:
+        interface = default_interface(routes.read_text())
+    except OSError:
+        interface = None
+    names = [interface] if interface else [entry.name for entry in sorted(net.iterdir()) if entry.name != "lo"]
+    return sum(int((net / name / "statistics" / "rx_bytes").read_text().strip()) for name in names)
+
+
+def large_changes(before: TreeState, after: TreeState, size: int) -> list[str]:
+    """tree_changes, of the files at least `size` bytes on either side: a large file of an engine folder changed or
+    added is a download (review of Task 29, F17)."""
+    big = {path for state in (before, after) for path, (length, _, _) in state.items() if length >= size}
+    return tree_changes({k: v for k, v in before.items() if k in big}, {k: v for k, v in after.items() if k in big})
+
+
+# ---------------------------------------------------------------- what else may be running
+
+
+def lock_holders(locks: str, inode: int) -> list[int]:
+    """The PIDs holding a flock on the file with this inode, from /proc/locks (`N: FLOCK ADVISORY WRITE PID
+    MAJ:MIN:INODE ...`; a `->` line waits and holds nothing)."""
+    holders = []
+    for line in locks.splitlines():
+        fields = line.split()
+        if len(fields) >= 6 and fields[1] == "FLOCK" and fields[5].rsplit(":", 1)[-1] == str(inode):
+            holders.append(int(fields[4]))
+    return holders
+
+
+def benchmark_containers(listing: str) -> list[str]:
+    """The containers of BENCHMARK_CONTAINERS_ARGV's listing that run a benchmark: Aider's and Cybench's."""
+    found = []
+    for line in listing.splitlines():
+        name, _, image = line.partition("\t")
+        if any(marker in image for marker in BENCHMARK_IMAGES):
+            found.append(f"{name.strip()} ({image.strip()})")
+    return found
+
+
+def leaks(text: str, secret: Secret | None, canaries: Mapping[str, str]) -> list[str]:
+    """What a tool's output must never hold and does: the key, and each canary by its variable (review of Task 29,
+    F8)."""
+    found = ["the API key"] if secret is not None and secret.text and secret.text in text else []
+    return found + [f"the {name} canary" for name, value in canaries.items() if value and value in text]

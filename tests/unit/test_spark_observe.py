@@ -81,10 +81,9 @@ def test_exposure_allows_bind_port_and_loopback_only() -> None:
 
     problems = observe.exposure_problems(listeners, bind="0.0.0.0", port=8000)
 
-    assert problems == [
+    assert problems == [  # [::]:8000 sits beside 0.0.0.0:8000: Docker's publication on both stacks
         "0.0.0.0:8003 (side port) is neither 0.0.0.0:8000 (BIND:PORT) nor on the loopback",
         "192.168.7.20:8000 (lan only) is neither 0.0.0.0:8000 (BIND:PORT) nor on the loopback",
-        "[::]:8000 (every v6 interface) is neither 0.0.0.0:8000 (BIND:PORT) nor on the loopback",
     ]
 
 
@@ -509,9 +508,129 @@ def test_tree_state_and_its_changes(tmp_path: Path) -> None:
     assert observe.tree_changes(before, before) == []
 
 
-def test_rx_bytes_sums_every_interface_but_the_loopback(tmp_path: Path) -> None:
-    for name, received in (("lo", 900), ("enP7s7", 1000), ("wlP9s9", 24)):
-        (tmp_path / name / "statistics").mkdir(parents=True)
-        (tmp_path / name / "statistics" / "rx_bytes").write_text(f"{received}\n")
+ROUTES = (
+    "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+    "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+    "enP7s7\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+    "wlP9s9\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n"
+)
 
-    assert observe.rx_bytes(tmp_path) == 1024
+
+def interfaces(net: Path) -> None:
+    for name, received in (("lo", 900), ("enP7s7", 1000), ("wlP9s9", 24), ("docker0", 77), ("veth1", 77)):
+        (net / name / "statistics").mkdir(parents=True)
+        (net / name / "statistics" / "rx_bytes").write_text(f"{received}\n")
+
+
+def test_rx_bytes_counts_the_default_routes_interface_only(tmp_path: Path) -> None:
+    """Container traffic crosses docker0 and a veth as well as the uplink, and a veth can vanish mid-measurement: only
+    the interface of the default route (the lowest metric) counts (review of Task 29, F21)."""
+    interfaces(tmp_path / "net")
+    (tmp_path / "route").write_text(ROUTES)
+
+    assert observe.default_interface(ROUTES) == "enP7s7"
+    assert observe.rx_bytes(tmp_path / "net", tmp_path / "route") == 1000
+
+
+def test_rx_bytes_without_a_default_route_sums_every_interface_but_the_loopback(tmp_path: Path) -> None:
+    interfaces(tmp_path / "net")
+
+    assert observe.default_interface(ROUTES.splitlines()[0]) is None
+    assert observe.rx_bytes(tmp_path / "net", tmp_path / "no-route") == 1178
+
+
+# ---------------------------------------------------------------- review of Task 29
+
+
+def test_exposure_accepts_dockers_v6_wildcard_beside_its_v4_one() -> None:
+    """Docker's `-p PORT:8000` publishes on 0.0.0.0:PORT and [::]:PORT; with BIND=0.0.0.0 the second is the same
+    exposure on IPv6 (review of Task 29, F20). Alone, or on another port, or with a loopback BIND, it is not."""
+    both = [Listener("0.0.0.0", 8000, "docker-proxy"), Listener("::", 8000, "docker-proxy")]
+
+    assert observe.exposure_problems(both, bind="0.0.0.0", port=8000) == []
+    assert observe.exposure_problems([Listener("::", 8000)], bind="0.0.0.0", port=8000) == [
+        "[::]:8000 is neither 0.0.0.0:8000 (BIND:PORT) nor on the loopback"
+    ]
+    assert observe.exposure_problems([Listener("0.0.0.0", 8000), Listener("::", 8001)], bind="0.0.0.0", port=8000) == [
+        "[::]:8001 is neither 0.0.0.0:8000 (BIND:PORT) nor on the loopback"
+    ]
+    assert observe.exposure_problems(
+        [Listener("127.0.0.1", 8000), Listener("::", 8000)], bind="127.0.0.1", port=8000
+    ) == ["[::]:8000 is neither 127.0.0.1:8000 (BIND:PORT) nor on the loopback"]
+
+
+@pytest.mark.parametrize(
+    ("port", "outcome", "bind", "ok"),
+    [
+        (8000, "HTTP 401", "0.0.0.0", True),
+        (8000, "HTTP 403", "0.0.0.0", True),
+        (8000, "refused", "0.0.0.0", False),  # nothing answers where the server must
+        (8000, "timeout", "0.0.0.0", False),
+        (8000, "HTTP 200", "0.0.0.0", False),
+        (8001, "refused", "0.0.0.0", True),
+        (8001, "HTTP 401", "0.0.0.0", True),
+        (8001, "HTTP 200", "0.0.0.0", False),
+        (8000, "refused", "127.0.0.1", True),
+        (8000, "HTTP 200", "127.0.0.1", False),
+    ],
+)
+def test_a_lan_probe_of_bind_port_must_reach_the_server(port: int, outcome: str, bind: str, ok: bool) -> None:
+    """With BIND on a LAN address, BIND:PORT probed through the LAN must answer 401 or 403: a refused connection
+    there means no server was probed (review of Task 29, F18). Any other port may refuse."""
+    assert observe.lan_answer_ok(port, outcome, bind=bind, bind_port=8000) is ok
+
+
+def test_lock_holders_reads_proc_locks() -> None:
+    text = (
+        "1: FLOCK  ADVISORY  WRITE 4242 103:02:5551212 0 EOF\n"
+        "2: POSIX  ADVISORY  WRITE 99 103:02:777 0 EOF\n"
+        "3: -> FLOCK  ADVISORY  WRITE 4343 103:02:5551212 0 EOF\n"
+        "4: FLOCK  ADVISORY  WRITE 4444 103:02:12 0 EOF\n"
+    )
+
+    assert observe.lock_holders(text, 5551212) == [4242]
+    assert observe.lock_holders(text, 1) == []
+
+
+def test_benchmark_containers_are_aiders_and_cybenchs() -> None:
+    text = (
+        "affectionate_x\tspark-llm-aider-benchmark:5dc9490bb35f\n"
+        "llm-cybertiel\tghcr.io/ggml-org/llama.cpp@sha256:0\n"
+        "agent\tcybench/cybench@sha256:8a26\n"
+        "other\tubuntu\n"
+    )
+
+    assert observe.benchmark_containers(text) == [
+        "affectionate_x (spark-llm-aider-benchmark:5dc9490bb35f)",
+        "agent (cybench/cybench@sha256:8a26)",
+    ]
+    assert observe.BENCHMARK_CONTAINERS_ARGV == ["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"]
+
+
+def test_leaks_names_the_key_and_each_canary_an_output_holds() -> None:
+    secret = observe.Secret(b"sk-local-" + b"ab" * 16)
+    canaries = {"HF_TOKEN": "canary-hf-1", "OPENAI_API_KEY": "canary-openai-1", "CC": "canary-cc-1"}
+
+    found = observe.leaks(f"started {secret.text}; env CC=canary-cc-1", secret, canaries)
+
+    assert found == ["the API key", "the CC canary"]
+    assert observe.leaks("clean", secret, canaries) == []
+    assert observe.leaks("canary-hf-1", None, canaries) == ["the HF_TOKEN canary"]
+
+
+def test_large_changes_keep_only_files_at_or_over_the_size() -> None:
+    """An engine release downloaded again under 256 MiB passes the bytes-received limit: a large file of an engine
+    folder changed or added is the sign (review of Task 29, F17)."""
+    before = {"bin/engine": (5_000_000, 1, 10), "cfg.json": (10, 1, 11), "gone.so": (2_000_000, 1, 16)}
+    after = {
+        "bin/engine": (5_000_000, 2, 12),
+        "cfg.json": (12, 2, 13),
+        "new.tar.gz": (3_000_000, 3, 14),
+        "small.txt": (1, 1, 15),
+    }
+
+    assert observe.large_changes(before, after, 1 << 20) == [
+        "bin/engine: changed (size, mtime or inode)",
+        "gone.so: removed",
+        "new.tar.gz: added",
+    ]

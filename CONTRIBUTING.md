@@ -44,7 +44,7 @@ The Mac half runs `uv sync --locked`, ruff, ruff's format check, mypy, the unit 
 
 ## The Spark tier
 
-`tests/spark/` checks the real installation on the Spark: every build's install (nothing downloaded), start, the harness's own key probes, status and stop, with nothing left running (`test_lifecycle.py`); what each server listens on, and that the LAN address refuses every probe without the key (`test_exposure.py`); and that canary credentials and the key reach no server's environment, command line or log, nor any file of the state folder (`test_no_key_leaks.py`). It starts and stops every model, so it runs only by hand, with the owner's OK, while nothing serves and no benchmark runs. The gate never selects it: pyproject's `addopts` leaves out the `spark` marker, and it is skipped unless `SPARK_LLM_SPARK_TESTS=1`.
+`tests/spark/` checks the real installation on the Spark: every build's install (nothing downloaded), start, the harness's own key probes, status and stop, with nothing left running (`test_lifecycle.py`); what each server listens on, and that the LAN address refuses every probe without the key (`test_exposure.py`); and that canary credentials and the key reach no server's environment, command line or log, no tool's output, nor any file of the state folder (`test_no_key_leaks.py`). It starts and stops every model, so it runs only by hand, with the owner's OK, while nothing serves and no benchmark runs. The gate never selects it: pyproject's `addopts` leaves out the `spark` marker, and it is skipped unless `SPARK_LLM_SPARK_TESTS=1`.
 
 ```bash
 # on the Spark, in the checkout under test, after uv sync
@@ -52,10 +52,20 @@ SPARK_LLM_SPARK_TESTS=1 uv run pytest -m spark tests/spark -v
 SPARK_LLM_SPARK_TESTS=1 SPARK_LLM_SPARK_BUILDS=cybertiel:llamacpp uv run pytest -m spark tests/spark   # one build
 ```
 
-- It refuses to begin while anything runs (an engine or proxy process, one of our containers, PORT, VG_PORT or SG_PORT in use, a PID file), so it never stops a server it did not start, and at its end it stops what it started.
-- It runs the package as a program, on the state folder and ports the environment names (the tool's defaults), with fresh canary values for `HF_TOKEN`, `OPENAI_API_KEY` and `CC`. It never takes the benchmark lock itself and never signals a process: only `spark-llm stop` stops a server.
-- Its settings: `SPARK_LLM_SPARK_CLI` (the package's command; default this interpreter's `-m spark_llm`), `SPARK_LLM_SPARK_BUILDS` (`model:engine`, comma-separated), `SPARK_LLM_SPARK_LAN` (the address the exposure probes use; default the source of the default route), `SPARK_LLM_SPARK_RX_LIMIT_MB` (what an install may receive, 256), `SPARK_LLM_SPARK_SCAN_LIMIT_MB` (files above it are listed, not read, 256), `SPARK_LLM_SPARK_MEM_TOLERANCE_GIB` (4) and `SPARK_LLM_SPARK_STOP_WAIT` (seconds a stop may take to leave nothing running, 180).
-- A new test there takes its place in `tests/spark/session.py` (`STEPS`, `LOOPBACK_STEP` or `FINAL`); one without a place is refused. Its pure logic gets unit tests with made-up machine output (`tests/unit/test_spark_observe.py`, `tests/unit/test_spark_session.py`).
+Where it runs is a choice, and the real state folder and the tool's ports are used only when asked:
+
+| Setting | Default | Other values |
+|---|---|---|
+| `SPARK_LLM_SPARK_TESTS_HOME` | `scratch`: a scratch copy of the state folder (`SPARK_LLM_HOME`, default `~/spark-llm`), made when the run begins and removed at its end | `real`: the state folder itself; or an absolute folder, used as it is |
+| `SPARK_LLM_SPARK_TESTS_PORTS` | `free`: three free high ports for `PORT`, `VG_PORT` and `SG_PORT` | `default`: the tool's (`PORT`, `VG_PORT`, `SG_PORT`, else 8000, 8001 and 8002); or three ports, `PORT,VG_PORT,SG_PORT` |
+| `SPARK_LLM_SPARK_TESTS_SCRATCH` | the state folder's parent | where the scratch copy is made |
+
+The scratch copy (`tests/spark/scratch.py`) copies every small file and hard-links every large one, so the weights are read in place and a container sees them (a symbolic link to a host path is broken inside a container). Make it on the state folder's file system: across file systems a large file falls back to a symbolic link, which the Docker engines cannot read. The key, the active state, PID files, the lock, logs, results and the Cybench and Aider checkouts are left out, so the first start makes the copy's own key. A tool's writes land in the copy; a download replaces a file's name, never its content.
+
+- It refuses to begin while anything runs: an engine or proxy process, one of our containers (even an exited one, which `docker ps -a` lists: removing it is the owner's call), the tool's ports or its own in use, a PID file, a holder of the benchmark lock, or an Aider or Cybench container. So it never stops a server it did not start, and at its end it stops what it started, then removes its scratch copy once nothing runs from it.
+- It runs the package as a program, with fresh canary values for `HF_TOKEN`, `OPENAI_API_KEY` and `CC`. It never takes the benchmark lock itself and never signals a process: only `spark-llm stop` stops a server. An install it is about to run must find the build installed (a dry-run start says what is missing): the tier never downloads one.
+- Its other settings: `SPARK_LLM_SPARK_CLI` (the package's command; default this interpreter's `-m spark_llm`), `SPARK_LLM_SPARK_BUILDS` (`model:engine`, comma-separated), `SPARK_LLM_SPARK_LAN` (the address the exposure probes use; default the source of the default route), `SPARK_LLM_SPARK_RX_LIMIT_MB` (what an install may receive, 256), `SPARK_LLM_SPARK_SCAN_LIMIT_MB` (files above it are listed, not read, 256), `SPARK_LLM_SPARK_MEM_TOLERANCE_GIB` (4) and `SPARK_LLM_SPARK_STOP_WAIT` (seconds a stop may take to leave nothing running, 180).
+- A new test there takes its place in `tests/spark/session.py` (`STEPS`, `LOOPBACK_STEP` or `FINAL`); one without a place is refused. Its pure logic gets unit tests with made-up machine output (`tests/unit/test_spark_observe.py`, `tests/unit/test_spark_session.py`, `tests/unit/test_spark_scratch.py`).
 - Never pass `-l` (`--showlocals`): it prints every local of a failing test, the key included.
 
 ## Style

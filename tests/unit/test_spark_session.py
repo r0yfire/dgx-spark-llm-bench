@@ -20,11 +20,14 @@ SECRET = Secret(b"sk-local-" + b"9a" * 16 + b"\n")
 # ---------------------------------------------------------------- settings
 
 
-def test_settings_default_as_the_tool_reads_them(tmp_path: Path) -> None:
+def test_settings_default_to_a_scratch_state_and_free_ports(tmp_path: Path) -> None:
+    """The real state folder and the tool's ports only by explicit choice (review of Task 29, F6, held for the
+    owner): by default the tier works on a scratch copy of the state and three free high ports."""
     settings = SparkSettings.from_env({"HOME": str(tmp_path)})
 
-    assert settings.home == tmp_path / "spark-llm"
-    assert (settings.port, settings.vg_port, settings.sg_port, settings.bind) == (8000, 8001, 8002, "0.0.0.0")
+    assert settings.real_home == tmp_path / "spark-llm"
+    assert (settings.home_choice, settings.ports_choice) == ("scratch", "free")
+    assert settings.bind == "0.0.0.0"
     assert settings.cli == (sys.executable, "-m", "spark_llm")
     assert settings.rx_limit == 256 << 20 and settings.scan_limit == 256 << 20
     assert settings.mem_tolerance == 4 * observe.GIB
@@ -36,9 +39,9 @@ def test_settings_from_the_environment(tmp_path: Path) -> None:
         "HOME": "/home/x",
         "SPARK_LLM_HOME": str(tmp_path),
         "PORT": "18000",
-        "VG_PORT": "18001",
-        "SG_PORT": "18002",
         "BIND": "127.0.0.1",
+        "SPARK_LLM_SPARK_TESTS_HOME": "real",
+        "SPARK_LLM_SPARK_TESTS_PORTS": "default",
         "SPARK_LLM_SPARK_CLI": "/opt/bin/spark-llm --no-wait",
         "SPARK_LLM_SPARK_LAN": "192.0.2.7",
         "SPARK_LLM_SPARK_RX_LIMIT_MB": "64",
@@ -49,12 +52,47 @@ def test_settings_from_the_environment(tmp_path: Path) -> None:
 
     settings = SparkSettings.from_env(env)
 
-    assert settings.home == tmp_path
-    assert (settings.port, settings.vg_port, settings.sg_port, settings.bind) == (18000, 18001, 18002, "127.0.0.1")
+    assert settings.real_home == tmp_path
+    assert (settings.home_choice, settings.ports_choice, settings.bind) == ("real", "default", "127.0.0.1")
     assert settings.cli == ("/opt/bin/spark-llm", "--no-wait")
     assert settings.lan == "192.0.2.7"
     assert (settings.rx_limit, settings.scan_limit, settings.mem_tolerance) == (64 << 20, 8 << 20, 2 * observe.GIB)
     assert settings.builds == ("cybertiel:llamacpp", "flashnext-abl:velogb10")
+
+
+def test_a_home_and_ports_given_outright(tmp_path: Path) -> None:
+    settings = SparkSettings.from_env(
+        {
+            "HOME": "/home/x",
+            "SPARK_LLM_SPARK_TESTS_HOME": str(tmp_path),
+            "SPARK_LLM_SPARK_TESTS_PORTS": "18000,18001,18002",
+        }
+    )
+
+    assert settings.home_choice == str(tmp_path)
+    assert settings.ports_choice == (18000, 18001, 18002)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SPARK_LLM_SPARK_TESTS_PORTS", "18000,18001"),
+        ("SPARK_LLM_SPARK_TESTS_PORTS", "a,b,c"),
+        ("SPARK_LLM_SPARK_TESTS_HOME", "relative/x"),
+    ],
+)
+def test_a_home_or_ports_that_cannot_be_used_are_refused(name: str, value: str) -> None:
+    with pytest.raises(session.SettingError, match=name):
+        SparkSettings.from_env({"HOME": "/home/x", name: value})
+
+
+def test_ports_resolve_as_chosen() -> None:
+    env = {"PORT": "9000"}
+
+    assert session.resolve_ports("default", env) == (9000, 8001, 8002)
+    assert session.resolve_ports((18000, 18001, 18002), env) == (18000, 18001, 18002)
+    free = session.resolve_ports("free", env)
+    assert len(set(free)) == 3 and all(port > 1023 and port not in (8000, 8001, 8002) for port in free)
 
 
 @pytest.mark.parametrize("name", ["PORT", "SPARK_LLM_SPARK_RX_LIMIT_MB", "SPARK_LLM_SPARK_MEM_TOLERANCE_GIB"])
@@ -112,15 +150,24 @@ def test_loopback_targets_one_per_key_mechanism_that_takes_a_loopback_bind(tmp_p
 # ---------------------------------------------------------------- the package as a program
 
 
-def test_cli_env_exports_the_canaries_and_the_bind() -> None:
+def test_cli_env_exports_the_canaries_the_home_the_ports_and_the_bind() -> None:
     canaries = {"HF_TOKEN": "c-hf", "OPENAI_API_KEY": "c-openai", "CC": "c-cc"}
-    base = {"PATH": "/usr/bin", "HF_TOKEN": "the user's", "SPARK_LLM_SPARK_TESTS": "1"}
+    base = {"PATH": "/usr/bin", "HF_TOKEN": "the user's", "SPARK_LLM_SPARK_TESTS": "1", "PORT": "8000"}
+    place = {"home": Path("/scratch/state"), "ports": (18000, 18001, 18002)}
 
-    started = session.cli_env(base, canaries, bind="127.0.0.1")
-    installing = session.cli_env(base, canaries, hf_canary=False)
+    started = session.cli_env(base, canaries, **place, bind="127.0.0.1")
+    installing = session.cli_env(base, canaries, **place, hf_canary=False)
 
-    assert started == {"PATH": "/usr/bin", "HF_TOKEN": "c-hf", "OPENAI_API_KEY": "c-openai", "CC": "c-cc"} | {
-        "BIND": "127.0.0.1"
+    assert started == {
+        "PATH": "/usr/bin",
+        "HF_TOKEN": "c-hf",
+        "OPENAI_API_KEY": "c-openai",
+        "CC": "c-cc",
+        "SPARK_LLM_HOME": "/scratch/state",
+        "PORT": "18000",
+        "VG_PORT": "18001",
+        "SG_PORT": "18002",
+        "BIND": "127.0.0.1",
     }
     assert installing["HF_TOKEN"] == "the user's" and installing["CC"] == "c-cc" and "BIND" not in installing
 
@@ -144,6 +191,23 @@ def test_run_cli_captures_output_and_status(tmp_path: Path) -> None:
     assert run.returncode == 3
     assert "out [" in run.output and "{KEY}" in run.output
     assert SECRET.text not in run.output and SECRET.text not in str(run)
+    assert run.leaked == ("the API key",)
+
+
+def test_run_cli_names_a_canary_in_the_output() -> None:
+    """The key or a canary in a tool's output is a finding, not only redacted (review of Task 29, F8)."""
+    script = "import os; print('env', os.environ['CC'])"
+    canaries = {"HF_TOKEN": "c-hf-1", "OPENAI_API_KEY": "c-openai-1", "CC": "c-cc-1"}
+
+    run = session.run_cli(
+        (sys.executable, "-c", script), [], env={"CC": "c-cc-1"}, secret=SECRET, canaries=canaries, timeout=30
+    )
+    clean = session.run_cli(
+        (sys.executable, "-c", "print('ok')"), [], env={}, secret=SECRET, canaries=canaries, timeout=30
+    )
+
+    assert run.leaked == ("the CC canary",)
+    assert clean.leaked == ()
 
 
 # ---------------------------------------------------------------- what is kept of a server
@@ -188,6 +252,61 @@ def test_process_seen_reads_its_environment_names_and_canaries(tmp_path: Path) -
     assert seen.key_in_command is False and seen.where == "process 42 (server)"
     assert gone.env.readable is False
     assert SECRET.text not in repr(seen)
+
+
+def test_sessions_count_each_pid_files_members() -> None:
+    """Every PID file present must lead to a session with a member, so the engine's own environment and command line
+    are read, not only its proxy's (review of Task 29, F19)."""
+    processes = [
+        observe.Process(4200, 4200, "gb10_inference", ("x",)),
+        observe.Process(4201, 4200, "worker", ("y",)),
+        observe.Process(4300, 4300, "python3", ("auth-proxy.py",)),
+    ]
+
+    found = session.sessions_of(
+        {".velogb10.pid": 4200, ".velogb10-proxy.pid": 4300, ".sglang-proxy.pid": 9999}, processes
+    )
+
+    assert found == {".velogb10.pid": 2, ".velogb10-proxy.pid": 1, ".sglang-proxy.pid": 0}
+    assert session.empty_sessions(found) == [".sglang-proxy.pid"]
+
+
+def test_not_installed_reads_the_dry_run_start() -> None:
+    """An install on the state must download nothing: a build the dry-run start finds missing is a failure the
+    tier reports without installing (review of Task 29, F5)."""
+    output = (
+        "\x1b[1m(dry run: cybertiel on llamacpp is not installed yet; missing: weights (/s/models/x), image y)\x1b[0m\n"
+    )
+
+    assert session.not_installed(output) == ["weights (/s/models/x), image y"]
+    assert session.not_installed("+ docker run -d --name llm-cybertiel\n") == []
+
+
+def test_a_target_knows_its_engine_folders(tmp_path: Path) -> None:
+    by_id = {target.id: target for target in session.targets()}
+
+    assert by_id["flashnext-abl:velogb10"].engine_trees(tmp_path) == [tmp_path / "velogb10"]
+    assert by_id["flashnext:polystrata"].engine_trees(tmp_path) == [
+        tmp_path / "polystrata",
+        tmp_path / "polystrata-data",
+    ]
+    assert by_id["cybertiel:llamacpp"].engine_trees(tmp_path) == []
+
+
+def test_lan_problems_hold_bind_port_to_an_answer() -> None:
+    outcomes = {
+        (8000, "/v1/chat/completions", "without a key"): "refused",
+        (8000, "/v1/chat/completions", "with a wrong key"): "HTTP 401",
+        (8001, "/v1/chat/completions", "without a key"): "refused",
+        (8001, "/v1/chat/completions", "with a wrong key"): "HTTP 200",
+    }
+
+    found = session.lan_problems("192.0.2.7", outcomes, bind="0.0.0.0", port=8000)
+
+    assert found == [
+        "192.0.2.7:8000/v1/chat/completions without a key: refused",
+        "192.0.2.7:8001/v1/chat/completions with a wrong key: HTTP 200",
+    ]
 
 
 def test_probe_host_follows_the_bind() -> None:

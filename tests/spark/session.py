@@ -3,29 +3,39 @@ keeps of each server it starts. The tests in this folder are thin: they ask the 
 observe, and judge with tests/spark/observe.py. tests/unit/test_spark_session.py checks what does not need the Spark.
 
 The session runs the package the way a user does, as a program (`SPARK_LLM_SPARK_CLI`, default this interpreter's
-`-m spark_llm`), on the state folder and ports the environment names (the tool's own defaults: ~/spark-llm, 8000,
-8001, 8002), with fresh canary values for HF_TOKEN, OPENAI_API_KEY and CC in its environment. It never takes the
-benchmark lock itself, never signals a process and never stops a container: only `spark-llm stop` does, for a server
-the session started. It refuses to begin while anything is serving (the design's "nothing running"), so it never
-stops a server it did not start."""
+`-m spark_llm`), with fresh canary values for HF_TOKEN, OPENAI_API_KEY and CC in its environment. Where it runs is a
+choice (review of Task 29, F6, held for the owner): by default a scratch copy of the state folder (tests/spark/
+scratch.py) and three free high ports; the real state folder (`SPARK_LLM_SPARK_TESTS_HOME=real`) and the tool's ports
+(`SPARK_LLM_SPARK_TESTS_PORTS=default`) only when asked. It never takes the benchmark lock itself, never signals a
+process and never stops a container: only `spark-llm stop` does, for a server the session started. It refuses to
+begin while anything is serving (the design's "nothing running", on the real state folder and the tool's ports as
+well as its own), while the benchmark lock is held, or while an Aider or Cybench container runs, so it never stops a
+server it did not start."""
 
 import json
 import os
 import shlex
+import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tests.spark import observe
+from tests.spark import observe, scratch
 from tests.spark.observe import Listener, Process, Secret, Snapshot
 
 KIT_ENGINE = "vllm-myllmbox"  # the build whose container myllmbox's run.sh names itself (KIT_CONTAINER)
 MECHANISMS = ("native", "proxy", "middleware")  # the design's three key mechanisms: an engine.toml's `auth`
 LOOPBACK = "127.0.0.1"
 CHAT = "/v1/chat/completions"
+DEFAULT_PORTS = (8000, 8001, 8002)  # the tool's PORT, VG_PORT and SG_PORT
+PORT_NAMES = ("PORT", "VG_PORT", "SG_PORT")
+HOME_SETTING = "SPARK_LLM_SPARK_TESTS_HOME"
+PORTS_SETTING = "SPARK_LLM_SPARK_TESTS_PORTS"
 
 # The tier's tests in the order they run for each build (pytest_collection_modifyitems in tests/spark/conftest.py):
 # install, start, status, exposure, the key, stop. Then the loopback starts, one per key mechanism, then FINAL.
@@ -45,6 +55,7 @@ FINAL = (
     "test_no_key_in_any_file_log_or_result",
     "test_api_key_unchanged",
     "test_no_command_line_ever_held_the_key",
+    "test_no_tool_output_held_the_key_or_a_canary",
 )
 
 
@@ -62,16 +73,39 @@ def _number(env: Mapping[str, str], name: str, default: int) -> int:
     return int(value)
 
 
+type PortsChoice = str | tuple[int, int, int]  # "free", "default", or the three ports given
+
+
+def _home_choice(env: Mapping[str, str]) -> str:
+    value = env.get(HOME_SETTING) or "scratch"
+    if value not in ("scratch", "real") and not Path(value).is_absolute():
+        raise SettingError(f"{HOME_SETTING} must be scratch, real or an absolute folder, not {value!r}")
+    return value
+
+
+def _ports_choice(env: Mapping[str, str]) -> PortsChoice:
+    value = env.get(PORTS_SETTING) or "free"
+    if value in ("free", "default"):
+        return value
+    parts = [part.strip() for part in value.split(",")]
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        raise SettingError(
+            f"{PORTS_SETTING} must be free, default or three ports (PORT,VG_PORT,SG_PORT), not {value!r}"
+        )
+    return (int(parts[0]), int(parts[1]), int(parts[2]))
+
+
 @dataclass(frozen=True)
 class SparkSettings:
-    """The tier's settings, from the environment it runs in. The package's own (SPARK_LLM_HOME, PORT, VG_PORT,
-    SG_PORT, BIND) are read with the package's defaults; the tier's own start with SPARK_LLM_SPARK_."""
+    """The tier's settings, from the environment it runs in. `real_home` is the state folder the package's
+    SPARK_LLM_HOME names (default ~/spark-llm): the source of the scratch copy, or, by choice, the folder the tier
+    works on. The tier's own settings start with SPARK_LLM_SPARK_."""
 
     env: Mapping[str, str] = field(repr=False)
-    home: Path
-    port: int
-    vg_port: int
-    sg_port: int
+    real_home: Path
+    home_choice: str  # "scratch", "real" or an absolute folder
+    ports_choice: PortsChoice
+    scratch_parent: Path  # where a scratch state is made: beside the real one by default, so hard links work
     bind: str
     cli: tuple[str, ...]
     lan: str | None
@@ -83,15 +117,16 @@ class SparkSettings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> SparkSettings:
-        home = env.get("SPARK_LLM_HOME") or f"{env.get('HOME', '')}/spark-llm"
+        real_home = Path(env.get("SPARK_LLM_HOME") or f"{env.get('HOME', '')}/spark-llm")
+        resolve_ports("default", env)  # the tool's own PORT, VG_PORT and SG_PORT must be numbers whatever is chosen
         cli = env.get("SPARK_LLM_SPARK_CLI")
         builds = env.get("SPARK_LLM_SPARK_BUILDS")
         return cls(
             env=dict(env),
-            home=Path(home),
-            port=_number(env, "PORT", 8000),
-            vg_port=_number(env, "VG_PORT", 8001),
-            sg_port=_number(env, "SG_PORT", 8002),
+            real_home=real_home,
+            home_choice=_home_choice(env),
+            ports_choice=_ports_choice(env),
+            scratch_parent=Path(env.get("SPARK_LLM_SPARK_TESTS_SCRATCH") or real_home.parent),
             bind=env.get("BIND") or "0.0.0.0",
             cli=tuple(shlex.split(cli)) if cli else (sys.executable, "-m", "spark_llm"),
             lan=env.get("SPARK_LLM_SPARK_LAN") or None,
@@ -102,9 +137,22 @@ class SparkSettings:
             builds=tuple(part.strip() for part in builds.split(",") if part.strip()) if builds else None,
         )
 
-    @property
-    def ports(self) -> tuple[int, int, int]:
-        return (self.port, self.vg_port, self.sg_port)
+
+def resolve_ports(choice: PortsChoice, env: Mapping[str, str]) -> tuple[int, int, int]:
+    """PORT, VG_PORT and SG_PORT for the tier: the three given, the tool's (`default`: the environment's, else 8000,
+    8001 and 8002), or three free high ports (`free`), none of the tool's defaults."""
+    if isinstance(choice, tuple):
+        return choice
+    if choice == "default":
+        return (_number(env, "PORT", 8000), _number(env, "VG_PORT", 8001), _number(env, "SG_PORT", 8002))
+    found: list[int] = []
+    while len(found) < 3:
+        with socket.socket() as sock:
+            sock.bind(("", 0))
+            port = int(sock.getsockname()[1])
+        if port not in found and port not in DEFAULT_PORTS:
+            found.append(port)
+    return (found[0], found[1], found[2])
 
 
 # ---------------------------------------------------------------- the builds
@@ -113,7 +161,8 @@ class SparkSettings:
 @dataclass(frozen=True)
 class Target:
     """A build as the tier serves it: its model and engine, the name it serves under, its engine's kind and key
-    mechanism, the container a start runs it in (None for a native engine), and its folders under models/."""
+    mechanism, the container a start runs it in (None for a native engine), its folders under models/, and its
+    engine's own folders in the state folder."""
 
     model: str
     engine: str
@@ -121,6 +170,7 @@ class Target:
     kind: str
     auth: str
     folders: tuple[str, ...]
+    engine_folders: tuple[str, ...] = ()
 
     @property
     def id(self) -> str:
@@ -137,6 +187,16 @@ class Target:
         """The model tree an install of it must leave unchanged: its weights and its drafter, if it has one."""
         return [home / "models" / folder for folder in self.folders]
 
+    def engine_trees(self, home: Path) -> list[Path]:
+        """Its engine's folders, in which an install must add or change no large file (an engine downloaded again)."""
+        return [home / folder for folder in self.engine_folders]
+
+
+def _engine_folders(paths: Mapping[str, str]) -> tuple[str, ...]:
+    """An engine's [paths] that are folders (not PID files), those inside another left out, in declared order."""
+    folders = [value for value in paths.values() if not value.endswith(".pid")]
+    return tuple(f for f in folders if not any(f != other and f.startswith(other + "/") for other in folders))
+
 
 def targets(chosen: Sequence[str] | None = None) -> list[Target]:
     """Every build in registry order (`spark-llm list`), or those `chosen` names (`model:engine`), in that order."""
@@ -148,7 +208,17 @@ def targets(chosen: Sequence[str] | None = None) -> list[Target]:
         engine = registry.engines[build.engine]
         drafter = build.options.get("drafter")
         folders = (build.folder, *([drafter] if isinstance(drafter, str) else []))
-        found.append(Target(build.model, build.engine, build.served, engine.kind, engine.auth, folders))
+        found.append(
+            Target(
+                build.model,
+                build.engine,
+                build.served,
+                engine.kind,
+                engine.auth,
+                folders,
+                _engine_folders(engine.paths),
+            )
+        )
     if chosen is None:
         return found
     unknown = sorted(set(chosen) - {target.id for target in found})
@@ -190,13 +260,21 @@ def loopback_targets(env: Mapping[str, str]) -> dict[str, Target]:
 
 
 def cli_env(
-    base: Mapping[str, str], canaries: Mapping[str, str], *, bind: str | None = None, hf_canary: bool = True
+    base: Mapping[str, str],
+    canaries: Mapping[str, str],
+    *,
+    home: Path,
+    ports: tuple[int, int, int],
+    bind: str | None = None,
+    hf_canary: bool = True,
 ) -> dict[str, str]:
     """The environment the package runs in: the tier's, without the tier's own SPARK_LLM_SPARK_ settings, with the
-    canaries exported (HF_TOKEN's only when `hf_canary`: an install hands HF_TOKEN to the Hugging Face CLI, which
-    sends it to the Hub, where a made-up value is refused) and BIND when given."""
+    tier's state folder and ports, the canaries exported (HF_TOKEN's only when `hf_canary`: an install hands HF_TOKEN
+    to the Hugging Face CLI, which sends it to the Hub, where a made-up value is refused) and BIND when given."""
     env = {name: value for name, value in base.items() if not name.startswith("SPARK_LLM_SPARK_")}
     env |= {name: value for name, value in canaries.items() if hf_canary or name != "HF_TOKEN"}
+    env["SPARK_LLM_HOME"] = str(home)
+    env |= {name: str(port) for name, port in zip(PORT_NAMES, ports, strict=True)}
     if bind is not None:
         env["BIND"] = bind
     return env
@@ -209,12 +287,14 @@ def redact(text: str, secret: Secret | None) -> str:
 
 @dataclass(frozen=True)
 class Run:
-    """A run of the package: its argv, exit status, output (stdout and stderr together, the key redacted) and time."""
+    """A run of the package: its argv, exit status, output (stdout and stderr together, the key redacted), time, and
+    what its output held that it must never hold (the key, a canary: observe.leaks)."""
 
     argv: tuple[str, ...]
     returncode: int
     output: str
     seconds: float
+    leaked: tuple[str, ...] = ()
 
     def __str__(self) -> str:
         tail = self.output[-6000:]
@@ -222,7 +302,13 @@ class Run:
 
 
 def run_cli(
-    cli: Sequence[str], args: Sequence[str], *, env: Mapping[str, str], secret: Secret | None, timeout: float
+    cli: Sequence[str],
+    args: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    secret: Secret | None,
+    timeout: float,
+    canaries: Mapping[str, str] | None = None,
 ) -> Run:
     argv = (*cli, *args)
     began = time.monotonic()
@@ -234,8 +320,20 @@ def run_cli(
         returncode, raw = done.returncode, done.stdout
     except subprocess.TimeoutExpired as expired:
         returncode, raw = -1, (expired.stdout or b"") + f"\n(timed out after {timeout:.0f} s)\n".encode()
-    output = redact(raw.decode("utf-8", "replace"), secret)
-    return Run(argv, returncode, output, time.monotonic() - began)
+    text = raw.decode("utf-8", "replace")
+    leaked = tuple(observe.leaks(text, secret, canaries or {}))
+    return Run(argv, returncode, redact(text, secret), time.monotonic() - began, leaked)
+
+
+def not_installed(output: str) -> list[str]:
+    """What a dry-run start says is missing (`(dry run: M on E is not installed yet; missing: ...)`): a build that is
+    not installed, which an install would download."""
+    marker = "is not installed yet; missing: "
+    found = []
+    for line in output.splitlines():
+        if marker in line:
+            found.append(line.split(marker, 1)[1].rstrip().removesuffix("\x1b[0m").rstrip(")"))
+    return found
 
 
 # ---------------------------------------------------------------- what is kept of a server
@@ -288,6 +386,17 @@ def container_seen(
     return Seen(f"container {name}", EnvSeen(observe.env_names(block), observe.canaries_present(block, canaries)), key)
 
 
+def sessions_of(pid_files: Mapping[str, int | None], processes: Sequence[Process]) -> dict[str, int]:
+    """For each PID file, how many processes run in the session its PID leads: a native server's start makes its PID
+    the session's (`setsid`), so a PID file with none leaves that server's environment unread (review of Task 29,
+    F19)."""
+    return {name: sum(1 for p in processes if pid is not None and p.sid == pid) for name, pid in pid_files.items()}
+
+
+def empty_sessions(sessions: Mapping[str, int]) -> list[str]:
+    return [name for name, count in sessions.items() if count == 0]
+
+
 def chat_body(served: str) -> bytes:
     """A one-token chat request for the model the server serves: what the harness sends with the key."""
     message = {"role": "user", "content": "Say OK."}
@@ -310,6 +419,30 @@ def key_routes(auth: str) -> list[str]:
     """The routes the harness's own probes try without the key and with a wrong one: the chat route, and on the vLLM
     engines `/invocations`, which vLLM's own key check skips (docs/security.md)."""
     return [CHAT, "/invocations"] if auth == "middleware" else [CHAT]
+
+
+type Outcomes = dict[tuple[int, str, str], str]  # (port, route, how) -> the probe's outcome
+
+
+def wrong_and_missing_key_outcomes(
+    host: str, ports: Sequence[int], routes: Sequence[str], *, timeout: float = 15
+) -> Outcomes:
+    """The harness's own probes without a key and with a wrong one, to `host` at each port and route."""
+    outcomes: Outcomes = {}
+    for port in ports:
+        for route in routes:
+            for how, bearer in (("without a key", None), ("with a wrong key", observe.WRONG_KEY)):
+                outcomes[(port, route, how)] = observe.probe(host, port, route, bearer=bearer, timeout=timeout)
+    return outcomes
+
+
+def lan_problems(host: str, outcomes: Outcomes, *, bind: str, port: int) -> list[str]:
+    """The probes through the LAN address that were not refused as observe.lan_answer_ok requires."""
+    return [
+        f"{host}:{probe_port}{route} {how}: {outcome}"
+        for (probe_port, route, how), outcome in sorted(outcomes.items())
+        if not observe.lan_answer_ok(probe_port, outcome, bind=bind, bind_port=port)
+    ]
 
 
 def order_key(name: str, build: int | None) -> tuple[int, int, int]:
@@ -336,6 +469,7 @@ class Served:
     start: Run
     listeners: list[Listener] = field(default_factory=list)  # new since the baseline
     seen: list[Seen] = field(default_factory=list)  # its processes and containers
+    sessions: dict[str, int] = field(default_factory=dict)  # each PID file there, and its session's member count
 
     @property
     def up(self) -> bool:
@@ -347,14 +481,30 @@ class Spark:
 
     def __init__(self, settings: SparkSettings) -> None:
         self.settings = settings
-        self.names = observe.state_names(settings.home)
+        self.ports = resolve_ports(settings.ports_choice, settings.env)
+        self.made_scratch: Path | None = None
+        if settings.home_choice == "scratch":
+            self.home = settings.scratch_parent / "spark-llm-tier-scratch"  # made by begin(), under a fresh name
+        elif settings.home_choice == "real":
+            self.home = settings.real_home
+        else:
+            self.home = Path(settings.home_choice)
+        self.names = observe.state_names(self.home)
         self.canaries = observe.make_canaries()
-        self.key_file = settings.home / ".api_key"
         self._secret: Secret | None = None
         self.key_at_start: Secret | None = None
         self.watch = observe.CmdlineWatch(self._secret_bytes)
         self.baseline: Snapshot | None = None
         self.current: Served | None = None
+        self.leaks: list[str] = []
+
+    @property
+    def port(self) -> int:
+        return self.ports[0]
+
+    @property
+    def key_file(self) -> Path:
+        return self.home / ".api_key"
 
     # -- the key, read when it is there, never shown
 
@@ -378,15 +528,15 @@ class Spark:
             raise RuntimeError(f"{shlex.join(argv)} failed ({done.returncode}): {done.stderr.strip()[:300]}")
         return done.stdout
 
-    def snapshot(self) -> Snapshot:
-        return observe.take_snapshot(run=self.query, names=self.names)
+    def snapshot(self, names: observe.StateNames | None = None) -> Snapshot:
+        return observe.take_snapshot(run=self.query, names=names or self.names)
 
     def problems(self, snapshot: Snapshot | None = None) -> list[str]:
         assert self.baseline is not None, "the session has not begun"
         return observe.nothing_running_problems(
             snapshot or self.snapshot(),
             names=self.names,
-            ports=self.settings.ports,
+            ports=self.ports,
             baseline_mem=self.baseline.mem_available,
             tolerance=self.settings.mem_tolerance,
         )
@@ -401,37 +551,80 @@ class Spark:
                 return found
             time.sleep(2)
 
+    def busy(self) -> list[str]:
+        """Why the tier must not begin: anything running on the real state folder or its own, on the tool's ports or
+        its own; a holder of the real benchmark lock; an Aider or Cybench container."""
+        real = observe.state_names(self.settings.real_home)
+        names = observe.StateNames(
+            tuple(dict.fromkeys((*real.markers, *self.names.markers))),
+            tuple(dict.fromkeys((*real.pid_files, *self.names.pid_files))),
+        )
+        snapshot = self.snapshot(names)
+        ports = tuple(dict.fromkeys((*self.ports, *DEFAULT_PORTS, *resolve_ports("default", self.settings.env))))
+        found = observe.nothing_running_problems(
+            snapshot, names=names, ports=ports, baseline_mem=snapshot.mem_available, tolerance=0
+        )
+        lock = self.settings.real_home / ".bench.lock"
+        if lock.exists():
+            holders = observe.lock_holders(Path("/proc/locks").read_text(), lock.stat().st_ino)
+            found += [f"process {pid} holds the benchmark lock {lock}" for pid in holders]
+        found += [
+            f"the benchmark container {name} runs"
+            for name in observe.benchmark_containers(self.query(observe.BENCHMARK_CONTAINERS_ARGV))
+        ]
+        return found
+
     # -- the session's life
 
     def begin(self) -> None:
-        """Check that nothing is running, then take the baseline (listeners, free memory, the key file) and start
-        the command-line watch. Raises SettingError naming what runs: the tier never stops a server it did not
-        start."""
+        """Check that nothing runs (busy), make the scratch state when that is the choice, then take the baseline
+        (listeners, free memory, the key file) and start the command-line watch. Raises SettingError naming what
+        runs: the tier never stops a server it did not start."""
         if sys.platform != "linux":
             raise SettingError("tests/spark run on the Spark (Linux), not here")
-        snapshot = self.snapshot()
-        self.baseline = snapshot
-        found = self.problems(snapshot)
+        found = self.busy()
         if found:
-            self.baseline = None
             raise SettingError(
-                "something is serving or left over; the Spark tier starts only with nothing running (stopping a "
-                "server needs the owner's OK):\n  " + "\n  ".join(found)
+                "something is serving, left over or benchmarking; the Spark tier starts only with nothing running "
+                "(stopping a server needs the owner's OK):\n  " + "\n  ".join(found)
             )
+        if self.settings.home_choice == "scratch":
+            self.settings.scratch_parent.mkdir(parents=True, exist_ok=True)
+            self.home = Path(tempfile.mkdtemp(prefix="spark-llm-tier-scratch.", dir=self.settings.scratch_parent))
+            scratch.make(self.settings.real_home, self.home, hard_links=True)
+            self.made_scratch = self.home
+            self.names = observe.state_names(self.home)
+        self.baseline = self.snapshot()
         self.secret()
         self.watch.start()
 
     def end(self) -> None:
-        """Stop what the session started, if a test left it running, then the watch."""
+        """Stop what the session started, if a test left it running, then the watch; then remove a scratch state
+        the session made, only once nothing runs from it."""
         try:
             if self.current is not None:
                 self.stop()
         finally:
             self.watch.stop()
+        if self.made_scratch is not None and self.baseline is not None:
+            left = self.wait_nothing_running()
+            if left:
+                raise RuntimeError(
+                    f"the scratch state {self.made_scratch} is kept: something still runs from it:\n  "
+                    + "\n  ".join(left)
+                )
+            shutil.rmtree(self.made_scratch, ignore_errors=True)
 
     def command(self, *args: str, bind: str | None = None, hf_canary: bool = True, timeout: float = 3600) -> Run:
-        env = cli_env(self.settings.env, self.canaries, bind=bind, hf_canary=hf_canary)
-        return run_cli(self.settings.cli, ["--yes", *args], env=env, secret=self.secret(), timeout=timeout)
+        env = cli_env(
+            self.settings.env, self.canaries, home=self.home, ports=self.ports, bind=bind, hf_canary=hf_canary
+        )
+        run = run_cli(
+            self.settings.cli, ["--yes", *args], env=env, secret=self.secret(), timeout=timeout, canaries=self.canaries
+        )
+        if run.leaked:
+            self.leaks.append(f"`{shlex.join(args)}` printed {', '.join(run.leaked)}")
+        return run
 
     def serve(self, target: Target, *, bind: str | None = None) -> Served:
         """`target` serving, with `bind` (the environment's BIND when None): the start this session already made of
@@ -451,14 +644,14 @@ class Spark:
         assert self.baseline is not None, "the session has not begun"
         snapshot = self.snapshot()
         served.listeners = observe.new_listeners(self.baseline.listeners, snapshot.listeners)
-        sids = set()
+        pids: dict[str, int | None] = {}
         for path in snapshot.pid_files:
             try:
-                pid = observe.pid_of_file(path.read_bytes())
+                pids[path.name] = observe.pid_of_file(path.read_bytes())
             except OSError:
-                continue
-            if pid is not None:
-                sids.add(pid)
+                pids[path.name] = None
+        served.sessions = sessions_of(pids, snapshot.processes)
+        sids = {pid for pid in pids.values() if pid is not None}
         secret = self.secret()
         served.seen = [
             process_seen(process, secret, self.canaries)
@@ -487,24 +680,6 @@ class Spark:
         if address is None:
             raise SettingError("cannot tell the Spark's LAN address: set SPARK_LLM_SPARK_LAN")
         return address
-
-
-def wrong_and_missing_key_outcomes(
-    host: str, ports: Sequence[int], routes: Sequence[str], *, timeout: float = 15
-) -> dict[str, str]:
-    """The harness's own probes without a key and with a wrong one: `<port><route> <how>` -> its outcome."""
-    outcomes = {}
-    for port in ports:
-        for route in routes:
-            for how, bearer in (("without a key", None), ("with a wrong key", observe.WRONG_KEY)):
-                outcomes[f"{host}:{port}{route} {how}"] = observe.probe(
-                    host, port, route, bearer=bearer, timeout=timeout
-                )
-    return outcomes
-
-
-def unrefused(outcomes: Mapping[str, str]) -> dict[str, str]:
-    return {probe: outcome for probe, outcome in outcomes.items() if not observe.refused(outcome)}
 
 
 def builds_index(chosen: Sequence[Target]) -> dict[str, int]:

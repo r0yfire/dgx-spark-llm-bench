@@ -23,6 +23,7 @@ def test_canaries_absent_from_server_environments(spark: Spark, served: Served, 
     holding = {seen.where: seen.env.canaries for seen in served.seen if seen.env.canaries}
 
     assert served.seen, f"{target.id} serves, and the session found none of its processes or containers"
+    assert session.empty_sessions(served.sessions) == []  # every PID file's server read, not only its proxy's
     assert unreadable == []
     assert holding == {}
 
@@ -33,6 +34,7 @@ def test_no_key_in_server_command_lines(spark: Spark, served: Served, target: Ta
     holding = [seen.where for seen in served.seen if seen.key_in_command]
 
     assert served.seen, f"{target.id} serves, and the session found none of its processes or containers"
+    assert session.empty_sessions(served.sessions) == []
     assert holding == []
 
 
@@ -42,7 +44,7 @@ def test_no_key_in_the_servers_logs(spark: Spark, served: Served, target: Target
     every container the start left running."""
     secret = spark.secret()
     assert secret is not None, f"no key file at {spark.key_file}"
-    scan = observe.scan_files(spark.settings.home / "logs", [secret.value], allowed=(), limit=spark.settings.scan_limit)
+    scan = observe.scan_files(spark.home / "logs", [secret.value], allowed=(), limit=spark.settings.scan_limit)
     containers = [seen.where.removeprefix("container ") for seen in served.seen if seen.where.startswith("container ")]
     in_container_logs = [name for name in containers if secret.value in spark.container_log(name)]
 
@@ -57,7 +59,7 @@ def test_no_key_in_any_file_log_or_result(spark: Spark) -> None:
     secret = spark.secret()
     assert secret is not None, f"no key file at {spark.key_file}"
 
-    scan = observe.scan_files(spark.settings.home, [secret.value], allowed=ALLOWED, limit=spark.settings.scan_limit)
+    scan = observe.scan_files(spark.home, [secret.value], allowed=ALLOWED, limit=spark.settings.scan_limit)
 
     assert scan.scanned > 0
     assert scan.hits == []
@@ -82,3 +84,9 @@ def test_no_command_line_ever_held_the_key(spark: Spark) -> None:
     assert watch.running
     assert watch.scans > 0
     assert [(hit.pid, hit.comm) for hit in watch.hits] == []
+
+
+def test_no_tool_output_held_the_key_or_a_canary(spark: Spark) -> None:
+    """The output of every command the session ran (both streams, read before it was redacted): the key and the
+    canaries are in none of them (review of Task 29, F8)."""
+    assert spark.leaks == []
