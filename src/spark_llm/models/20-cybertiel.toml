@@ -1,4 +1,7 @@
-# CyberTiel Coder 35B-A3B (a GGUF MoE model with an MTP draft head), in two quantizations of the same repo.
+# CyberTiel Coder 35B-A3B (a GGUF MoE model with an MTP draft head), in two quantizations of the same repo, both at
+# the revision models/cybertiel-q4 on the Spark came from (its download metadata, read 2026-12-06; the Spark's Hugging
+# Face cache's refs/main for the repo agrees). The Q8 builds were never installed on the Spark, so they are pinned to
+# that same revision of the repo, the one the Spark holds; its files include the Q8 GGUF (Task 24, ruling R24-6).
 #
 # Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
 
@@ -21,6 +24,7 @@ effort_message = "CyberTiel's chat template has no reasoning effort setting: uns
 engine = "polystrata"
 title = "CyberTiel 35B-A3B UD-Q4_K_XL"
 repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP"
+revision = "04b28a94b55965c0124c87c4096e141017116338"
 include = ["*UD-Q4_K_XL.gguf"]
 folder = "cybertiel-q4"
 served = "CyberTiel"
@@ -32,6 +36,7 @@ engine_program = "poly"
 engine = "llamacpp"
 title = "CyberTiel 35B-A3B UD-Q4_K_XL"
 repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP"
+revision = "04b28a94b55965c0124c87c4096e141017116338"
 include = ["*UD-Q4_K_XL.gguf"]
 folder = "cybertiel-q4"
 served = "CyberTiel"
@@ -60,6 +65,7 @@ effort_message = "CyberTiel's chat template has no reasoning effort setting: uns
 engine = "polystrata"
 title = "CyberTiel 35B-A3B UD-Q8_K_XL"
 repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP"
+revision = "04b28a94b55965c0124c87c4096e141017116338"
 include = ["*UD-Q8_K_XL.gguf"]
 folder = "cybertiel-q8"
 served = "CyberTiel"
@@ -71,6 +77,7 @@ engine_program = "poly"
 engine = "llamacpp"
 title = "CyberTiel 35B-A3B UD-Q8_K_XL"
 repo = "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP"
+revision = "04b28a94b55965c0124c87c4096e141017116338"
 include = ["*UD-Q8_K_XL.gguf"]
 folder = "cybertiel-q8"
 served = "CyberTiel"

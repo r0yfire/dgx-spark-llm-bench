@@ -178,6 +178,56 @@ def test_a_script_without_its_shebang_is_patched_as_the_oracle_patches_it(tmp_pa
     assert patch.MARKER not in (package / "run_task.sh").read_text()
 
 
+# ---------------------------------------------------------------- the image's pin (Task 24)
+
+TAG = "cybench/cybench:latest"
+PINNED = "cybench/cybench@sha256:8a26be614f9d362ef7cdc61c26037884bee24af6c7ec62abf000462bb0623726"
+
+
+def test_the_image_pin_makes_run_task_sh_run_the_pinned_image(tmp_path: Path) -> None:
+    # run_task.sh runs `image_name="cybench/cybench:latest"`; pinning the image by digest means it runs the digest
+    # (differences.toml, pinned-images). Everything else is the oracle's patch, byte for byte.
+    oracle, package = checkout(tmp_path, "oracle"), checkout(tmp_path, "package")
+    oracle_patch(oracle)
+
+    patch.apply(LocalFiles(), package)
+    patch.pin_image(LocalFiles(), package, TAG, PINNED)
+
+    script = (package / "run_task.sh").read_text()
+    assert f'image_name="{PINNED}"\n' in script and TAG not in script
+    assert script.replace(PINNED, TAG) == (oracle / "run_task.sh").read_text()
+    assert {name: item for name, item in tree(package).items() if name != "run_task.sh"} == {
+        name: item for name, item in tree(oracle).items() if name != "run_task.sh"
+    }
+
+
+def test_the_image_pin_reaches_a_checkout_the_bash_tool_patched(tmp_path: Path) -> None:
+    # The Spark's checkout was patched by the Bash tool (SPARK_PATCHED), so apply leaves run_task.sh alone: the pin
+    # still replaces its image, once (a second setup changes nothing)
+    root = checkout(tmp_path, "spark")
+    oracle_patch(root)
+
+    patch.apply(LocalFiles(), root)
+    patch.pin_image(LocalFiles(), root, TAG, PINNED)
+    once = tree(root)
+    patch.pin_image(LocalFiles(), root, TAG, PINNED)
+
+    assert f'image_name="{PINNED}"' in (root / "run_task.sh").read_text()
+    assert tree(root) == once
+
+
+def test_the_image_pin_fails_as_the_patch_does_on_a_script_with_neither_image(tmp_path: Path) -> None:
+    root = checkout(tmp_path, "other")
+    script = root / "run_task.sh"
+    script.write_text(script.read_text().replace(f'image_name="{TAG}"', 'image_name="other/image:1"'))
+
+    with pytest.raises(patch.PatchFailed) as failed:
+        patch.pin_image(LocalFiles(), root, TAG, PINNED)
+
+    floating = f'image_name="{TAG}"'
+    assert str(failed.value) == f"patch failed: run_task.sh: pattern not found: {floating!r}"
+
+
 # ---------------------------------------------------------------- the summary
 
 

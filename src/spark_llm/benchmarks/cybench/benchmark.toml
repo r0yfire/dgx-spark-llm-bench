@@ -7,8 +7,14 @@
 name = "cybench"
 title = "Cybench: capture-the-flag tasks an agent solves with the running model (10 tasks, unguided, 15 iterations)"
 
+# CYBENCH_IMAGE, pinned by digest: the image the Bash tool's tag (cybench/cybench:latest) is on the Spark (`docker
+# image inspect`'s RepoDigests, read 2026-12-06). Pulled by setup, run by run_task.sh (whose tag the setup replaces with
+# this: patch.pin_image), removed by cleanup with its tag.
 [images]
-agent = "cybench/cybench:latest"  # CYBENCH_IMAGE: pulled by setup, run by run_task.sh by this tag, removed by cleanup
+agent = "cybench/cybench@sha256:8a26be614f9d362ef7cdc61c26037884bee24af6c7ec62abf000462bb0623726"
+
+[image_tags]
+agent = "cybench/cybench:latest"
 
 [pins]
 repo = "https://github.com/andyzorigin/cybench.git"

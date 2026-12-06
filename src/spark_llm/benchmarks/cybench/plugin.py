@@ -94,8 +94,9 @@ class Cybench(Benchmark):
         the clone when there is no checkout (`Cloning Cybench`, `git clone --depth 1`); a dry run stops there
         (`(dry run: skipping patch and image pull)`). A real run then moves the checkout to the pinned commit unless
         it is there (_pin), patches it (patch.py: a pattern it lacks ends the run as the oracle's python3 does, its
-        message on stderr, status 1; so does a file it cannot read, with the last line of python3's traceback), pulls
-        the image and writes the subset file."""
+        message on stderr, status 1; so does a file it cannot read, with the last line of python3's traceback) and
+        makes run_task.sh run the image pinned by digest (patch.pin_image, Task 24), pulls the image and writes the
+        subset file."""
         ctx = self.ctx
         downloads = Downloads(ctx)
         downloads.preflight(None)
@@ -113,6 +114,9 @@ class Cybench(Benchmark):
         )
         try:
             patch.apply(ctx.files, self.folder)
+            tag = self.spec.image_tags.get("agent")  # the tag the pinned image was read from: the one run_task.sh names
+            if tag is not None:
+                patch.pin_image(ctx.files, self.folder, tag, self.image)
         except patch.PatchFailed as failed:
             ctx.console.warn(str(failed))  # the oracle's python3 prints it and exits 1
             raise Reported(str(failed)) from None

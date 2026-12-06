@@ -24,7 +24,7 @@ from tests.unit.machine import Machine, registry
 from tests.unit.oracle_shell import call, oracle_calls
 from tests.unit.test_engine_llamacpp import home_machine, oracle_env, ready, rendered
 
-IMAGE = "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"
+IMAGE = registry().setting("VLLM_IMAGE").default  # pinned by digest (Task 24): the oracle is given it (oracle_env)
 CUSTOM = "registry.example/vllm:custom"
 BUILDS = [build for build in registry().builds() if build.engine == "vllm"]
 IDS = [build.model for build in BUILDS]
@@ -133,7 +133,9 @@ def test_extra_downloads_are_needs_drafter(build: Build, spec: str, repo: str | 
         oracle_env(tmp_path, env),
     )
 
-    expected = [ExtraDownload("DFlash2 drafter", named, None, Path(folder))] if needs == "yes" else []
+    # the default repo at its pin (Task 24; the oracle downloads its head), another repo as given
+    revision = registry().setting("DRAFTER_27B_REPO").revision if repo is None else None
+    expected = [ExtraDownload("DFlash2 drafter", named, revision, Path(folder))] if needs == "yes" else []
     assert engine(m).extra_downloads(build) == expected
     assert (needs == "yes") == (spec == "dflash")
 
@@ -350,8 +352,9 @@ def test_dflash_adds_drafter_download_and_mount(tmp_path: Path) -> None:
     vllm_engine = engine(m)
     build = registry().resolve("qwen27b", "vllm")
 
+    revision = registry().setting("DRAFTER_27B_REPO").revision  # its default repo's pin (Task 24)
     assert vllm_engine.extra_downloads(build) == [
-        ExtraDownload("DFlash2 drafter", "z-lab/Qwen3.8-27B-DFlash2", None, drafter)
+        ExtraDownload("DFlash2 drafter", "z-lab/Qwen3.8-27B-DFlash2", revision, drafter)
     ]
     app.lifecycle(m.ctx).start("qwen27b", "vllm")
 

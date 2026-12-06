@@ -13,6 +13,7 @@ from spark_llm.errors import SparkLlmError
 from spark_llm.registry import Registry
 from spark_llm.schema import Build
 from tests.fakes import RunCall
+from tests.unit import unpinned
 from tests.unit.half_drafter import declarations
 from tests.unit.machine import Machine, registry
 from tests.unit.test_engine_polystrata.helpers import (
@@ -127,8 +128,22 @@ def test_a_dry_run_install_is_install_models(build: Build, state: str, env: str,
     m.commands.answer(["df", "-BG", "--output=avail", str(base(tmp_path))], "Avail\n 900G\n")
     [said] = oracle(tmp_path, [f"set +u; DRY=1; install_model {build.model} polystrata"], {"NVCC": NVCC, **settings})
 
-    assert outcome(m, lambda: app.lifecycle(m.ctx).install(build.model, "polystrata")) == said
+    done = outcome(m, lambda: app.lifecycle(m.ctx).install(build.model, "polystrata"))
+    assert unpinned.outcome(done) == said  # Task 24's pins aside
     assert m.commands.runs == [] and oracle_calls_made(tmp_path) == []
+
+
+def test_ninja_is_installed_at_its_pinned_version(tmp_path: Path) -> None:
+    # ps_install 328 installs ninja from PyPI unpinned; the package installs the version on the Spark (tools.toml,
+    # Task 24; differences.toml, pinned-tools)
+    build = BUILDS[0]
+    m = home_machine(tmp_path, dry_run=True)
+    installed(m, tmp_path, build, without=STATES["fresh"])
+
+    engine(m).install(build)
+
+    pip = [line for line in m.console.texts("info") if " install -q --disable-pip-version-check -r " in line]
+    assert len(pip) == 1 and pip[0].endswith(" ninja==1.13.2"), pip
 
 
 NEEDS = {
@@ -152,7 +167,7 @@ def test_the_install_needs_its_tools_first(build: Build, case: str, tmp_path: Pa
     env = {"MISSING_TOOLS": tool, "NVCC": "" if tool == "nvcc" else NVCC}
     [said] = oracle(tmp_path, [f"DRY=1; ps_install {build.model}"], env, prelude=PRELUDE + need)
 
-    assert outcome(m, lambda: engine(m).install(build)) == said
+    assert unpinned.outcome(outcome(m, lambda: engine(m).install(build))) == said  # Task 24's pins aside
     refused = tool in ("git", "python3") or build in POLY
     assert (said[0] == 1) == refused
     if refused:
@@ -180,8 +195,8 @@ def test_nvcc_comes_from_usr_local_cuda_first(tmp_path: Path) -> None:
 
 
 def shown_run(run: RunCall) -> str:
-    """A package run as the oracle's stand-ins record their calls."""
-    argv = run.argv
+    """A package run as the oracle's stand-ins record their calls, Task 24's pins mapped back (ninja's version)."""
+    argv = unpinned.argv(run.argv)
     name = Path(argv[0]).name
     if name == "pip":
         return "pip" + "".join(f" <{arg}>" for arg in argv[1:])
@@ -227,7 +242,7 @@ def test_a_real_install_builds_strata_poly_as_ps_build_poly(build: Build, state:
                                effect=None if attempt < fails else (lambda: put(m, binary, b"elf", 0o755)))  # fmt: skip
     [said] = oracle(tmp_path, [f"ps_install {build.model}"], {"NVCC": NVCC, "BUILD_FAILS": str(fails)})
 
-    assert outcome(m, lambda: engine(m).install(build)) == said
+    assert unpinned.outcome(outcome(m, lambda: engine(m).install(build))) == said  # Task 24's pins aside
     assert [shown_run(run) for run in m.commands.runs] == oracle_calls_made(tmp_path)
     rebuilt = "poly" not in pieces or "other ref" in pieces
     if rebuilt:
@@ -314,7 +329,7 @@ def test_a_real_install_of_the_strata_engine_is_ps_strata_install(build: Build, 
     env = STRATA_STATES[state][1]
     [said] = oracle(tmp_path, [f"ps_install {build.model}"], env, prelude=RECORDING)
 
-    assert outcome(m, lambda: engine(m).install(build)) == said
+    assert unpinned.outcome(outcome(m, lambda: engine(m).install(build))) == said  # Task 24's pins aside
     assert [shown_run(run) for run in m.commands.runs] == oracle_calls_made(tmp_path)
     stamp = pack_dir(tmp_path, build) / ".spark-llm-pack"
     assert m.files.exists(stamp) == stamp.exists()
@@ -337,7 +352,7 @@ def test_pack_stamp_mismatch_rebuilds(build: Build, tmp_path: Path) -> None:
     polystrata = engine(m)
 
     assert polystrata.missing(build) == before.split("\n") == [f"the PolyStrata pack of {build.model} ({stamp.parent})"]
-    assert outcome(m, lambda: polystrata.install(build)) == said
+    assert unpinned.outcome(outcome(m, lambda: polystrata.install(build))) == said  # Task 24's pins aside
     assert f"Packing {build.model} for the Strata engine (tools/iq_pack.py" in said[1]
     assert [shown_run(run) for run in m.commands.runs] == oracle_calls_made(tmp_path)
     assert m.files.read_text(stamp) == stamp.read_text() == stamp_text(build, tmp_path)

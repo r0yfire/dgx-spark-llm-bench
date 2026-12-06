@@ -10,6 +10,7 @@ from spark_llm.core.downloads import GATED_NOTE, Downloads
 from spark_llm.core.pythons import PACKAGE_BIN
 from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.schema import Build
+from tests.unit import unpinned
 from tests.unit.machine import HOME, USER, machine, registry
 from tests.unit.oracle_shell import BASE as ORACLE_BASE
 from tests.unit.oracle_shell import call
@@ -35,31 +36,32 @@ def test_include_one_flag_per_pattern() -> None:
     Downloads(m.ctx).hf_download(b.repo, b.revision, b.include, m.ctx.paths.models / b.folder)
 
     [run] = m.commands.runs
-    assert len(b.include) == 2
+    assert len(b.include) == 2 and b.revision is not None
     assert run.argv == [
         HF, "download", b.repo,
-        "--include", b.include[0], "--include", b.include[1],
+        "--include", b.include[0], "--include", b.include[1], "--revision", b.revision,
         "--local-dir", str(HOME / "models" / b.folder),
     ]  # fmt: skip
 
 
 def test_revision_passed_when_pinned() -> None:
-    pinned, unpinned = build("flashnext", "llamacpp"), build("qwen27b-abl", "vllm")
+    # every build is pinned since Task 24; a download without a revision (as the oracle's unpinned rows) passes none
+    pinned = build("flashnext", "llamacpp")
     m = machine()
 
-    for b in (pinned, unpinned):
-        Downloads(m.ctx).hf_download(b.repo, b.revision, b.include, m.ctx.paths.models / b.folder)
+    Downloads(m.ctx).hf_download(pinned.repo, pinned.revision, pinned.include, m.ctx.paths.models / pinned.folder)
+    Downloads(m.ctx).hf_download("org/repo", None, [], m.ctx.paths.models / "x")
 
     first, second = m.commands.runs
-    assert pinned.revision is not None and unpinned.revision is None and unpinned.include == []
+    assert pinned.revision is not None
     assert first.argv == [
         HF, "download", pinned.repo,
         "--include", pinned.include[0], "--revision", pinned.revision,
         "--local-dir", str(HOME / "models" / pinned.folder),
     ]  # fmt: skip
-    assert second.argv == [HF, "download", unpinned.repo, "--local-dir", str(HOME / "models" / unpinned.folder)]
+    assert second.argv == [HF, "download", "org/repo", "--local-dir", str(HOME / "models" / "x")]
     assert ("say", f"Downloading {pinned.repo} at {pinned.revision} ({pinned.include[0]})") in shown(m)
-    assert ("say", f"Downloading {unpinned.repo}") in shown(m)
+    assert ("say", "Downloading org/repo") in shown(m)
 
 
 @pytest.mark.parametrize("b", registry().builds(), ids=lambda b: f"{b.model}:{b.engine}")
@@ -71,7 +73,7 @@ def test_hf_download_prints_what_the_oracles_download_prints(b: Build) -> None:
     Downloads(m.ctx).hf_download(b.repo, b.revision, b.include, m.ctx.paths.models / b.folder)
 
     assert status == 0
-    assert shown(m) == oracle_shown(output)
+    assert [(kind, unpinned.line(text)) for kind, text in shown(m)] == oracle_shown(output)  # Task 24's pins aside
     assert shown(m)[0] == ("say", GATED_NOTE)
 
 
@@ -103,7 +105,7 @@ def test_gated_repo_note_without_token(env: dict[str, str], token_files: dict[Pa
     texts = m.console.texts("say")
     leaked = any(token in arg for run in m.commands.runs for arg in run.argv) or any(token in t for t in texts)
     assert (GATED_NOTE in texts) == noted
-    assert texts[-1] == f"Downloading {b.repo} ({b.include[0]})"
+    assert texts[-1] == f"Downloading {b.repo} at {b.revision} ({b.include[0]})"
     assert not leaked
 
 
@@ -126,7 +128,7 @@ def test_gated_note_rule_is_the_oracles(tmp_path: Path, env: dict[str, str], tok
     Downloads(m.ctx).hf_download(b.repo, b.revision, b.include, m.ctx.paths.models / b.folder)
 
     assert status == 0
-    assert shown(m) == oracle_shown(output)
+    assert [(kind, unpinned.line(text)) for kind, text in shown(m)] == oracle_shown(output)  # Task 24's pins aside
 
 
 def test_hf_fetch_is_the_bare_command() -> None:
@@ -179,7 +181,9 @@ def test_hf_download_failure_ends_the_run() -> None:
     # A failed `run "$BASE/venv/bin/hf" download ...` ends the script with hf's status (set -e): CommandFailed.
     b = build("cybertiel", "llamacpp")
     m = machine()
-    argv = [HF, "download", b.repo, "--include", b.include[0], "--local-dir", str(HOME / "models" / b.folder)]
+    assert b.revision is not None
+    argv = [HF, "download", b.repo, "--include", b.include[0], "--revision", b.revision, "--local-dir",
+            str(HOME / "models" / b.folder)]  # fmt: skip
     m.commands.run_returns(argv, 1)
 
     with pytest.raises(CommandFailed) as raised:
@@ -198,8 +202,9 @@ def test_ensure_hf_cli_prints_what_the_oracles_hf_cli_prints() -> None:
     Downloads(m.ctx).ensure_hf_cli()
 
     assert status == 0
-    assert shown(m) == oracle_shown(output)
+    assert [(kind, unpinned.line(text)) for kind, text in shown(m)] == oracle_shown(output)  # the pinned version aside
     assert shown(m)[0] == ("say", f"Installing the Hugging Face CLI into {ORACLE_BASE}/venv")
+    assert shown(m)[-1][1].endswith(f" huggingface_hub[cli]=={registry().tools['huggingface_hub']}")
 
 
 def test_ensure_hf_cli_builds_the_venv_on_the_system_python3() -> None:
@@ -216,7 +221,8 @@ def test_ensure_hf_cli_builds_the_venv_on_the_system_python3() -> None:
     venv, pip = m.commands.runs
     assert venv.argv == ["python3", "-m", "venv", str(HOME / "venv")]
     assert venv.env is not None and venv.env.as_dict()["PATH"] == "/usr/bin"
-    assert pip.argv == [str(HOME / "venv" / "bin" / "pip"), "install", "-q", "-U", "huggingface_hub[cli]"]
+    pinned = f"huggingface_hub[cli]=={registry().tools['huggingface_hub']}"  # the Spark's version (Task 24)
+    assert pip.argv == [str(HOME / "venv" / "bin" / "pip"), "install", "-q", "-U", pinned]
     assert pip.env is None  # the run's own environment, as the oracle's pip gets
 
 

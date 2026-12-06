@@ -60,6 +60,28 @@ class _Schema(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
 
+COMMIT = re.compile(r"[0-9a-f]{40}")
+# An image pinned by digest: `<repo>@sha256:<64 hex digits>` (the form `docker image inspect` prints in RepoDigests).
+PINNED_IMAGE = re.compile(r"(?P<repo>[a-z0-9][a-z0-9._/:-]*)@sha256:[0-9a-f]{64}")
+
+
+def check_image_tags(image_tags: Mapping[str, str], images: Mapping[str, str], env: list[EnvSetting]) -> None:
+    """Each `image_tags` entry: the tag an image pinned by digest was read from (Task 24), keyed by the image's name
+    in its file (an `images` key, or the setting whose default it is). The image must be pinned by digest, and the tag
+    a tag of the same repo (`<repo>:<tag>`)."""
+    defaults = {setting.name: setting.default for setting in env}
+    for name, tag in image_tags.items():
+        image = images.get(name, defaults.get(name))
+        if image is None:
+            raise ValueError(f"image_tags.{name} names no image or setting of this file")
+        pinned = PINNED_IMAGE.fullmatch(image)
+        if pinned is None:
+            raise ValueError(f"image_tags.{name}: {image!r} is not pinned by digest")
+        repo = pinned.group("repo")
+        if not (tag.startswith(f"{repo}:") and "@" not in tag and "/" not in tag.removeprefix(f"{repo}:")):
+            raise ValueError(f"image_tags.{name}: {tag!r} is not a tag of {repo}")
+
+
 class Build(_Schema):
     """One row of the oracle's MODELS table: a model on one engine, and the engine options that build takes."""
 
@@ -140,9 +162,14 @@ class EnvSetting(_Schema):
     message: str | None = None
     # When the oracle checks it: on every start whatever the engine, on a start of this engine, on its install.
     checked: Literal["start", "engine_start", "install"] = "start"
+    # A Hugging Face repo setting (a drafter's): the commit its default repo is downloaded at. Another repo is
+    # downloaded as given, at its head: the pin is the default's.
+    revision: str | None = None
 
     @model_validator(mode="after")
     def _rules(self) -> Self:
+        if self.revision is not None and not COMMIT.fullmatch(self.revision):
+            raise ValueError(f"revision {self.revision!r} is not a commit (40 hex digits)")
         ruled = self.choices is not None or self.pattern is not None or self.differs_from is not None
         if ruled and self.message is None:
             raise ValueError("a rule needs its message (the oracle's)")
@@ -228,6 +255,8 @@ class EngineSpec(_Schema):
     max_ctx: int | None = None
     default_ctx: int | None = None  # None: the global default (CTX)
     images: dict[str, str] = {}
+    # The tag each image pinned by digest was read from (check_image_tags): cleanup removes it with the digest.
+    image_tags: dict[str, str] = {}
     pins: dict[str, str] = {}  # what its pinned sources fix: commits, versions, SHA-256s, URLs, names
     paths: dict[str, str] = {}  # its files and folders, relative to the state folder (SPARK_LLM_HOME)
     env: list[EnvSetting] = []
@@ -235,6 +264,7 @@ class EngineSpec(_Schema):
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
+        check_image_tags(self.image_tags, self.images, self.env)
         if self.default_ctx is not None and self.max_ctx is not None and self.default_ctx > self.max_ctx:
             raise ValueError(f"default_ctx {self.default_ctx} is above max_ctx {self.max_ctx}")
         names = [option.name for option in self.options]
@@ -260,11 +290,18 @@ class BenchmarkSpec(_Schema):
     name: str
     title: str
     images: dict[str, str] = {}
+    image_tags: dict[str, str] = {}  # as EngineSpec's
     pins: dict[str, str] = {}
     env: list[EnvSetting] = []
 
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        check_image_tags(self.image_tags, self.images, self.env)
+        return self
+
 
 class ToolPins(_Schema):
-    """tools.toml: the tools installed from PyPI, each at its pinned version ("" until it is pinned)."""
+    """tools.toml: the tools installed from PyPI, each at its pinned version (the Spark's, Task 24; "" would install
+    the latest, as the oracle does, and tests/unit/test_pins.py refuses it)."""
 
     pypi: dict[str, str]

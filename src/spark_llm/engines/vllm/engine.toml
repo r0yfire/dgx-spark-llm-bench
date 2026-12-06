@@ -8,9 +8,14 @@ formats = ["NVFP4"]
 auth = "middleware"
 must_refuse_extra = ["/invocations"]
 
+# Pinned by digest: the image the Bash tool's default tag (ghcr.io/aeon-7/aeon-vllm-ultimate:latest) is on the Spark
+# (`docker image inspect`'s RepoDigests, read 2026-12-06). VLLM_IMAGE set to anything else runs that image as given.
 [[env]]
-name = "VLLM_IMAGE"  # by tag: a later task pins the digest the Spark holds
-default = "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"
+name = "VLLM_IMAGE"
+default = "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677"
+
+[image_tags]  # the tag the pinned image was read from: cleanup removes it with the digest
+VLLM_IMAGE = "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"
 
 [[env]]
 name = "VLLM_GPU_UTIL"  # unified memory: stay at or below 0.8

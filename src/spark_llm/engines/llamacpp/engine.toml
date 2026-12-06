@@ -6,9 +6,14 @@ kind = "docker"
 formats = ["GGUF"]
 auth = "native"
 
+# Pinned by digest: the image the Bash tool's default tag (ghcr.io/ggml-org/llama.cpp:server-cuda13) is on the Spark
+# (`docker image inspect`'s RepoDigests, read 2026-12-06). LLAMA_IMAGE set to anything else runs that image as given.
 [[env]]
-name = "LLAMA_IMAGE"  # by tag: a later task pins the digest the Spark holds
-default = "ghcr.io/ggml-org/llama.cpp:server-cuda13"
+name = "LLAMA_IMAGE"
+default = "ghcr.io/ggml-org/llama.cpp@sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd"
+
+[image_tags]  # the tag the pinned image was read from: cleanup removes it with the digest
+LLAMA_IMAGE = "ghcr.io/ggml-org/llama.cpp:server-cuda13"
 
 [[env]]
 # on: the builds with a separate draft model (the option draft_model) draft with it; off: no drafter. On by default:

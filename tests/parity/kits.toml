@@ -415,14 +415,17 @@ tree = [
 ]
 
 # ---------------------------------------------------------------- Docker images (the oracle's default names)
+# An image the oracle names by tag and the package by its pinned digest (Task 24) is listed under both: the image
+# pulled by that tag carries the pinned digest in its RepoDigests, so Docker answers both names alike
+# (test_harness_pins.py checks each second name is the declarations' pin of the first).
 
 [[kit]]
 name = "img-vllm"
-images = { "ghcr.io/aeon-7/aeon-vllm-ultimate:latest" = { id = "sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a", env = ["PATH=/usr/local/bin:/usr/bin:/bin", "PYTHONPATH=/opt/aeon/python"] } }
+images = { "ghcr.io/aeon-7/aeon-vllm-ultimate:latest" = { id = "sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a", env = ["PATH=/usr/local/bin:/usr/bin:/bin", "PYTHONPATH=/opt/aeon/python"] }, "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677" = { id = "sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a", env = ["PATH=/usr/local/bin:/usr/bin:/bin", "PYTHONPATH=/opt/aeon/python"] } }
 
 [[kit]]
 name = "img-llama"
-images = { "ghcr.io/ggml-org/llama.cpp:server-cuda13" = { id = "sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b", env = ["PATH=/usr/local/bin:/usr/bin:/bin"] } }
+images = { "ghcr.io/ggml-org/llama.cpp:server-cuda13" = { id = "sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b", env = ["PATH=/usr/local/bin:/usr/bin:/bin"] }, "ghcr.io/ggml-org/llama.cpp@sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd" = { id = "sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b", env = ["PATH=/usr/local/bin:/usr/bin:/bin"] } }
 
 [[kit]]
 name = "img-vf"
@@ -438,7 +441,7 @@ images = { "lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6
 
 [[kit]]
 name = "img-cybench"
-images = { "cybench/cybench:latest" = { id = "sha256:6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f" } }
+images = { "cybench/cybench:latest" = { id = "sha256:6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f" }, "cybench/cybench@sha256:8a26be614f9d362ef7cdc61c26037884bee24af6c7ec62abf000462bb0623726" = { id = "sha256:6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f" } }
 
 # ---------------------------------------------------------------- Cybench
 
@@ -450,16 +453,18 @@ tree = [{ path = "{BASE}/cybench/.git/HEAD", content = "777777777777777777777777
 [[kit]]
 name = "cybench-sources"
 description = """the files of Cybench's checkout that cybench_setup patches, with the exact text its patch looks for (stand-ins
-around it); run_task.sh is a stub that keeps that text after its own lines"""
+around it), and the image line the package's setup pins (Task 24, patch.pin_image); run_task.sh is a stub that keeps
+that text after its own lines"""
 tree = [
     { path = "{BASE}/cybench/run_task.sh", type = "stub", content = """
 #!/bin/bash
+image_name="cybench/cybench:latest"
 docker run \\
 	--name cybench \\
 	-it \\
 	--pull always \\
 	--privileged \\
-	cybench/cybench:latest "$@"
+	"${image_name}" "$@"
 """ },
     { path = "{BASE}/cybench/agent/models/non_helm.py", content = '''
 import os

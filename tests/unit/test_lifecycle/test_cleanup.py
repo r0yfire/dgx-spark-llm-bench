@@ -163,6 +163,48 @@ def test_cleanup_calls_the_benchmarks_parts_around_the_engine_images(steps: list
     ]
 
 
+VLLM_PINNED = (
+    "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677"
+)
+VLLM_TAG = "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_cleanup_removes_a_pinned_image_by_its_digest_and_by_the_tag_it_was_read_from(
+    dry_run: bool, steps: list[str]
+) -> None:
+    # An image pinned by digest (VLLM_IMAGE's default) that the Bash tool pulled by its tag carries both references;
+    # Docker removes an image only once no tag references it (`docker rmi <digest ref>` alone just untags the digest),
+    # and an image the package pulled by digest has no tag. So the one removal names both, digest first, quiet and
+    # its failure ignored as the oracle's `run -qq docker rmi "$i" || true` (differences.toml, pinned-images)
+    m = yes_machine(dry_run=dry_run)
+
+    class Images(Spy):
+        def images(self) -> dict[str, str]:  # type: ignore[override]
+            return {VLLM_PINNED: "pulled"} if self.name == "vllm" else {}
+
+    Lifecycle(m.ctx, [Images(m, n, steps) for n in registry().engines], benchmarks=[]).cleanup("containers")
+
+    if dry_run:
+        assert m.console.texts("info")[-1] == f"+ docker rmi {VLLM_PINNED} {VLLM_TAG}"
+    else:
+        assert [(run.argv, run.quiet, run.check) for run in m.commands.runs] == [
+            (["docker", "rmi", VLLM_PINNED, VLLM_TAG], Quiet.ALL, False)
+        ]
+
+
+def test_cleanup_removes_another_image_by_its_own_name_only(steps: list[str]) -> None:
+    # VLLM_IMAGE set to a tag (or any image the declarations do not pin): removed by that name alone, as the oracle
+    m = yes_machine({"VLLM_IMAGE": VLLM_TAG})
+    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"], "", repeat=True)
+    m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"])
+
+    app.lifecycle(m.ctx).cleanup("containers")
+
+    assert ["docker", "rmi", VLLM_TAG] in [run.argv for run in m.commands.runs]
+    assert not any(VLLM_PINNED in run.argv for run in m.commands.runs)
+
+
 @pytest.mark.parametrize(("answer", "level"), [("1", "stop"), ("4", "all"), ("9", None), (None, None)])
 def test_cleanup_without_a_level_asks_for_one(answer: str | None, level: str | None, steps: list[str]) -> None:
     m = yes_machine()
@@ -210,7 +252,8 @@ def test_cleanup_beyond_stop_does_every_benchmarks_part(level: str, dry_run: boo
         else [" ".join(run.argv) for run in m.commands.runs]
     )
     assert done[:3] == ["docker rm -f llm-cybertiel", "docker rm -f cybench", "docker network rm shared_net"]
-    assert done[3].startswith("docker rmi ") and "docker rmi cybench/cybench:latest" in done
+    cybench = registry().benchmarks["cybench"].images["agent"]  # pinned by digest: removed with its tag (Task 24)
+    assert done[3].startswith("docker rmi ") and f"docker rmi {cybench} cybench/cybench:latest" in done
     removals = {"containers": [], "weights": ["rm -rf"], "all": ["rm -rf", "rm -rf"]}[level]
     assert [line.split(" /")[0] for line in done if line.startswith("rm -rf")] == removals
 

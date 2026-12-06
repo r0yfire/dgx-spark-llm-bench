@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from spark_llm.schema import (
+    BenchmarkSpec,
     Build,
     EngineSpec,
     EnvSetting,
@@ -196,3 +197,47 @@ def test_an_engine_path_names_something_strictly_inside_the_state_folder(path: s
 @pytest.mark.parametrize("path", ["polystrata-data", ".polystrata.pid", "polystrata/terminal/engine-feed", "a b", "a."])
 def test_an_engine_path_inside_the_state_folder_is_accepted(path: str) -> None:
     assert EngineSpec.model_validate({**ENGINE, "paths": {"data": path}}).paths == {"data": path}
+
+
+# ---------------------------------------------------------------- pins (Task 24)
+
+DIGEST = "sha256:" + "ab" * 32
+PINNED = {"name": "IMG", "default": f"org/image@{DIGEST}"}
+
+
+def test_an_image_pinned_by_digest_names_the_tag_it_was_read_from() -> None:
+    by_setting = EngineSpec.model_validate({**ENGINE, "env": [PINNED], "image_tags": {"IMG": "org/image:latest"}})
+    by_image = BenchmarkSpec.model_validate(
+        {"name": "b", "title": "B", "images": {"agent": f"org/image@{DIGEST}"}, "image_tags": {"agent": "org/image:1"}}
+    )
+
+    assert by_setting.image_tags == {"IMG": "org/image:latest"}
+    assert by_image.image_tags == {"agent": "org/image:1"}
+
+
+@pytest.mark.parametrize(
+    ("default", "tag", "problem"),
+    [
+        (f"org/image@{DIGEST}", "other/image:latest", "is not a tag of org/image"),
+        (f"org/image@{DIGEST}", f"org/image@{DIGEST}", "is not a tag of org/image"),
+        ("org/image:latest", "org/image:latest", "is not pinned by digest"),
+        (f"org/image@sha256:{'ab' * 31}", "org/image:latest", "is not pinned by digest"),
+    ],
+    ids=["other-repo", "digest-as-tag", "tag", "short-digest"],
+)
+def test_an_image_tag_must_be_a_tag_of_a_digest_pinned_image(default: str, tag: str, problem: str) -> None:
+    with pytest.raises(ValidationError, match=problem):
+        EngineSpec.model_validate({**ENGINE, "env": [{"name": "IMG", "default": default}], "image_tags": {"IMG": tag}})
+
+
+def test_an_image_tag_names_an_image_or_a_setting_of_its_file() -> None:
+    with pytest.raises(ValidationError, match="names no image or setting"):
+        EngineSpec.model_validate({**ENGINE, "env": [PINNED], "image_tags": {"OTHER": "org/image:latest"}})
+
+
+def test_a_setting_revision_is_a_commit() -> None:
+    setting = EnvSetting.model_validate({"name": "R", "default": "org/repo", "revision": "0" * 40})
+
+    assert setting.revision == "0" * 40
+    with pytest.raises(ValidationError, match="is not a commit"):
+        EnvSetting.model_validate({"name": "R", "default": "org/repo", "revision": "main"})

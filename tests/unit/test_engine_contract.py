@@ -445,7 +445,9 @@ def test_the_dflash2_drafter_is_drafter_27b_from_its_repo_setting(build: Build, 
         ["drafter_27b", 'printf "%s" "$DRAFTER_27B_REPO"'], {"SPARK_LLM_HOME": str(HOME), **env}
     )
 
-    assert dflash2_drafter(m.ctx, build) == ExtraDownload("DFlash2 drafter", named, None, Path(folder))
+    # the default repo at its pin (Task 24; the oracle downloads its head), another repo as given
+    revision = registry().setting("DRAFTER_27B_REPO").revision if repo is None else None
+    assert dflash2_drafter(m.ctx, build) == ExtraDownload("DFlash2 drafter", named, revision, Path(folder))
     assert [b.engine for b in DRAFTED] == ["tensorfold", "vllm", "tensorfold", "vllm"]
 
 

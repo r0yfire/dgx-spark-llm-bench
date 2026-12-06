@@ -80,10 +80,10 @@ class Downloads:
     def ensure_hf_cli(self) -> None:
         """hf_cli: python3 must be there (`need python3`); then, unless `$BASE/venv/bin/hf` is executable, say so and
         make the venv and install huggingface_hub[cli] into it, at its tools.toml pin when one is set
-        (`huggingface_hub[cli]==<version>`; today none is, and the oracle installs the latest). The oracle's python3
-        is the first on PATH; the package's own environment comes first on PATH under `uv run`, so it is left out of
-        the venv's PATH as it is for the key proxy (core.pythons.need_python3, make_venv), and the venv gets the
-        interpreter the oracle's would."""
+        (`huggingface_hub[cli]==<version>`, the Spark's since Task 24; the oracle installs the latest). The oracle's
+        python3 is the first on PATH; the package's own environment comes first on PATH under `uv run`, so it is left
+        out of the venv's PATH as it is for the key proxy (core.pythons.need_python3, make_venv), and the venv gets
+        the interpreter the oracle's would."""
         ctx = self._ctx
         need_python3(ctx)
         if ctx.files.is_executable(self.hf()):

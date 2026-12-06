@@ -1,14 +1,19 @@
 # Qwen3.8-27B: OrcaRouter's abliterated model, and the stock model as its baseline, in the same two formats (MLX affine
 # 4-bit with group size 64, and compressed-tensors NVFP4 + FP8 with the same layer split and the MTP head unquantized).
-# The stock ones are pinned to the revisions measured; the NVFP4 one needs a corrected config.json on vLLM.
+# The stock ones are pinned to the revisions measured; the abliterated ones, which the Bash tool downloads unpinned,
+# to the revisions their folders on the Spark came from (each file's Hugging Face download metadata, read 2026-12-06).
+# The NVFP4 one needs a corrected config.json on vLLM.
 #
 # Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
 
 # The family's DFlash2 drafter, downloaded into models/qwen27b-dflash2 (the builds' option drafter) from this repo (the
 # builds' option drafter_repo names this setting). TensorFold drafts with it; vLLM does too when VLLM_SPEC names dflash.
+# The default repo is downloaded at the revision models/qwen27b-dflash2 on the Spark came from (its download metadata,
+# read 2026-12-06); another repo is downloaded as given.
 [[env]]
 name = "DRAFTER_27B_REPO"
 default = "z-lab/Qwen3.8-27B-DFlash2"
+revision = "50307d4c4cde6860d4eee73e2547cd786fe8e8a4"
 
 [[models]]
 id = "qwen27b-abl"
@@ -31,6 +36,7 @@ effort_message = "Qwen3.8's chat template takes reasoning_effort low, medium or 
 engine = "tensorfold"
 title = "Qwen3.8-27B Uncensored, MLX 4-bit + DFlash2"
 repo = "orcarouter/Qwen3.8-27B-Uncensored-MLX"
+revision = "a92a9d3492320048ca96924262d158f75ab5ce8b"  # models/qwen27b-abl-mlx on the Spark
 include = ["4-bit/*"]  # the model is that subfolder
 folder = "qwen27b-abl-mlx"
 served = "Qwen3.8-27B-Uncensored"
@@ -43,6 +49,7 @@ drafter_repo = "DRAFTER_27B_REPO"
 engine = "vllm"
 title = "Qwen3.8-27B Uncensored, NVFP4 + MTP"
 repo = "orcarouter/Qwen3.8-27B-Uncensored-NVFP4"
+revision = "d350e02d82203d5bf07a1e203c997581f235f407"  # models/qwen-nvfp4 on the Spark
 folder = "qwen-nvfp4"
 served = "Qwen3.8-27B-Uncensored"
 

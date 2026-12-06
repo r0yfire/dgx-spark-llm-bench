@@ -341,7 +341,9 @@ class PolyStrata(SingleNativeServer):
             ctx.console.say("Creating PolyStrata's Python environment")
             make_venv(ctx, self.terminal / ".venv")
         requirements = str(self.terminal / "requirements.txt")
-        ctx.cmd.run([str(self.pip), "install", "-q", "--disable-pip-version-check", "-r", requirements, "ninja"])
+        ninja = ctx.registry.tools.get("ninja", "")  # pinned to the Spark's version (tools.toml); the oracle's floats
+        ctx.cmd.run([str(self.pip), "install", "-q", "--disable-pip-version-check", "-r", requirements,
+                     f"ninja=={ninja}" if ninja else "ninja"])  # fmt: skip
         if self.is_strata(build):
             self._install_strata(build)
         else:

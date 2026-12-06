@@ -30,6 +30,16 @@ GLOBAL_SETTINGS = frozenset({"PORT", "BIND", "CTX"})
 LIST_HEADER = ("MODEL", "ENGINE", "TITLE   (first engine of a model = its default)")
 
 
+@dataclass(frozen=True)
+class ImagePin:
+    """An image pinned by digest and the tag it was read from (an `image_tags` entry): `key` is its owner (an engine
+    or a benchmark) and its name there (an `images` key or the setting whose default it is)."""
+
+    key: tuple[str, str]
+    reference: str  # `<repo>@sha256:<digest>`
+    tag: str  # `<repo>:<tag>`
+
+
 class RegistryError(SparkLlmError):
     """A declaration file is wrong: the message names the file and the field."""
 
@@ -123,6 +133,21 @@ class Registry:
     def setting(self, name: str) -> EnvSetting:
         """The environment setting `name`, whichever engine, benchmark or model file declares it (KeyError if none)."""
         return self.settings[name]
+
+    def image_pins(self) -> list[ImagePin]:
+        """Every image pinned by digest whose tag the declarations name (their `image_tags`), engines first."""
+        found = []
+        owners: list[tuple[str, EngineSpec | BenchmarkSpec]] = [*self.engines.items(), *self.benchmarks.items()]
+        for owner, spec in owners:
+            defaults = {setting.name: setting.default for setting in spec.env}
+            for name, tag in spec.image_tags.items():
+                found.append(ImagePin((owner, name), spec.images.get(name, defaults.get(name, "")), tag))
+        return found
+
+    def image_tag(self, image: str) -> str | None:
+        """The tag the image pinned by digest `image` was read from, None for any other image: cleanup removes both
+        (Docker removes an image only once no tag references it, and the Bash tool pulled these by their tags)."""
+        return next((pin.tag for pin in self.image_pins() if pin.reference == image), None)
 
     def list_lines(self) -> list[str]:
         """The oracle's `--list` (list_models): a header, then one line per build."""

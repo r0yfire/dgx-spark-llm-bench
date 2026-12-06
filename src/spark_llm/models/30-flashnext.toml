@@ -1,10 +1,12 @@
 # Qwen3.8-Flash-Next. The stock model: ISTA-DASLab's GSQ-RCO GGUF at the revision PolyStrata's setup.py pins
 # (HF_REVISIONS), so they are the bytes it checks. The abliterated model (OrcaRouter's abliteration) in the formats one
-# engine each reads, pinned to the revisions measured: OrcaRouter's GGUF; yikoudazhong's MLX affine 4-bit (group size
-# 32) with the model's MTP head, on TensorFold; Lygodactylus's EXL3 3.05 bpw (5-bit output layer, 3-bit MTP head and
-# n-gram table), on veloGB10; jpezzulli's ModelOpt NVFP4 (routed experts in NVFP4, the rest BF16, the n-gram table FP8,
-# in RadixArk's layout), on blazux's vLLM recipe; myllmbox's hibrid48-uncensored (OrcaRouter's abliterated body with
-# myllmbox's NVFP4 output layer and re-quantized MTP head; gated on Hugging Face), on myllmbox's kit.
+# engine each reads, pinned to the revisions measured: OrcaRouter's GGUF (the revision models/flashnext-abl-iq3xxs on
+# the Spark came from, its download metadata read 2026-12-06; the Bash tool downloads it unpinned); yikoudazhong's MLX
+# affine 4-bit (group size 32) with the model's MTP head, on TensorFold; Lygodactylus's EXL3 3.05 bpw (5-bit output
+# layer, 3-bit MTP head and n-gram table), on veloGB10; jpezzulli's ModelOpt NVFP4 (routed experts in NVFP4, the rest
+# BF16, the n-gram table FP8, in RadixArk's layout), on blazux's vLLM recipe; myllmbox's hibrid48-uncensored
+# (OrcaRouter's abliterated body with myllmbox's NVFP4 output layer and re-quantized MTP head; gated on Hugging Face),
+# on myllmbox's kit.
 #
 # Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
 
@@ -80,6 +82,7 @@ effort_message = "Qwen3.8's chat template takes reasoning_effort low, medium or 
 engine = "polystrata"
 title = "Qwen3.8-Flash-Next Uncensored IQ3_XXS + DFlash2"
 repo = "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF"
+revision = "98eb3357afd966c25cadd082c7f830eafde7aa52"
 include = ["Qwen3.8-Flash-Next-Uncensored-IQ3_XXS-0000*"]
 folder = "flashnext-abl-iq3xxs"
 served = "Qwen3.8-Flash-Next-Uncensored"
@@ -104,6 +107,7 @@ engine_env = { STRATA_HC_Q8 = "0" }
 engine = "llamacpp"
 title = "Qwen3.8-Flash-Next Uncensored IQ3_XXS"
 repo = "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF"
+revision = "98eb3357afd966c25cadd082c7f830eafde7aa52"
 include = ["Qwen3.8-Flash-Next-Uncensored-IQ3_XXS-0000*", "Qwen3.8-Flash-Next-Uncensored-MTP-draft.gguf"]
 folder = "flashnext-abl-iq3xxs"
 served = "Qwen3.8-Flash-Next-Uncensored"

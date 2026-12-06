@@ -226,6 +226,9 @@ class Result:
     errors: list[str] = field(default_factory=list)  # harness errors (bash side) / unanswered calls (package side)
     key: str | None = None
     dummies: list[tuple[int, str]] = field(default_factory=list)
+    # What each path the run changed was before it (as `tree` shows a path, less "change"): never compared; a `pins`
+    # tolerance (compare.py) drops a change that, mapped back to the oracle's form, is no change.
+    before: dict[str, dict[str, object]] = field(default_factory=dict)
 
     def check(self) -> Result:
         """Raise HarnessError when the run hit a harness problem: on the oracle's side every one is (the scenario or
@@ -282,8 +285,10 @@ def collect(side_name: str, side: materialize.Side, before: Mapping[str, materia
         tree[tokens.normalize(path)] = {"change": "added", **_shown(path, item, tokens)}
     for path, item in changes.removed.items():
         tree[tokens.normalize(path)] = {"change": "removed", **_shown(path, item, tokens)}
-    for path, (_, item) in changes.changed.items():
+    before_run: dict[str, dict[str, object]] = {}
+    for path, (old, item) in changes.changed.items():
         tree[tokens.normalize(path)] = {"change": "changed", **_shown(path, item, tokens)}
+        before_run[tokens.normalize(path)] = _shown(path, old, tokens)
     errors = side.errors.read_text().splitlines() if side.errors.exists() else []
     return Result(
         side=side_name,
@@ -294,6 +299,7 @@ def collect(side_name: str, side: materialize.Side, before: Mapping[str, materia
         tree=dict(sorted(tree.items())),
         errors=[tokens.normalize(error) for error in errors],
         key=read_key(side) or started_key(before),
+        before=before_run,
     )
 
 

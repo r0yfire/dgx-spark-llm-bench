@@ -274,7 +274,11 @@ class Lifecycle:
             images = [image for engine in self.engines for image, role in engine.images().items() if role != "base"]
             images += [image for benchmark in self._benchmarks for image in benchmark.cleanup_images()]
             for image in images:
-                ctx.cmd.run(["docker", "rmi", image], quiet=Quiet.ALL, check=False)  # run -qq ... || true
+                # an image pinned by digest goes with the tag it was read from: Docker removes an image only once no
+                # tag references it, and the Bash tool pulled it by that tag (Task 24; differences.toml, pinned-images)
+                tag = ctx.registry.image_tag(image)
+                argv = ["docker", "rmi", image, *([tag] if tag else [])]
+                ctx.cmd.run(argv, quiet=Quiet.ALL, check=False)  # run -qq ... || true
         if level == "containers":
             return 0
         ctx.cmd.run(["rm", "-rf", *(str(folder) for folder in weights)])

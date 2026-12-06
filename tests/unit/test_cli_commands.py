@@ -14,8 +14,10 @@ from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed, Reported, SparkLlmError
 from spark_llm.settings import Settings
 from tests.fakes import FakeClock, FakeCommands, FakeConsole, FakeHttp, FakeProcesses, MemoryFiles
+from tests.unit.machine import registry
 
 HOME = Path("/home/ada/spark-llm")
+LLAMA_IMAGE = registry().setting("LLAMA_IMAGE").default  # pinned by digest (Task 24)
 ENV = {"HOME": "/home/ada", "SPARK_LLM_HOME": str(HOME), "PATH": "/usr/bin"}
 
 
@@ -122,7 +124,7 @@ def test_a_failing_program_ends_the_run_with_its_status(fakes: Fakes, capsys: py
     fakes.files.add_file(HOME / "venv" / "bin" / "hf", mode=0o755)
     fakes.commands.answer(["docker", "info"])
     fakes.commands.answer(["df", "-BG", "--output=avail", str(HOME)], "Avail\n 900G\n")
-    fakes.commands.run_returns(["docker", "pull", "ghcr.io/ggml-org/llama.cpp:server-cuda13"], 18)
+    fakes.commands.run_returns(["docker", "pull", LLAMA_IMAGE], 18)
 
     status = cli.main(["install", "cybertiel", "--engine", "llamacpp"], env=ENV | {"HF_TOKEN": "x"},
                       ports=fakes.ports)  # fmt: skip
@@ -309,7 +311,7 @@ def interrupted_install(fakes: Fakes) -> None:
         assert fakes.files.locked_by(HOME / ".bench.lock") == "us"
         raise KeyboardInterrupt
 
-    fakes.commands.run_returns(["docker", "pull", "ghcr.io/ggml-org/llama.cpp:server-cuda13"], 0, effect=ctrl_c)
+    fakes.commands.run_returns(["docker", "pull", LLAMA_IMAGE], 0, effect=ctrl_c)
 
 
 def test_ctrl_c_ends_the_run_by_sigint_without_a_traceback_after_the_lock_is_let_go(

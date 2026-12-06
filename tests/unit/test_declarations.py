@@ -542,6 +542,8 @@ def test_every_engine_variable_is_declared(registry: Registry) -> None:
 def test_setting_defaults_match_oracle(registry: Registry) -> None:
     names = [setting.name for setting in oracle_declared(registry)]
     tf_pin = pins(registry, "tensorfold")["tarball_sha256"]
+    tags = {pin.key[1]: pin.tag for pin in registry.image_pins() if pin.key[1] in names}
+    assert sorted(tags) == ["LLAMA_IMAGE", "VLLM_IMAGE"]
 
     unset = oracle_variables(names)
     empty = oracle_variables(names, dict.fromkeys(names, ""))
@@ -550,6 +552,10 @@ def test_setting_defaults_match_oracle(registry: Registry) -> None:
         if setting.name == "TF_SHA256":  # computed: the pinned SHA-256 when TF_VERSION is its default
             assert (setting.default, unset[setting.name], empty[setting.name]) == ("", tf_pin, tf_pin)
             assert registry.setting("TF_VERSION").default == "1.3.6"  # the version `TF_SHA256_1_3_6` is for
+            continue
+        if setting.name in tags:  # pinned by digest (Task 24): the image the oracle's default tag is on the Spark
+            assert (unset[setting.name], empty[setting.name]) == (tags[setting.name], tags[setting.name])
+            assert registry.image_tag(setting.default) == tags[setting.name] != setting.default
             continue
         assert unset[setting.name] == setting.value_in({}) == setting.default
         assert empty[setting.name] == setting.value_in({setting.name: ""})

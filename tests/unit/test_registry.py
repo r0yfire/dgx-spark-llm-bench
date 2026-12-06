@@ -32,10 +32,20 @@ def test_nineteen_builds_in_oracle_order(registry: Registry) -> None:
     assert builds == [(row[0], row[1]) for row in oracle_rows()]
 
 
+# The builds the oracle downloads at their repo's head (its rows without @revision): the package pins them (Task 24)
+PINNED_HERE = {
+    ("qwen27b-abl", "tensorfold"), ("qwen27b-abl", "vllm"), ("cybertiel", "polystrata"), ("cybertiel", "llamacpp"),
+    ("cybertiel-q8", "polystrata"), ("cybertiel-q8", "llamacpp"), ("flashnext-abl", "polystrata"),
+    ("flashnext-abl", "llamacpp"),
+}  # fmt: skip
+
+
 def test_every_build_field_matches_oracle_row(registry: Registry) -> None:
-    # key|engine|title|HF repo[@revision]|--include patterns, "," between them|folder under models/|served name
+    # key|engine|title|HF repo[@revision]|--include patterns, "," between them|folder under models/|served name; a
+    # revision the oracle's row lacks only on the builds the package pins beyond it
     for build, row in zip(oracle_builds(registry), oracle_rows(), strict=True):
-        spec = build.repo if build.revision is None else f"{build.repo}@{build.revision}"
+        pinned_here = (build.model, build.engine) in PINNED_HERE
+        spec = build.repo if build.revision is None or pinned_here else f"{build.repo}@{build.revision}"
         ours = [build.model, build.engine, build.title, spec, ",".join(build.include), build.folder, build.served]
         assert ours == list(row)
 
@@ -45,8 +55,9 @@ def test_revisions_split_at_the_at_sign(registry: Registry) -> None:
 
     assert all("@" not in build.repo for build in builds)
     assert all(build.include == [p for p in build.include if p] for build in builds)  # no empty pattern
-    # the design's count of the oracle's unpinned builds today
-    assert sum(build.revision is None for build in oracle_builds(registry)) == 8
+    # the design's eight builds the oracle leaves unpinned, each pinned here (Task 24), and no build left unpinned
+    assert {(row[0], row[1]) for row in oracle_rows() if "@" not in row[3]} == PINNED_HERE
+    assert all(build.revision is not None for build in builds)
 
 
 def test_resolve_unknown_model(registry: Registry) -> None:

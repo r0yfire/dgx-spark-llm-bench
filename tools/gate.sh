@@ -30,8 +30,9 @@
 # by addopts). With no option both halves run; extra pytest args go to every test run. Neither half passes on a
 # PYTEST_ variable of the caller's environment (PYTEST_ADDOPTS, PYTEST_PLUGINS, ...), which could add args or plugins
 # past the check below, nor what could bring one back or run other code (drop_injected_env): every `uv run` loads no
-# env file (--no-env-file), the uv variables that name another env file, project or environment and PYTHONPATH are
-# dropped, and every pytest run names its config file (-c pyproject.toml), so a stray pytest.ini cannot replace it.
+# env file (--no-env-file), the uv variables that name another env file, project or environment and every PYTHON*
+# variable (PYTHONPATH, PYTHONOPTIMIZE, ...) are dropped, and every pytest run names its config file
+# (-c pyproject.toml), so a stray pytest.ini or pytest.toml cannot replace it.
 #
 # Extra pytest args may only select or report: -k EXPR, -m EXPR, -x, -q, -v (-vv, -vvv), -rCHARS (not P or A),
 # --tb=STYLE (not long), --maxfail=N, --durations=N (each word on its own; EXPR not empty and starting with neither -
@@ -81,17 +82,19 @@ pytest_args=("$@")
 # PYTEST_ variable (PYTEST_ADDOPTS, PYTEST_PLUGINS, ...); UV_ENV_FILE, whose variables `uv run` loads after this
 # (PYTEST_ADDOPTS among them; every uv run also passes --no-env-file); UV_PROJECT, UV_WORKING_DIR, UV_NO_PROJECT,
 # UV_ISOLATED, UV_PROJECT_ENVIRONMENT and UV_NO_SYNC, which make `uv run` run another project's or environment's
-# pytest, or one left unsynced; and PYTHONPATH, whose folders come before the venv's (a sitecustomize, a pytest of
-# their own). selects_tests ARG...: status 0 when the args select tests (-k EXPR, -m EXPR), so a tier may select none
+# pytest, or one left unsynced; and every PYTHON* variable, which changes how Python runs the tests: PYTHONPATH, whose
+# folders come before the venv's (a sitecustomize, a pytest of their own), PYTHONOPTIMIZE, which strips every assert
+# pytest does not rewrite (the shared oracle-comparison helpers), PYTHONWARNINGS, PYTHONINSPECT, PYTHONSTARTUP and the
+# rest. selects_tests ARG...: status 0 when the args select tests (-k EXPR, -m EXPR), so a tier may select none
 # of its tests; the others (-q, -v, -x, -rCHARS, --tb, --maxfail, --durations) only report or stop early. Defined
 # once, run here and sent ahead of the Spark part's script.
 read -r -d '' ARGS_CHECK <<'CHECK' || true
 drop_injected_env() {
   local name
   for name in $(compgen -e); do
-    case $name in PYTEST_*) unset "$name" ;; esac
+    case $name in PYTEST_* | PYTHON*) unset "$name" ;; esac
   done
-  unset UV_ENV_FILE UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT UV_ISOLATED UV_PROJECT_ENVIRONMENT UV_NO_SYNC PYTHONPATH
+  unset UV_ENV_FILE UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT UV_ISOLATED UV_PROJECT_ENVIRONMENT UV_NO_SYNC
 }
 selects_tests() {
   local word

@@ -79,11 +79,12 @@ DRAFTER_LABEL = "DFlash2 drafter"  # how the install and the missing items name 
 
 def dflash2_drafter(ctx: Ctx, build: Build) -> ExtraDownload | None:
     """The build's DFlash2 drafter, which TensorFold and vLLM share (spark-llm.sh drafter_27b 282 and install_model
-    288-291; engine map S19): the download an install makes, `hf download <repo> --local-dir <state
-    folder>/models/<option drafter>` from the repo the setting its option drafter_repo names holds, whose folder a start
-    reads (`local_dir`). None for a build with neither option. Nothing in the schema ties the two together, so a build
-    with one and not the other is refused (SparkLlmError): by an install or a start as soon as it resolves the build
-    (Lifecycle), and wherever an engine asks for its drafter."""
+    288-291; engine map S19): the download an install makes, `hf download <repo> [--revision <revision>] --local-dir
+    <state folder>/models/<option drafter>` from the repo the setting its option drafter_repo names holds, whose folder
+    a start reads (`local_dir`). The setting's revision pins its default repo only (Task 24: the oracle downloads the
+    repo's head); another repo is downloaded as given. None for a build with neither option. Nothing in the schema
+    ties the two together, so a build with one and not the other is refused (SparkLlmError): by an install or a start
+    as soon as it resolves the build (Lifecycle), and wherever an engine asks for its drafter."""
     folder, setting = build.options.get("drafter"), build.options.get("drafter_repo")
     if folder is None and setting is None:
         return None
@@ -93,8 +94,10 @@ def dflash2_drafter(ctx: Ctx, build: Build) -> ExtraDownload | None:
             f"the {build.engine} build of {build.model} has the option {have} but not {lacking}: a DFlash2 drafter "
             "needs its folder (drafter) and the setting that holds its repo (drafter_repo)"
         )
-    repo = ctx.registry.setting(setting).value_in(ctx.settings.env)
-    return ExtraDownload(DRAFTER_LABEL, repo, None, ctx.paths.models / folder)
+    declared = ctx.registry.setting(setting)
+    repo = declared.value_in(ctx.settings.env)
+    revision = declared.revision if repo == declared.default else None
+    return ExtraDownload(DRAFTER_LABEL, repo, revision, ctx.paths.models / folder)
 
 
 class NativeServer:

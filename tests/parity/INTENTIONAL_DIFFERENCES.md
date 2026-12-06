@@ -231,3 +231,27 @@ Tolerated: nothing (the cases avoid it).
 aider-polyglot.sh has no dry run; the package's global --dry-run applies to Aider as to every command: the setup prints the `+ ` lines of the clones, fetches, checkouts and the build it would run (the build as `env -C <aider folder> docker build ...`, its folder shown) and checks nothing it did not do (a checkout it would clone is not asked its head; checkpoint 5, F6); the run makes every check the oracle makes (the server must answer), then prints the benchmark container's command and stops, writing nothing; the toolchain check prints its container's command; the stats print the stats container's command and stop. None takes the lock. Nothing is tolerated: no Aider case is a dry run.
 
 Tolerated: nothing (the cases avoid it).
+
+## pinned-model-revisions
+
+The Bash tool downloads eight builds at their repo's head (its MODELS rows have no @revision): both Qwen3.8-27B Uncensored builds, the four CyberTiel builds and the Flash-Next Uncensored GGUF on polystrata and llamacpp. The package pins each to the revision its folder on the Spark came from (each file's Hugging Face download metadata; the CyberTiel Q8 builds, never installed there, to the revision the Spark holds for that repo: Task 24, ruling R24-6), so an install runs `hf download <repo> ... --revision <revision> --local-dir ...` and says `Downloading <repo> at <revision>` (the oracle's words for a pinned row). Tolerated: on the package's side, in an install only, the exact `--revision <revision>` of each of those builds after `hf download <its repo>` (a run, or a dry run's line) and the exact ` at <revision>` of its Downloading line; another revision, or one on another repo, is reported.
+
+Tolerated, on the package side, only in `install` cases: `pins {"build": "qwen27b-abl:tensorfold"}`; `pins {"build": "qwen27b-abl:vllm"}`; `pins {"build": "cybertiel:polystrata"}`; `pins {"build": "cybertiel:llamacpp"}`; `pins {"build": "cybertiel-q8:polystrata"}`; `pins {"build": "cybertiel-q8:llamacpp"}`; `pins {"build": "flashnext-abl:polystrata"}`; `pins {"build": "flashnext-abl:llamacpp"}`.
+
+## pinned-drafter-revision
+
+The Bash tool downloads the 27B DFlash2 drafter (DRAFTER_27B_REPO) at the repo's head; the package downloads its default repo at the revision models/qwen27b-dflash2 on the Spark came from (models/10-qwen27b.toml, the setting's revision), and another DRAFTER_27B_REPO as given. Its message (`Downloading the DFlash2 drafter (<repo>)`) is the oracle's. Tolerated: on the package's side, in an install only, the exact `--revision <revision>` after `hf download z-lab/Qwen3.8-27B-DFlash2` (a run, or a dry run's line).
+
+Tolerated, on the package side, only in `install` cases: `pins {"setting": "DRAFTER_27B_REPO"}`.
+
+## pinned-images
+
+The Bash tool pulls and runs VLLM_IMAGE, LLAMA_IMAGE and Cybench's image by tag (ghcr.io/aeon-7/aeon-vllm-ultimate:latest, ghcr.io/ggml-org/llama.cpp:server-cuda13, cybench/cybench:latest); the package's defaults are the digests those tags are on the Spark (`docker image inspect`'s RepoDigests), so its pulls, runs, image checks (`image <name>` when missing), .active.json's `image` and Cybench's run_task.sh (its `image_name=`, which the setup now replaces: benchmarks/cybench/patch.py, pin_image, applied to a checkout the Bash tool patched too) name `<repo>@sha256:<digest>`. Cleanup removes such an image by both names, `docker rmi <repo>@sha256:<digest> <tag>`, quiet and its failure ignored as the oracle's `run -qq docker rmi <tag> || true`: Docker removes an image only once no tag references it (`docker rmi` of the digest alone would only untag the digest of an image the Bash tool pulled by its tag), and an image the package pulled by digest has no tag (Docker's docs, `docker image rm`). VLLM_IMAGE or LLAMA_IMAGE set to anything else is used as given, as by the oracle. Tolerated: on the package's side, in an install, a start, a cleanup or a Cybench setup only (whose dry run stops before the patch and the pull, so it names no image), each exact pinned reference named where the oracle names its tag (argv, output lines, .active.json, run_task.sh; a run_task.sh change that is then no change is dropped), and cleanup's `<reference> <tag>` where the oracle's is `<tag>`; another digest, or a stray argument, is reported.
+
+Tolerated, on the package side, only in `install`, `start`, `cleanup` and `cybench-setup` cases: `pins {"files": ["{BASE}/.active.json"], "setting": "VLLM_IMAGE"}`; `pins {"files": ["{BASE}/.active.json"], "setting": "LLAMA_IMAGE"}`; `pins {"files": ["{BASE}/cybench/run_task.sh"], "image": "cybench:agent"}`.
+
+## pinned-tools
+
+The Bash tool installs the latest Hugging Face CLI (`pip install -q -U huggingface_hub[cli]` into the state folder's venv) and ninja (into PolyStrata's venv); the package installs the versions on the Spark (tools.toml): `huggingface_hub[cli]==<version>` and `ninja==<version>`. Tolerated: on the package's side, in an install only, those exact requirements of a pip install (a run, or a dry run's line); another version is reported.
+
+Tolerated, on the package side, only in `install` cases: `pins {"requirement": "huggingface_hub[cli]", "tool": "huggingface_hub"}`; `pins {"requirement": "ninja", "tool": "ninja"}`.

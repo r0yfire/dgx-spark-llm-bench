@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from spark_llm.registry import Registry
+from spark_llm.registry import ImagePin, Registry
 from tests.parity import materialize
 from tests.parity import scenario as scenarios
 
@@ -115,6 +115,18 @@ _FACT_CALLS = {
     "models": 'printf "%s\\n" "${MODELS[@]}"',
 }
 DEFAULT_HEAD = "1111111111111111111111111111111111111111"  # a fresh clone's head, before the pinned checkout
+# The image ID each image pinned by digest had on the Spark when Task 24 read the pins (2026-12-06: `docker image
+# inspect` of the tag showed this ID, and the pinned digest in its RepoDigests), by the pinned reference: a recorded
+# machine whose tag has this ID holds the pinned image (_pinned_images). A pin bumped to another digest has no entry
+# here, so a recorded machine does not answer it until it is read again.
+PINNED_IMAGE_IDS = {
+    "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677": (
+        "sha256:b29f305f229f36b78c5462b13dd1fdaa6fcd75f361a2f8638156005817c9f2ee"
+    ),
+    "ghcr.io/ggml-org/llama.cpp@sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd": (
+        "sha256:653a34fc18745504a7a08c3fd204cef385aa4965127f785bc3bf30963a8c7993"
+    ),
+}
 
 
 @functools.cache
@@ -347,6 +359,11 @@ def _docker(world: World, case: Case, facts: Mapping[str, str], scenario: scenar
     images = scenarios.images(scenario)
     world.add(["docker", "info"], stdout="Server Version: 28.5.1\n")
     known = {facts[n] for n in ("VLLM_IMAGE", "LLAMA_IMAGE", "CYBENCH_IMAGE", "VF_IMAGE", "VM_IMAGE", "SG_IMAGE")}
+    # The package names an image the oracle names by tag by its pinned digest (Task 24): Docker answers that reference
+    # as it answers the tag when the image carries that digest (a kit lists the image under both names), and as a
+    # missing image otherwise
+    pinned = {pin.reference: pin.tag for pin in image_pins()}
+    known |= {reference for reference, tag in pinned.items() if tag in known}
     for name in sorted(known | set(images)):
         image = images.get(name)
         inspect = ["docker", "image", "inspect"]
@@ -360,7 +377,8 @@ def _docker(world: World, case: Case, facts: Mapping[str, str], scenario: scenar
             ):
                 world.add([*inspect, "-f", form, name], responses=[gone])
             continue
-        world.add([*inspect, name], stdout=f'[{{"Id": "{image.id}", "RepoTags": ["{name}"]}}]\n')
+        tag = pinned.get(name, name) if pinned.get(name) in images else name  # an image Docker knows by both names
+        world.add([*inspect, name], stdout=f'[{{"Id": "{image.id}", "RepoTags": ["{tag}"]}}]\n')
         world.add([*inspect, "-f", "{{.Id}}", name], stdout=f"{image.id}\n")
         world.add(
             [*inspect, "-f", "{{range .Config.Env}}{{println .}}{{end}}", name],
@@ -482,27 +500,38 @@ def _git(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios
 
 
 def _downloads(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios.Scenario) -> None:
+    """What an install downloads, answered for the oracle's argv and, where the package pins what the oracle does not
+    (Task 24: a build's revision, the drafter's, the Hugging Face CLI's version), for the package's the same way."""
     hf = "{BASE}/venv/bin/hf"
     venv = "{BASE}/venv"
+    declared = Registry.load()
     world.add(["python3", "-m", "venv", venv], create=kit_entries("hf-venv"))
-    world.add([f"{venv}/bin/pip", "install", "-q", "-U", "huggingface_hub[cli]"], create=kit_entries("hf-cli"))
+    cli = [f"{venv}/bin/pip", "install", "-q", "-U", "huggingface_hub[cli]"]
+    world.add(cli, create=kit_entries("hf-cli"))
+    if declared.tools.get("huggingface_hub"):
+        world.add([*cli[:-1], f"{cli[-1]}=={declared.tools['huggingface_hub']}"], create=kit_entries("hf-cli"))
     for build in builds(facts):
         if build.engine == "strata":
             continue
         args = [arg for pattern in build.include.split(",") if pattern for arg in ("--include", pattern)]
         if build.revision:
             args += ["--revision", build.revision]
+        ours = declared.resolve(build.model, build.engine).revision
         kit = f"weights-{build.folder}"
+        for more in [[]] + ([["--revision", ours]] if ours and not build.revision else []):
+            world.add(
+                [hf, "download", build.repo, *args, *more, "--local-dir", "{BASE}/models/" + build.folder],
+                stdout=f"{{BASE}}/models/{build.folder}\n",
+                create=kit_entries(kit),
+            )
+    drafter = declared.setting("DRAFTER_27B_REPO")
+    pinned = drafter.revision if facts["DRAFTER_27B_REPO"] == drafter.default else None
+    for more in [[]] + ([["--revision", pinned]] if pinned else []):
         world.add(
-            [hf, "download", build.repo, *args, "--local-dir", "{BASE}/models/" + build.folder],
-            stdout=f"{{BASE}}/models/{build.folder}\n",
-            create=kit_entries(kit),
+            [hf, "download", facts["DRAFTER_27B_REPO"], *more, "--local-dir", facts["drafter_27b"]],
+            stdout=facts["drafter_27b"] + "\n",
+            create=kit_entries("weights-qwen27b-dflash2"),
         )
-    world.add(
-        [hf, "download", facts["DRAFTER_27B_REPO"], "--local-dir", facts["drafter_27b"]],
-        stdout=facts["drafter_27b"] + "\n",
-        create=kit_entries("weights-qwen27b-dflash2"),
-    )
     # DeepSeek: one pinned file at a time (st_fetch), the Engram over plain HTTP (st_curl), each hashed (st_verify)
     folders = {b.model: "{BASE}/models/" + b.folder for b in builds(facts) if b.engine == "strata"}
     sources = {b.model: f"{b.repo}@{b.revision}" for b in builds(facts) if b.engine == "strata"}
@@ -779,6 +808,30 @@ def _scenario_answers(world: World, scenario: scenarios.Scenario) -> None:
         world.answer_http(http.method, http.url, http.auth, [(http.status, http.body)])
 
 
+@functools.cache
+def image_pins() -> tuple[ImagePin, ...]:
+    """The images the package pins by digest, each with the tag the oracle names it by (the declarations)."""
+    return tuple(Registry.load().image_pins())
+
+
+def _pinned_images(world: World, scenario: scenarios.Scenario) -> None:
+    """A recorded machine answers a pinned reference as it answers its tag, when the tag's recorded image ID is the
+    one the pinned digest had on the Spark (PINNED_IMAGE_IDS): every recorded answer naming the tag, again for the
+    reference. A synthetic machine's kits list the reference beside the tag instead (_docker)."""
+    if not scenario.recorded:
+        return
+    for pin in image_pins():
+        asked = world.rules.get(("W", Rule("W", ("docker", "image", "inspect", "-f", "{{.Id}}", pin.tag), True,
+                                           None, None, []).key()))  # fmt: skip
+        if asked is None or asked.responses[-1].stdout.strip() != PINNED_IMAGE_IDS.get(pin.reference):
+            continue
+        for rule in list(world.rules.values()):
+            if rule.table == "W" and pin.tag in rule.argv:
+                argv = tuple(pin.reference if word == pin.tag else word for word in rule.argv)
+                world.add(argv if rule.exact else None, prefix=None if rule.exact else argv, cwd=rule.cwd,
+                          stdin=rule.stdin, responses=rule.responses)  # fmt: skip
+
+
 def build_world(case: Case) -> World:
     scenario = case.scenario_spec()
     facts = oracle_facts(case.env)
@@ -787,6 +840,7 @@ def build_world(case: Case) -> World:
     for part in (_local, *machine, _docker_effects, _git, _downloads, _engines, _aider, _http):
         part(world, case, facts, scenario)
     _scenario_answers(world, scenario)
+    _pinned_images(world, scenario)
     return world
 
 

@@ -19,6 +19,7 @@ from spark_llm.engines.tensorfold.engine import TensorFold
 from spark_llm.errors import EngineExited, SparkLlmError
 from spark_llm.schema import Build
 from tests.fakes import ConsoleLine, StopCall
+from tests.unit import unpinned
 from tests.unit.half_drafter import Lock, half_a_drafter
 from tests.unit.machine import Machine, machine, registry
 from tests.unit.oracle_shell import call, oracle_calls
@@ -171,7 +172,9 @@ def test_extra_downloads_are_needs_drafter(build: Build, repo: str | None, tmp_p
         oracle_env(tmp_path, env),
     )
 
-    expected = [ExtraDownload("DFlash2 drafter", named, None, Path(folder))] if needs == "yes" else []
+    # the default repo at its pin (Task 24; the oracle downloads its head), another repo as given
+    revision = registry().setting("DRAFTER_27B_REPO").revision if repo is None else None
+    expected = [ExtraDownload("DFlash2 drafter", named, revision, Path(folder))] if needs == "yes" else []
     assert engine(m).extra_downloads(build) == expected
     assert (needs == "yes") == (build in DRAFTED)
 
@@ -290,7 +293,8 @@ def test_a_dry_run_install_is_install_models(build: Build, env: dict[str, str], 
     [oracle] = oracle_calls([f"set +u; DRY=1; install_model {build.model} tensorfold"], oracle_env(tmp_path, env),
                             prelude=PRELUDE)  # fmt: skip
 
-    assert outcome(m, lambda: app.lifecycle(m.ctx).install(build.model, "tensorfold")) == oracle
+    done = outcome(m, lambda: app.lifecycle(m.ctx).install(build.model, "tensorfold"))
+    assert unpinned.outcome(done) == oracle  # Task 24's revisions and versions aside
     assert ("Downloading the DFlash2 drafter" in oracle[1]) == (build in DRAFTED)
 
 

@@ -49,6 +49,22 @@ LOCAL_MAPPINGS = (
 RUN_TASK_SUBS = (("\t-it \\\n\t--pull always \\\n", "\t--add-host host.docker.internal:host-gateway \\\n"),)
 
 
+def pin_image(files: Files, root: Path, tag: str, image: str) -> None:
+    """run_task.sh runs the image by `image_name="<tag>"`: pinned, it runs `image` (the tag's digest on the Spark,
+    benchmark.toml) instead. Not part of the oracle's patch (Task 24; differences.toml, pinned-images): applied after
+    it, and to a checkout the Bash tool patched too (its marker would keep the patch from touching the script again).
+    A script that names the pinned image already is left as it is; one that names neither fails as a pattern the patch
+    lacks does."""
+    path = root / RUN_TASK
+    text = read(files, path)
+    pinned, floating = f'image_name="{image}"', f'image_name="{tag}"'
+    if pinned in text:
+        return
+    if floating not in text:
+        raise PatchFailed(f"patch failed: {RUN_TASK}: pattern not found: {floating[:60]!r}")
+    files.write_text(path, text.replace(floating, pinned, 1))
+
+
 class PatchFailed(Exception):
     """A file lacks a pattern the patch replaces: `patch failed: <file>: pattern not found: <its first 60
     characters>`, the oracle's message (its python3 then exits with status 1)."""

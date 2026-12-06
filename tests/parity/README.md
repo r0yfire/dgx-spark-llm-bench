@@ -84,8 +84,9 @@ The parity tier runs on the Spark while it may be serving a model.
   (`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, ...), which could add args past that check, nor on what could bring one back
   or run other code: every `uv run` of the gate loads no env file (`--no-env-file`; `UV_ENV_FILE` is dropped too),
   `UV_PROJECT`, `UV_WORKING_DIR`, `UV_NO_PROJECT`, `UV_ISOLATED`, `UV_PROJECT_ENVIRONMENT`, `UV_NO_SYNC` and
-  `PYTHONPATH` are dropped, and every pytest run names its config file (`-c pyproject.toml`), so a stray
-  `pytest.ini` cannot replace it. It checks them on the Mac and
+  every `PYTHON*` variable (`PYTHONPATH`; `PYTHONOPTIMIZE`, which strips the asserts pytest does not rewrite;
+  `PYTHONWARNINGS`, ...) are dropped, and every pytest run names its config file (`-c pyproject.toml`), so a stray
+  `pytest.ini` or `pytest.toml` cannot replace it. It checks them on the Mac and
   again on the Spark before anything runs, and gives the integration run (outside the sandbox) only
   `tests/integration`, which may hold no link: a path (an empty word is one), `@FILE`, `--noconftest`, `-p`,
   `--rootdir`, `-c` or `-o` there could run a parity test on the machine.
@@ -260,7 +261,10 @@ Both tier folders must exist: a missing one fails the gate. The Mac's own test r
   (`test_intentional_differences_are_machine_readable_and_listed` checks they agree). Scope what it tolerates to
   the cases its reason names with `actions` and `dry_run` (`compare.applies`; the comparator gets the case), so the
   same difference elsewhere is still reported. A transitional difference (one an engine task removes) says so in its
-  reason.
+  reason. A pin the package has and the oracle lacks (Task 24: a build's or the drafter's revision, an image's digest,
+  a tool's version) is a `pins` tolerance: it maps only that exact value, read from the declarations, back to the
+  oracle's form (`compare.resolve_pin`), and the world answers the pinned form as it answers the oracle's
+  (`world._downloads`, `world._pinned_images`, and the kits' images listed by both names).
 - **The package's command line**: `Case.package_argv` maps each action to the design's `spark-llm` commands (global
   options first). The task that adds a command adjusts it if its options differ.
 

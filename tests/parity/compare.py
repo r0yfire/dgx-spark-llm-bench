@@ -7,6 +7,7 @@ then, when both have the same records in another order, the first place they par
 
 import difflib
 import fnmatch
+import functools
 import json
 import re
 import tomllib
@@ -16,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from spark_llm.errors import SparkLlmError
+from spark_llm.registry import Registry
 from tests.parity.trace import Result, describe
 
 HERE = Path(__file__).resolve().parent
@@ -29,7 +32,7 @@ class ParityMismatch(AssertionError):
 # The keys differences.toml may use (its header says what each does). A key the comparator does not read would be
 # ignored: a misspelt scope (`action` for `actions`) would widen its tolerance to every case, so loading refuses it.
 _ITEM_KEYS = frozenset({"id", "reason", "tolerates"})
-_TOLERANCE_KEYS = frozenset({"records", "record_fields", "env_names", "tree"})
+_TOLERANCE_KEYS = frozenset({"records", "record_fields", "env_names", "tree", "pins"})
 _TOLERATES_KEYS = _TOLERANCE_KEYS | {"side", "actions", "dry_run"}
 _SIDES = ("bash", "package")
 
@@ -59,6 +62,201 @@ def _check(item: Mapping[str, Any]) -> None:
         raise ValueError(f"{where}: dry_run must be true or false, not {dry_run!r}")
     if _TOLERANCE_KEYS & set(tolerates) and tolerates.get("side") not in _SIDES:
         raise ValueError(f"{where}: side must be one of {', '.join(_SIDES)}, not {tolerates.get('side')!r}")
+    if "pins" in tolerates and tolerates.get("side") != "package":
+        raise ValueError(f"{where}: pins map the package's pinned form back to the oracle's: side must be package")
+    for spec in tolerates.get("pins", []):
+        try:
+            resolve_pin(spec)
+        except (KeyError, ValueError, TypeError) as error:
+            raise ValueError(f"{where}: pins: {spec!r}: {error}") from None
+
+
+# ---------------------------------------------------------------- pins (Task 24)
+#
+# A `pins` tolerance maps what the package does with a pin back to what the oracle does without it, on the package's
+# side only, and only for the exact values the declarations pin (read from the registry, never a pattern): a pinned
+# value that differs from the declared one, a stray argument or any other change is still reported. Each spec names
+# one declared pin:
+#   { build = "<model>:<engine>" }       its Hugging Face revision (the oracle's MODELS row has none)
+#   { setting = "<NAME>" }               a repo setting's revision (DRAFTER_27B_REPO), or an image setting's digest
+#   { image = "<owner>:<name>" }         an image pinned by digest (an `image_tags` entry: engine or benchmark, name)
+#   { tool = "<package>", requirement = "<requirement>" }   a tools.toml version, as pip is given it
+# An image spec may list `files`, the tree paths whose content holds the image's name (`.active.json`, run_task.sh).
+
+
+@functools.cache
+def _registry() -> Registry:
+    return Registry.load()
+
+
+BOLD = "\x1b[1m"  # how say starts its line (spark-llm.sh say; the package's console)
+
+
+def _program(word: str) -> str:
+    return word.rsplit("/", 1)[-1]
+
+
+@dataclass(frozen=True)
+class RevisionPin:
+    """`hf download <repo> ... --revision <revision> ...` and `Downloading <repo> at <revision>`: the oracle passes no
+    revision and says none."""
+
+    repo: str
+    revision: str
+
+    def argv(self, argv: list[str]) -> list[str]:
+        for at in range(1, len(argv) - 1):
+            if _program(argv[at - 1]) == "hf" and argv[at : at + 2] == ["download", self.repo]:
+                for index in range(at + 2, len(argv) - 1):
+                    if argv[index : index + 2] == ["--revision", self.revision]:
+                        return argv[:index] + argv[index + 2 :]
+        return argv
+
+    def line(self, line: str) -> str:
+        said = f"Downloading {self.repo} at {self.revision}"
+        lead = next((bold for bold in ("", BOLD) if line.startswith(bold + said)), None)  # say's line, bold or not
+        if lead is not None and line[len(lead + said) :][:1] in ("", " ", "\x1b"):
+            return f"{lead}Downloading {self.repo}" + line[len(lead + said) :]
+        if line.startswith("+ "):  # a dry run's line: the argv joined with single spaces
+            return "+ " + " ".join(self.argv(line[2:].split(" ")))
+        return line
+
+    def content(self, path: str, text: str) -> str:
+        return text
+
+
+@dataclass(frozen=True)
+class ImagePin:
+    """`<repo>@sha256:<digest>` where the oracle names the tag it was read from; and cleanup's `docker rmi <reference>
+    <tag>` (both, so the image goes whichever reference it was pulled by) where the oracle's is `docker rmi <tag>`."""
+
+    reference: str
+    tag: str
+    files: tuple[str, ...] = ()
+
+    def argv(self, argv: list[str]) -> list[str]:
+        if argv[:2] == ["docker", "rmi"]:
+            for index in range(2, len(argv) - 1):
+                if argv[index : index + 2] == [self.reference, self.tag]:
+                    argv = argv[:index] + argv[index + 1 :]
+                    break
+        return [self.tag if word == self.reference else word for word in argv]
+
+    def line(self, line: str) -> str:
+        if line.startswith("+ "):
+            return "+ " + " ".join(self.argv(line[2:].split(" ")))
+        return line.replace(self.reference, self.tag)
+
+    def content(self, path: str, text: str) -> str:
+        return text.replace(self.reference, self.tag) if path in self.files else text
+
+
+@dataclass(frozen=True)
+class ToolPin:
+    """`pip install ... <requirement>==<version>` where the oracle installs `<requirement>`, the latest."""
+
+    requirement: str
+    version: str
+
+    def argv(self, argv: list[str]) -> list[str]:
+        if not (argv and _program(argv[0]) == "pip" and "install" in argv):
+            return argv
+        pinned = f"{self.requirement}=={self.version}"
+        return [self.requirement if word == pinned else word for word in argv]
+
+    def line(self, line: str) -> str:
+        if line.startswith("+ "):
+            return "+ " + " ".join(self.argv(line[2:].split(" ")))
+        return line
+
+    def content(self, path: str, text: str) -> str:
+        return text
+
+
+type Pin = RevisionPin | ImagePin | ToolPin
+
+
+def resolve_pin(spec: Mapping[str, Any]) -> Pin:
+    """The pin a differences.toml spec names, with its values read from the declarations: KeyError for a name they do
+    not declare, ValueError for one that is not pinned or a spec of the wrong shape."""
+    registry = _registry()
+    kinds = [key for key in ("build", "setting", "image", "tool") if key in spec]
+    allowed = {*kinds, "files", "requirement"}
+    if len(kinds) != 1 or set(spec) - allowed:
+        raise ValueError("a pin spec names one of build, setting, image or tool (with an image's files, a tool's "
+                         "requirement)")  # fmt: skip
+    files = tuple(spec.get("files", ()))
+    if files and kinds[0] not in ("image", "setting"):
+        raise ValueError("only an image's pin has files")
+    images = {f"{pin.key[0]}:{pin.key[1]}": pin for pin in registry.image_pins()}
+    match kinds[0]:
+        case "build":
+            model, _, engine = str(spec["build"]).partition(":")
+            try:
+                build = registry.resolve(model, engine)
+            except SparkLlmError as error:
+                raise KeyError(str(error)) from None
+            if build.model != model or build.revision is None:
+                raise ValueError("not a build pinned to a revision")
+            return RevisionPin(build.repo, build.revision)
+        case "setting":
+            setting = registry.setting(str(spec["setting"]))
+            if setting.revision is not None and not files:
+                return RevisionPin(setting.default, setting.revision)
+            pin = next((pin for pin in images.values() if pin.reference == setting.default), None)
+            if pin is None:
+                raise ValueError("not a setting the declarations pin (a revision, or an image's digest)")
+            return ImagePin(pin.reference, pin.tag, files)
+        case "image":
+            pin = images[str(spec["image"])]
+            return ImagePin(pin.reference, pin.tag, files)
+        case _:
+            version = registry.tools[str(spec["tool"])]
+            requirement = str(spec.get("requirement", spec["tool"]))
+            if not version or not requirement.startswith(str(spec["tool"])):
+                raise ValueError("not a tool pinned to a version, or a requirement of another package")
+            return ToolPin(requirement, version)
+
+
+type Tree = dict[str, dict[str, object]]
+
+
+def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]], str, str, Tree]:
+    """`result`'s records, output and tree with each pin mapped back to the oracle's form. A tree change that is no
+    change once mapped (a file the package rewrote only to pin it) is dropped."""
+    records = []
+    for record in result.records:
+        record = dict(record)
+        if record.get("kind") == "exec" and isinstance(record.get("argv"), list):
+            argv = [str(word) for word in record["argv"]]  # type: ignore[union-attr]
+            for pin in pins:
+                argv = pin.argv(argv)
+            record["argv"] = argv
+        records.append(record)
+
+    def text(output: str) -> str:
+        lines = output.split("\n")
+        for pin in pins:
+            lines = [pin.line(line) for line in lines]
+        return "\n".join(lines)
+
+    tree: Tree = {}
+    for path, change in result.tree.items():
+        content = change.get("content")
+        if isinstance(content, str):
+            mapped = content
+            for pin in pins:
+                mapped = pin.content(path, mapped)
+            if mapped != content:
+                change = dict(change, content=mapped)
+                size = change.get("size")
+                if isinstance(size, int):
+                    change["size"] = size + len(mapped.encode()) - len(content.encode())
+                same = {key: value for key, value in change.items() if key != "change"}
+                if change.get("change") == "changed" and result.before.get(path) == same:
+                    continue
+        tree[path] = change
+    return records, text(result.stdout), text(result.stderr), tree
 
 
 def _key(record: Mapping[str, object]) -> str:
@@ -106,12 +304,17 @@ def tolerate(
     `case`'s left out), and the ids of those that tolerated something."""
     records = [dict(record) for record in result.records]
     tree = dict(result.tree)
+    stdout, stderr = result.stdout, result.stderr
     applied: list[str] = []
     for item in items:
         tolerates = item.get("tolerates") or {}
         if tolerates.get("side") != result.side or not applies(tolerates, case):
             continue
-        before = (_key({"r": records}), _key(tree))
+        before = (_key({"r": records}), _key(tree), stdout, stderr)
+        if tolerates.get("pins"):
+            pins = [resolve_pin(spec) for spec in tolerates["pins"]]
+            current = Result(result.side, records, stdout, stderr, result.status, tree, before=result.before)
+            records, stdout, stderr, tree = _unpin(current, pins)
         for spec in tolerates.get("records", []):
             records = [record for record in records if not _matches(record, spec)]
         for spec in tolerates.get("record_fields", []):
@@ -128,9 +331,11 @@ def tolerate(
                         record["env_values"] = {k: v for k, v in values.items() if not pattern.search(k)}
         for pattern in tolerates.get("tree", []):
             tree = {path: change for path, change in tree.items() if not fnmatch.fnmatchcase(path, pattern)}
-        if (_key({"r": records}), _key(tree)) != before:
+        if (_key({"r": records}), _key(tree), stdout, stderr) != before:
             applied.append(item["id"])
-    kept = Result(result.side, records, result.stdout, result.stderr, result.status, tree, result.errors, result.key)
+    kept = Result(
+        result.side, records, stdout, stderr, result.status, tree, result.errors, result.key, before=result.before
+    )
     return kept, applied
 
 
@@ -236,7 +441,7 @@ def differences_markdown() -> str:
         lines.append(" ".join(str(item["reason"]).split()))
         lines.append("")
         parts = []
-        for name in ("records", "record_fields", "env_names", "tree"):
+        for name in ("records", "record_fields", "env_names", "tree", "pins"):
             for spec in tolerates.get(name, []):
                 parts.append(f"{name} {json.dumps(spec, sort_keys=True)}")
         if parts:

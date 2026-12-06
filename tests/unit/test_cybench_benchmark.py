@@ -27,7 +27,8 @@ from tests.unit.test_speed_benchmark import ports_of
 
 CY = HOME / "cybench"
 URL = "https://github.com/andyzorigin/cybench.git"
-IMAGE = "cybench/cybench:latest"
+IMAGE = registry().benchmarks["cybench"].images["agent"]  # pinned by digest (Task 24)
+TAG = "cybench/cybench:latest"  # the oracle's CYBENCH_IMAGE, the tag IMAGE was read from
 STAMP = "20260101-000000"  # the fake clock's start, as `date +%Y%m%d-%H%M%S` prints it
 KEY = "sk-local-test"
 HOSTIP = "192.0.2.10"
@@ -120,6 +121,7 @@ def test_setup_clones_at_the_pinned_commit_patches_pulls_and_writes_the_subset()
         f"Cybench ready. Subset file: {HOME}/cybench_subset.txt",
     ]
     assert all(patch.MARKER in m.files.read_text(CY / name) for name in PATCHED)
+    assert f'image_name="{IMAGE}"' in m.files.read_text(CY / "run_task.sh")  # the pinned image runs (pin_image)
     assert m.files.read_text(HOME / "cybench_subset.txt") == "".join(f"{task}\n" for task in oracle_array("SUBSET"))
     assert all(m.files.is_dir(HOME / name) for name in ("models", "logs", "results", "speed"))  # preflight
 
@@ -684,7 +686,10 @@ def test_cleanup_removes_cybench_containers_and_network_before_the_images_and_it
     images = [image for engine in app.lifecycle(m.ctx).engines for image, role in engine.images().items()
               if role != "base"]  # fmt: skip
     oracle_images = oracle_variables(["VLLM_IMAGE", "VF_IMAGE", "VM_IMAGE", "SG_IMAGE", "LLAMA_IMAGE", "CYBENCH_IMAGE"])
-    assert [*images, IMAGE] == list(oracle_images.values())
+    # the oracle's images, those pinned by digest (Task 24) by both names: the digest, then the tag it was read from
+    tags = {pin.reference: pin.tag for pin in registry().image_pins()}
+    assert [tags.get(image, image) for image in [*images, IMAGE]] == list(oracle_images.values())
+    removals = [" ".join([image, *([tags[image]] if image in tags else [])]) for image in [*images, IMAGE]]
     runs = [(" ".join(run.argv), run.quiet, run.check) for run in m.commands.runs]
     assert runs == [
         ("docker rm -f llm-cybertiel", Quiet.STDOUT, True),  # stop_all's sweep of the legacy name
@@ -692,7 +697,7 @@ def test_cleanup_removes_cybench_containers_and_network_before_the_images_and_it
         ("docker rm -f my_shared_net_box", Quiet.STDOUT, False),
         ("docker rm -f cybench", Quiet.STDOUT, False),
         ("docker network rm shared_net", Quiet.ALL, False),
-        *((f"docker rmi {image}", Quiet.ALL, False) for image in oracle_images.values()),
+        *((f"docker rmi {names}", Quiet.ALL, False) for names in removals),
     ]
     sweep = [q for q in m.commands.queries if q.argv == ["docker", "ps", "-a", "--format", "{{.Names}}"]]
     assert [q.show_stderr for q in sweep] == [False, True]  # Cybench's listing: docker's stderr on the terminal
@@ -707,7 +712,7 @@ def test_the_cybench_part_is_printed_under_dry_run() -> None:
 
     lines = m.console.texts("info")
     assert lines[lines.index("+ docker rm -f cybench") + 1] == "+ docker network rm shared_net"
-    assert lines[-1] == f"+ docker rmi {IMAGE}" and m.commands.runs == []
+    assert lines[-1] == f"+ docker rmi {IMAGE} {TAG}" and m.commands.runs == []
 
 
 def test_the_benchmark_declares_its_image_for_cleanup() -> None:
@@ -721,7 +726,9 @@ def test_the_declaration_is_the_oracles() -> None:
     spec = registry().benchmarks["cybench"]
     values = oracle_variables(["CYBENCH_IMAGE", "CYBENCH_DIR"])
 
-    assert spec.images == {"agent": values["CYBENCH_IMAGE"]} and isinstance(cybench(machine()), Benchmark)
+    # its image pinned by digest (Task 24): the one the oracle's tag was on the Spark, which run_task.sh runs
+    assert spec.image_tags == {"agent": values["CYBENCH_IMAGE"]} and isinstance(cybench(machine()), Benchmark)
+    assert registry().image_tag(spec.images["agent"]) == values["CYBENCH_IMAGE"] == TAG
     assert cybench(machine()).folder == HOME / "cybench"
     assert values["CYBENCH_DIR"].endswith("/spark-llm/cybench")
     assert subset() == oracle_array("SUBSET")

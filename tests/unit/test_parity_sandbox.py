@@ -387,8 +387,8 @@ INJECTED = {
 
 def mac_gate(tmp_path: Path, report: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """`tools/gate.sh --mac` with a uv that notes each call's argv (and, for the test run, its PYTEST_, UV_ and
-    PYTHONPATH variables), writes `report` as the test run's JUnit report, runs tools/no_xfail.py for real and does
-    nothing else."""
+    PYTHON* variables, and whether a Python it starts with that environment runs an assert), writes `report` as the
+    test run's JUnit report, runs tools/no_xfail.py for real and does nothing else."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "uv").write_text(
@@ -399,7 +399,9 @@ def mac_gate(tmp_path: Path, report: str, env: dict[str, str] | None = None) -> 
         '    while [ "$1" != -I ]; do shift; done\n'
         f'    exec "{sys.executable}" "$@" ;;\n'
         '  *" pytest "*)\n'
-        f'    env | grep -E "^(PYTEST_|UV_|PYTHONPATH=)" >> "{tmp_path}/pytest-env"\n'
+        f'    env | grep -E "^(PYTEST_|UV_|PYTHON)" >> "{tmp_path}/pytest-env"\n'
+        # whether the interpreter this run starts would run an assert: `assert False` fails (1), or is stripped (0)
+        f'    "{sys.executable}" -c "assert False" </dev/null 2>/dev/null; echo $? >> "{tmp_path}/asserts"\n'
         '    for a in "$@"; do case $a in --junitxml=*) out=${a#--junitxml=} ;; esac; done\n'
         f"    printf '%s' '{report}' > \"$out\" ;;\n"
         "esac\n"
@@ -449,6 +451,45 @@ def test_every_uv_run_of_the_gate_loads_no_env_file_and_gets_nothing_injected(tm
     assert len(calls) == 2 and all("--no-env-file" in call for call in calls), calls  # the Mac's `run`, the Spark's
 
 
+# What changes how Python runs the tests (re-review of the checkpoint 5 fix 2, W1): PYTHONOPTIMIZE strips every assert
+# outside a test module or conftest, which pytest does not rewrite (the shared oracle-comparison helpers:
+# aider_settings_cases.py, shell_cases.py, oracle_shell.py, tests/fakes), so a real regression passed the Mac half;
+# PYTHONWARNINGS, PYTHONINSPECT, PYTHONSTARTUP, PYTHONDEVMODE and the rest change warnings, exits or code run first.
+# Every PYTHON* variable of the caller's environment is dropped on both halves.
+PYTHON_RUN = {
+    "PYTHONOPTIMIZE": "1", "PYTHONINSPECT": "1", "PYTHONWARNINGS": "ignore", "PYTHONSTARTUP": "/elsewhere/s.py",
+    "PYTHONDEVMODE": "1", "PYTHONSAFEPATH": "1", "PYTHONNODEBUGRANGES": "1", "PYTHON_GIL": "0", "PYTHONPATH": "/x",
+}  # fmt: skip
+
+
+def test_pythonoptimize_does_not_strip_the_asserts_of_the_gates_test_run(tmp_path: Path) -> None:
+    done = mac_gate(tmp_path, RAN, {"PYTHONOPTIMIZE": "1"})
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "asserts").read_text() == "1\n"  # `assert False` failed: the test run's asserts run
+
+
+def test_no_python_variable_of_the_caller_reaches_the_gates_test_run(tmp_path: Path) -> None:
+    done = mac_gate(tmp_path, RAN, PYTHON_RUN)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [line for line in (tmp_path / "pytest-env").read_text().splitlines() if line.startswith("PYTHON")] == []
+
+
+def test_the_spark_part_drops_the_python_variables_too(tmp_path: Path) -> None:
+    script, _ = remote_part(tmp_path)
+    block = script[: script.index("set -euo pipefail\ngate_remote()")]  # the functions sent ahead of gate_remote
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "KEEP": "1", **PYTHON_RUN}
+
+    done = subprocess.run(["/bin/bash", "-c", block + "\ndrop_injected_env\nenv"], capture_output=True, text=True,
+                          env=env, check=False)  # fmt: skip
+
+    assert done.returncode == 0, done.stderr
+    names = [line.split("=", 1)[0] for line in done.stdout.splitlines()]
+    assert "KEEP" in names
+    assert [name for name in names if name.startswith("PYTHON")] == []
+
+
 def test_every_pytest_run_of_the_gate_names_its_config_file() -> None:
     # pytest takes the first config file it finds from the tests' folder up: a stray tests/pytest.ini (untracked, or
     # copied to the Spark by the gate's rsync) would replace pyproject.toml's settings and add any option, --co among
@@ -478,9 +519,32 @@ def test_the_committed_pytest_config_selects_by_marker_only_and_is_the_only_one(
     found = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]
     assert set(found) == {"ini_options"}
     assert found["ini_options"]["addopts"] == "-m 'not spark'"
-    names = {"pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"}
-    others = [
-        path for path in ROOT.rglob("*")
-        if path.name in names and path != ROOT / "pyproject.toml" and not {".venv", ".git"} & set(path.parts)
-    ]  # fmt: skip
+    # pytest 9's own names first (_pytest/config/findpaths.py), then the older ones; over the files git tracks or
+    # would (untracked, not ignored): the gate's rsync copies no ignored file, and -c pyproject.toml makes any inert
+    names = {"pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"}
+    listed = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split("\0")  # fmt: skip
+    others = [path for path in listed if Path(path).name in names and path != "pyproject.toml"]
     assert others == []
+
+
+@pytest.mark.parametrize("name", ["pytest.toml", ".pytest.toml", "pytest.ini", "tox.ini", "setup.cfg"])
+def test_the_config_file_check_sees_a_new_config_file_but_not_an_ignored_one(tmp_path: Path, name: str) -> None:
+    # The check above lists what git would commit: a config file of any of pytest's names in a folder git keeps is
+    # seen; one in an ignored folder (a state folder at the top of a checkout, /results/) is not
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    (root / "results").mkdir()
+    (root / ".gitignore").write_text("/results/\n")
+    (root / "tests" / name).write_text("")
+    (root / "results" / name).write_text("")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split("\0")  # fmt: skip
+
+    assert sorted(path for path in listed if path) == [".gitignore", f"tests/{name}"]

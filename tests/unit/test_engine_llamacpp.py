@@ -21,7 +21,10 @@ from tests.fakes import ConsoleLine
 from tests.unit.machine import Machine, machine, registry
 from tests.unit.oracle_shell import call, oracle_calls
 
-IMAGE = "ghcr.io/ggml-org/llama.cpp:server-cuda13"
+# LLAMA_IMAGE's default, pinned by digest (Task 24). The oracle, whose default is the tag that digest was read from, is
+# given the pinned images as VLLM_IMAGE and LLAMA_IMAGE (oracle_env), its own way to pin them, so both name one image.
+IMAGE = registry().setting("LLAMA_IMAGE").default
+PINNED_IMAGES = {name: registry().setting(name).default for name in ("VLLM_IMAGE", "LLAMA_IMAGE")}
 BUILDS = [build for build in registry().builds() if build.engine == "llamacpp"]
 IDS = [build.model for build in BUILDS]
 EXTRA = "--a 'b c'  x*  \"*\""
@@ -76,7 +79,7 @@ def engine(m: Machine) -> LlamaCpp:
 
 
 def oracle_env(tmp_path: Path, env: dict[str, str] | None = None) -> dict[str, str]:
-    return {"SPARK_LLM_HOME": str(tmp_path / "spark-llm"), **(env or {})}
+    return {"SPARK_LLM_HOME": str(tmp_path / "spark-llm"), **PINNED_IMAGES, **(env or {})}
 
 
 def rendered(lines: list[ConsoleLine]) -> str:
