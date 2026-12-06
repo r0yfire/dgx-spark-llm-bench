@@ -81,7 +81,11 @@ The parity tier runs on the Spark while it may be serving a model.
   `-` or with `@`, which pytest reads as a file of more args); it refuses `-s`, `-l`, `-rP`, `-rA` and `--tb=long`,
   which print locals and the output of passing tests, where a key can be, and `--co`/`--collect-only`, with which every
   run collects, runs nothing and passes. Neither half passes on a `PYTEST_` variable of the caller's environment
-  (`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, ...), which could add args past that check. It checks them on the Mac and
+  (`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, ...), which could add args past that check, nor on what could bring one back
+  or run other code: every `uv run` of the gate loads no env file (`--no-env-file`; `UV_ENV_FILE` is dropped too),
+  `UV_PROJECT`, `UV_WORKING_DIR`, `UV_NO_PROJECT`, `UV_ISOLATED`, `UV_PROJECT_ENVIRONMENT`, `UV_NO_SYNC` and
+  `PYTHONPATH` are dropped, and every pytest run names its config file (`-c pyproject.toml`), so a stray
+  `pytest.ini` cannot replace it. It checks them on the Mac and
   again on the Spark before anything runs, and gives the integration run (outside the sandbox) only
   `tests/integration`, which may hold no link: a path (an empty word is one), `@FILE`, `--noconftest`, `-p`,
   `--rootdir`, `-c` or `-o` there could run a parity test on the machine.
@@ -233,8 +237,11 @@ report and fails the gate on any expected failure or skip in `tests/parity` and 
 every module skipped at import, pytest's status 5, included). It also fails on a test marked xfail that passed
 (XPASS): pytest's report holds it as a plain pass, so `tests/conftest.py` records it on the test case as the
 property `xpass`. And it fails on a report that holds no test case at all, whatever pytest's status (nothing ran);
-the one exception is a run the gate narrowed with extra pytest args (it passes `--narrowed`) that pytest ended with
-status 5, a tier those args selected no test of. Both tier folders must exist: a missing one fails the gate.
+the one exception is a run whose extra pytest args select tests (`-k EXPR`, `-m EXPR`: the gate then passes
+`--narrowed`) that pytest ended with status 5, a tier those args selected no test of. Args that only report or stop
+early (`-q`, `-v`, `-x`, `-rCHARS`, `--tb`, `--maxfail`, `--durations`) never excuse a tier that collects nothing.
+Both tier folders must exist: a missing one fails the gate. The Mac's own test run must have run a test too
+(`tools/no_xfail.py --ran-only` on its JUnit report; its tests may skip).
 
 ## Adding to it
 

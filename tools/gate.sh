@@ -17,17 +17,21 @@
 # gate before anything runs). The gate prints each tier's pytest status, and then tools/no_xfail.py reads the tier's
 # JUnit report and fails the gate on any test expected to fail, skipped, or marked xfail and passed there (a tier
 # whose every module skipped at import, pytest's status 5, included: design, Test-first item 8), and on a report that
-# holds no test case at all (nothing ran: only a tier the extra pytest args narrowed to nothing may hold none). The
-# lock is a flock that only serializes the runs that take it: this gate, the owner's benchmark scripts and, later,
-# the package's benchmarks. spark-llm.sh does not take it, so the gate does not wait for a --speed or --cybench-run
-# started with the Bash tool. The tests themselves keep off the Spark's real state, ports 8000-8002 and the model it
-# may be serving; opening the lock creates ~/spark-llm/.bench.lock when it is missing (and fails when ~/spark-llm
-# is), the one file the gate puts in the real state folder. Every tier must run a test (pytest's status 5 fails it); with extra pytest args, a tier may select
-# none, but a run that selects no test of either (for example `-- -k <expr>` matching only Mac tests) fails the gate.
+# holds no test case at all (nothing ran: only a tier that extra args selecting tests, -k or -m, selected nothing of
+# may hold none). The Mac's test run must have run a test too (tools/no_xfail.py --ran-only). The lock is a flock
+# that only serializes the runs that take it: this gate, the owner's benchmark scripts and, later, the package's
+# benchmarks. spark-llm.sh does not take it, so the gate does not wait for a --speed or --cybench-run started with the
+# Bash tool. The tests themselves keep off the Spark's real state, ports 8000-8002 and the model it may be serving;
+# opening the lock creates ~/spark-llm/.bench.lock when it is missing (and fails when ~/spark-llm is), the one file
+# the gate puts in the real state folder. Every tier must run a test (pytest's status 5 fails it); with extra pytest
+# args that select tests (-k, -m), a tier may select none, but a run that selects no test of either (for example
+# `-- -k <expr>` matching only Mac tests) fails the gate; args that only report or stop early never excuse a tier.
 # The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its folder; tests/spark is left out
 # by addopts). With no option both halves run; extra pytest args go to every test run. Neither half passes on a
 # PYTEST_ variable of the caller's environment (PYTEST_ADDOPTS, PYTEST_PLUGINS, ...), which could add args or plugins
-# past the check below.
+# past the check below, nor what could bring one back or run other code (drop_injected_env): every `uv run` loads no
+# env file (--no-env-file), the uv variables that name another env file, project or environment and PYTHONPATH are
+# dropped, and every pytest run names its config file (-c pyproject.toml), so a stray pytest.ini cannot replace it.
 #
 # Extra pytest args may only select or report: -k EXPR, -m EXPR, -x, -q, -v (-vv, -vvv), -rCHARS (not P or A),
 # --tb=STYLE (not long), --maxfail=N, --durations=N (each word on its own; EXPR not empty and starting with neither -
@@ -73,15 +77,28 @@ done
 pytest_args=("$@")
 
 # check_pytest_args ARG...: status 2, naming the first arg, unless every one is an allowed form (see above).
-# drop_pytest_env: unset every PYTEST_ variable of the environment (PYTEST_ADDOPTS, PYTEST_PLUGINS, ...), so no
-# pytest run gets args or plugins check_pytest_args never saw. Defined once, run here and sent ahead of the Spark
-# part's script.
+# drop_injected_env: unset what could give a pytest run args, plugins or code check_pytest_args never saw: every
+# PYTEST_ variable (PYTEST_ADDOPTS, PYTEST_PLUGINS, ...); UV_ENV_FILE, whose variables `uv run` loads after this
+# (PYTEST_ADDOPTS among them; every uv run also passes --no-env-file); UV_PROJECT, UV_WORKING_DIR, UV_NO_PROJECT,
+# UV_ISOLATED, UV_PROJECT_ENVIRONMENT and UV_NO_SYNC, which make `uv run` run another project's or environment's
+# pytest, or one left unsynced; and PYTHONPATH, whose folders come before the venv's (a sitecustomize, a pytest of
+# their own). selects_tests ARG...: status 0 when the args select tests (-k EXPR, -m EXPR), so a tier may select none
+# of its tests; the others (-q, -v, -x, -rCHARS, --tb, --maxfail, --durations) only report or stop early. Defined
+# once, run here and sent ahead of the Spark part's script.
 read -r -d '' ARGS_CHECK <<'CHECK' || true
-drop_pytest_env() {
+drop_injected_env() {
   local name
   for name in $(compgen -e); do
     case $name in PYTEST_*) unset "$name" ;; esac
   done
+  unset UV_ENV_FILE UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT UV_ISOLATED UV_PROJECT_ENVIRONMENT UV_NO_SYNC PYTHONPATH
+}
+selects_tests() {
+  local word
+  for word in "$@"; do  # an EXPR never starts with - (check_pytest_args), so a -k or -m word is the option
+    case $word in -k | -m) return 0 ;; esac
+  done
+  return 1
 }
 check_pytest_args() {
   local ok word
@@ -157,25 +174,29 @@ scan_literals() {
 }
 
 mac_half() {
-  # No PYTEST_ variable of the caller's reaches the unit run (as on the Spark: gate_remote).
-  drop_pytest_env
+  # Nothing of the caller's environment adds to the unit run (as on the Spark: gate_remote).
+  drop_injected_env
   # The literals live in a mode-600 file outside the repository (the scan refuses one git could commit), removed
-  # when the gate ends, whatever happens.
+  # when the gate ends, whatever happens; so does the folder of the test run's JUnit report.
   GATE_LITERALS=$(umask 077 && mktemp "${TMPDIR:-/tmp}/spark-llm-gate-literals.XXXXXX")
-  trap 'rm -f "$GATE_LITERALS"' EXIT
+  GATE_REPORTS=$(mktemp -d "${TMPDIR:-/tmp}/spark-llm-gate-reports.XXXXXX")
+  trap 'rm -f "$GATE_LITERALS"; rm -rf "$GATE_REPORTS"' EXIT
   scan_literals "$GATE_LITERALS"
-  local scan=(uv run --frozen python tools/secret_scan.py --literals-file "$GATE_LITERALS")
+  local run=(uv run --frozen --no-env-file) report=$GATE_REPORTS/junit-unit.xml
   step "uv sync --locked (the lockfile matches pyproject.toml)" uv sync --locked
-  step "ruff check" uv run --frozen ruff check
-  step "ruff format --check" uv run --frozen ruff format --check
-  step "mypy" uv run --frozen mypy
-  # Every test except the two Spark tiers, whatever its folder; addopts leaves out tests/spark.
-  step "tests (all but tests/integration and tests/parity)" uv run --frozen pytest tests \
+  step "ruff check" "${run[@]}" ruff check
+  step "ruff format --check" "${run[@]}" ruff format --check
+  step "mypy" "${run[@]}" mypy
+  # Every test except the two Spark tiers, whatever its folder; addopts leaves out tests/spark. It must have run a
+  # test, whatever emptied it (no_xfail.py --ran-only).
+  step "tests (all but tests/integration and tests/parity)" "${run[@]}" pytest -c pyproject.toml tests \
     --ignore=tests/integration --ignore=tests/parity --cov=spark_llm --cov-report=term-missing \
-    ${pytest_args[@]+"${pytest_args[@]}"}
-  step "secret scan" "${scan[@]}"
+    --junitxml="$report" ${pytest_args[@]+"${pytest_args[@]}"}
+  step "the tests ran (tools/no_xfail.py --ran-only)" \
+    "${run[@]}" python -I tools/no_xfail.py tests "$report" 0 --ran-only
+  step "secret scan" "${run[@]}" python tools/secret_scan.py --literals-file "$GATE_LITERALS"
   # Offline: compares with what origin/main already is here (fetch first to compare with GitHub's main).
-  step "oracle drift (tests/oracle/ matches origin/main)" uv run --frozen python tools/oracle_drift.py --against origin/main
+  step "oracle drift (tests/oracle/ matches origin/main)" "${run[@]}" python tools/oracle_drift.py --against origin/main
 }
 
 # The part that runs on the Spark, fed to `bash -s` over ssh. Everything is inside one function, called on the
@@ -188,7 +209,7 @@ gate_remote() {
   # Before anything runs: the extra pytest args only select or report (check_pytest_args, sent ahead of this script),
   # and no environment adds args or plugins to the integration run (the parity run's environment is cleared anyway).
   check_pytest_args "$@" || return 2
-  drop_pytest_env
+  drop_injected_env
   cd "$dir"
   # Both tiers have landed: a tier folder the copy lacks (moved, renamed or deleted in the working tree) fails the
   # gate, which would otherwise pass without it.
@@ -264,9 +285,11 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
   SANDBOX_WORK=$(mktemp -d)
   trap 'rm -rf "$GATE_WORK" "$SANDBOX_WORK"' EXIT
   mkdir "$GATE_WORK/home"
-  # no_xfail.py lets a report with no test case through only when the extra args narrowed the run (pytest's status 5)
+  # A tier may select no test (pytest's status 5, a report with no test case) only when the extra args select tests:
+  # no_xfail.py --narrowed, and the status-5 rule below. Args that only report or stop early never let a tier that
+  # collects nothing by itself through.
   local status results=() failed=0 ran=0 report narrowed=()
-  if [ $# -gt 0 ]; then narrowed=(--narrowed); fi
+  if selects_tests "$@"; then narrowed=(--narrowed); fi
   for tier in tests/integration tests/parity; do
     status=0
     case $tier in
@@ -275,15 +298,17 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
         echo "SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port"
         report=$GATE_WORK/junit-integration.xml
         SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
-          "$uv" run --no-sync pytest "$tier" --junitxml="$GATE_WORK/junit-integration.xml" "$@" || status=$?
+          "$uv" run --no-env-file --no-sync pytest -c pyproject.toml "$tier" \
+          --junitxml="$GATE_WORK/junit-integration.xml" "$@" || status=$?
         ;;
       tests/parity)  # inside the OS sandbox; the benchmark lock's descriptor stays out of it
         echo "== gate: $tier (every test in it, in the OS sandbox of tools/parity_sandbox.sh)"
         echo "scratch folder $SANDBOX_WORK, PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port"
         report=$SANDBOX_WORK/junit-parity.xml
         PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
-          "$dir/tools/parity_sandbox.sh" "$SANDBOX_WORK" "$py_dir" -- "$dir/.venv/bin/pytest" "$tier" \
-          --junitxml="$SANDBOX_WORK/junit-parity.xml" "$@" 9>&- || status=$?
+          "$dir/tools/parity_sandbox.sh" "$SANDBOX_WORK" "$py_dir" -- \
+          "$dir/.venv/bin/pytest" -c pyproject.toml "$tier" --junitxml="$SANDBOX_WORK/junit-parity.xml" "$@" 9>&- ||
+          status=$?
         ;;
     esac
     results+=("$tier: pytest status $status")
@@ -300,8 +325,8 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
     esac
     case $status in
       0) ran=1 ;;
-      5)  # no test ran: only extra pytest args may deselect a whole tier
-        if [ $# -eq 0 ]; then
+      5)  # no test ran: only extra args that select tests may deselect a whole tier
+        if [ ${#narrowed[@]} -eq 0 ]; then
           echo "gate: $tier ran no test (pytest status 5)" >&2
           failed=1
         fi
@@ -311,7 +336,7 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
   done
   echo "== gate: Spark tiers"
   printf 'gate: %s\n' "${results[@]}"
-  if [ "$failed" = 0 ] && [ "$ran" = 0 ]; then  # the folders exist, so the arguments deselected every test
+  if [ "$failed" = 0 ] && [ "$ran" = 0 ]; then  # the folders exist, so the selecting args deselected every test
     echo "gate: no integration or parity test ran (pytest status 5) although both tier folders exist" >&2
     return 5
   fi

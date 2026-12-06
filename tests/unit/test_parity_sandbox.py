@@ -11,6 +11,8 @@ Mac before anything runs, and its Spark part refuses them again before anything 
 import os
 import re
 import subprocess
+import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -371,4 +373,114 @@ def test_the_mac_half_runs_its_tests_without_the_callers_pytest_variables(tmp_pa
 
 def test_both_halves_drop_the_pytest_variables_with_one_function() -> None:
     text = GATE.read_text()
-    assert text.count("drop_pytest_env\n") == 2  # in mac_half and in gate_remote, from the block sent to the Spark
+    assert text.count("drop_injected_env\n") == 2  # in mac_half and in gate_remote, from the block sent to the Spark
+
+
+# ---------------------------------------------------------------- what reaches the gate's pytest runs (ruling CP5-2)
+
+INJECTED = {
+    "UV_ENV_FILE": "/elsewhere/x.env", "UV_PROJECT": "/elsewhere", "UV_WORKING_DIR": "/elsewhere", "UV_NO_PROJECT": "1",
+    "UV_ISOLATED": "1", "UV_PROJECT_ENVIRONMENT": "/elsewhere/venv", "UV_NO_SYNC": "1", "PYTHONPATH": "/elsewhere/site",
+    "PYTEST_ADDOPTS": "--co",
+}  # fmt: skip
+
+
+def mac_gate(tmp_path: Path, report: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """`tools/gate.sh --mac` with a uv that notes each call's argv (and, for the test run, its PYTEST_, UV_ and
+    PYTHONPATH variables), writes `report` as the test run's JUnit report, runs tools/no_xfail.py for real and does
+    nothing else."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "uv").write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{tmp_path}/calls"\n'
+        'case "$*" in\n'
+        "  *no_xfail.py*)\n"
+        '    while [ "$1" != -I ]; do shift; done\n'
+        f'    exec "{sys.executable}" "$@" ;;\n'
+        '  *" pytest "*)\n'
+        f'    env | grep -E "^(PYTEST_|UV_|PYTHONPATH=)" >> "{tmp_path}/pytest-env"\n'
+        '    for a in "$@"; do case $a in --junitxml=*) out=${a#--junitxml=} ;; esac; done\n'
+        f"    printf '%s' '{report}' > \"$out\" ;;\n"
+        "esac\n"
+        "exit 0\n"
+    )
+    (bin_dir / "uv").chmod(0o755)
+    full = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), **(env or {})}
+    return subprocess.run(["/bin/bash", str(GATE), "--mac"], capture_output=True, text=True, env=full, cwd=ROOT,
+                          check=False)  # fmt: skip
+
+
+RAN = '<testsuites><testsuite tests="1"><testcase classname="t" name="test_a"/></testsuite></testsuites>'
+
+
+def test_the_mac_half_fails_when_its_test_run_ran_no_test(tmp_path: Path) -> None:
+    # Whatever empties the unit run (an env file, a stray config file, a plugin), it ends with a report that holds no
+    # test case: the gate fails there, as the Spark tiers do (no_xfail.py --ran-only; ruling CP5-2)
+    done = mac_gate(tmp_path, '<testsuites><testsuite tests="0"/></testsuites>')
+
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "no_xfail: tests: the report holds no test that ran (pytest status 0)" in done.stderr
+    assert "gate: FAILED: the tests ran (tools/no_xfail.py --ran-only)" in done.stderr
+
+
+def test_the_mac_half_passes_when_its_test_run_ran_tests(tmp_path: Path) -> None:
+    done = mac_gate(tmp_path, RAN)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "no_xfail: tests: 1 of 1 tests ran" in done.stdout
+
+
+def test_every_uv_run_of_the_gate_loads_no_env_file_and_gets_nothing_injected(tmp_path: Path) -> None:
+    # `uv run` loads the variables of UV_ENV_FILE (PYTEST_ADDOPTS=--co among them: 3925 tests collected, none run,
+    # `gate: passed (mac)`, re-review of the checkpoint 5 fix, N2) after drop_injected_env: each uv run of the gate
+    # passes --no-env-file, and the variables that point uv at another project, environment or env file, or put
+    # modules ahead of the venv's, are dropped
+    done = mac_gate(tmp_path, RAN, INJECTED)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    runs = [line for line in (tmp_path / "calls").read_text().splitlines() if line.startswith("run ")]
+    assert len(runs) == 7 and all(line.startswith("run --frozen --no-env-file ") for line in runs), runs
+    seen = (tmp_path / "pytest-env").read_text().splitlines()
+    assert [line for line in seen if line.split("=")[0] in INJECTED] == []
+    # and every uv run in the script, the Spark part's included
+    code = [line for line in GATE.read_text().splitlines() if not line.lstrip().startswith("#")]
+    calls = [call for line in code for call in re.findall(r'\buv"? run [^)]*', line)]
+    assert len(calls) == 2 and all("--no-env-file" in call for call in calls), calls  # the Mac's `run`, the Spark's
+
+
+def test_every_pytest_run_of_the_gate_names_its_config_file() -> None:
+    # pytest takes the first config file it finds from the tests' folder up: a stray tests/pytest.ini (untracked, or
+    # copied to the Spark by the gate's rsync) would replace pyproject.toml's settings and add any option, --co among
+    # them. Each of the gate's three pytest runs names pyproject.toml (-c), so no other file can (ruling CP5-2).
+    text = GATE.read_text()
+    assert text.count("pytest -c pyproject.toml tests ") == 1  # the Mac unit run
+    assert text.count('pytest -c pyproject.toml "$tier" ') == 1  # the integration tier
+    assert text.count('"$dir/.venv/bin/pytest" -c pyproject.toml "$tier" ') == 1  # the parity tier
+
+
+def test_a_stray_config_file_changes_a_run_unless_the_config_file_is_named(pytester: pytest.Pytester) -> None:
+    pytester.makepyprojecttoml('[tool.pytest.ini_options]\naddopts = "-q"\n')
+    pytester.makepyfile(**{"tests/test_a": "def test_a():\n    pass\n"})
+    (pytester.path / "tests" / "pytest.ini").write_text("[pytest]\naddopts = --co\n")
+
+    stray = pytester.runpytest_subprocess("-p", "no:cacheprovider", "tests")
+    named = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-c", "pyproject.toml", "tests")
+
+    stray.assert_outcomes()  # collected, not run
+    assert "1 test collected" in stray.stdout.str()
+    named.assert_outcomes(passed=1)
+
+
+def test_the_committed_pytest_config_selects_by_marker_only_and_is_the_only_one() -> None:
+    # pyproject.toml's own addopts is part of every gate run: it may only leave out tests/spark (-m 'not spark'), never
+    # add an option that changes what runs (--co, -p, --deselect, ...); and no other pytest config file is in the tree
+    found = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]
+    assert set(found) == {"ini_options"}
+    assert found["ini_options"]["addopts"] == "-m 'not spark'"
+    names = {"pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"}
+    others = [
+        path for path in ROOT.rglob("*")
+        if path.name in names and path != ROOT / "pyproject.toml" and not {".venv", ".git"} & set(path.parts)
+    ]  # fmt: skip
+    assert others == []

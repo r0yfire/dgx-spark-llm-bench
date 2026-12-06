@@ -139,5 +139,36 @@ def test_the_gate_runs_it_on_both_spark_tiers() -> None:
     assert text.count('--junitxml="$GATE_WORK/junit-integration.xml"') == 1
     assert text.count('--junitxml="$SANDBOX_WORK/junit-parity.xml"') == 1
     assert len(re.findall(r'tools/no_xfail\.py" "\$tier" "\$report" "\$status" \\\n\s+\$\{narrowed\[@\]', text)) == 1
-    # --narrowed only when the gate was given extra pytest args
-    assert "if [ $# -gt 0 ]; then narrowed=(--narrowed); fi" in text
+    # --narrowed only when the gate's extra args select tests (-k, -m: tests/unit/test_gate_remote.py)
+    assert 'if selects_tests "$@"; then narrowed=(--narrowed); fi' in text
+
+
+# ---------------------------------------------------------------- --ran-only: the Mac unit run (ruling CP5-2)
+
+
+def test_ran_only_fails_a_run_that_ran_no_test(pytester: pytest.Pytester) -> None:
+    # The gate's Mac unit run may skip tests, but it must have run one: collection only (an env file's or a stray
+    # config file's --co) gives a report with no test case, status 0
+    report, status = junit(pytester, CLEAN, "--co")
+
+    done = guard("tests", report, status, "--ran-only")
+
+    assert (status, done.returncode) == (0, 1), done.stdout
+    assert done.stderr == "no_xfail: tests: the report holds no test that ran (pytest status 0)\n"
+
+
+def test_ran_only_fails_a_run_whose_every_test_skipped(pytester: pytest.Pytester) -> None:
+    report, status = junit(pytester, SKIPPED_MODULE)
+
+    done = guard("tests", report, status, "--ran-only")
+
+    assert done.returncode == 1 and "holds no test that ran" in done.stderr
+
+
+def test_ran_only_lets_a_skip_through_when_a_test_ran(pytester: pytest.Pytester) -> None:
+    report, status = junit(pytester, SKIP)
+
+    done = guard("tests", report, status, "--ran-only")
+
+    assert (status, done.returncode) == (0, 0), done.stderr
+    assert done.stdout == "no_xfail: tests: 1 of 2 tests ran\n"
