@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
+from spark_llm.core.checkouts import checkout_head
 from spark_llm.core.context import Ctx
 from spark_llm.core.downloads import Downloads
 from spark_llm.errors import SparkLlmError
@@ -58,10 +59,8 @@ class RecipeCheckout:
         self.folder = folder
 
     def head(self) -> str:
-        """The commit the checkout is at: `$(git -C <folder> rev-parse HEAD 2>/dev/null)`, what it printed whatever its
-        status (nothing when the folder is no checkout), trailing newlines dropped."""
-        argv = ["git", "-C", str(self.folder), "rev-parse", "HEAD"]
-        return self._ctx.cmd.query(argv).stdout.rstrip("\n")
+        """The commit the checkout is at: `$(git -C <folder> rev-parse HEAD 2>/dev/null)` (checkout_head)."""
+        return checkout_head(self._ctx, self.folder)
 
     def at_ref(self) -> bool:
         """vf_ref_ok, vm_ref_ok: the checkout is at the pinned commit."""

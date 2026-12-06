@@ -21,7 +21,7 @@ from spark_llm.core import vllm
 from spark_llm.core.allowlists import recipe_env
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.containers import LABEL, Containers
-from spark_llm.core.engine import Engine, ImageRole, Launch, Prepared, check_max_ctx, weights_missing
+from spark_llm.core.engine import ImageRole, Launch, Prepared, check_max_ctx, weights_missing
 from spark_llm.core.recipes import RecipeCheckout, refuse_whitespace
 from spark_llm.core.serving import show_log_tail
 from spark_llm.errors import SparkLlmError
@@ -49,7 +49,7 @@ CONVERTER = "spark-llm-fp8convert"  # the conversion's container (--rm, no label
 SCALE_SUFFIX = "weight_scale_inv"  # what the converted index names for each fp8 weight
 
 
-class VllmFlash(Engine):
+class VllmFlash(vllm.VllmEngine):
     """blazux's recipe (pins: recipe_repo, recipe_ref), the image built from it (images: built_prefix, base), its
     checkout and the cache layout serve.sh reads (paths: recipe, hf_cache), one container `llm-<model>`."""
 
@@ -218,11 +218,6 @@ class VllmFlash(Engine):
         except OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError:
             return False
 
-    def prepare(self, build: Build, prepared: Prepared) -> Prepared:
-        """A real start's step before stop_all: (re)write the key-checking middleware the container mounts."""
-        vllm.write_auth_module(self.ctx)
-        return prepared
-
     def launch(self, build: Build, prepared: Prepared) -> Launch:
         """vf_start, after stop_all: the image's PYTHONPATH, serve.sh's Docker flags (the label, the model folder at
         /src, the key gate) in one word, which a state folder with white space in its path would break (refused, in
@@ -265,8 +260,7 @@ class VllmFlash(Engine):
         """write_active's vllm-flash keys, in the oracle's order: the image and its ID, the recipe (its commit and
         the one checked out), the base image, the mode, the settings, prefix caching (serve.sh's default) and the
         server's /version (unwrapped where it is written)."""
-        image = self.image()
-        found = {"image": image, "image_id": Containers(self.ctx).image_id(image)}
+        found = Containers(self.ctx).image_keys(self.image())
         found |= self.recipe().run_config()
         return found | {
             "base_image": self.base_image(),

@@ -6,7 +6,8 @@ The package runs in a virtual environment of its own (uv tool install, or the pr
 puts .venv/bin first on PATH), so a plain `python3` lookup would find the package's interpreter instead of the one
 the Bash script uses (design, Anti-goals: speedtest.py builds its prompts from that interpreter's standard library).
 The key proxy, the speed benchmark (Task 21) and every `need python3` and `python3 -m venv` of the installs use this
-one lookup (ruling R9-1), so the rule changes in one place (review of Task 19, F2).
+one lookup (ruling R9-1), so the rule changes in one place (review of Task 19, F2). The oracle has no such rule: it
+runs the first python3 on PATH and passes PATH on unchanged (listed: differences.toml, python3-outside-package-bin).
 """
 
 import sys

@@ -176,3 +176,23 @@ def test_engine_context_limits() -> None:
         EngineSpec.model_validate({**base, "paths": {"folder": "../x"}})
     with pytest.raises(ValidationError, match="option o is declared twice"):
         EngineSpec.model_validate({**base, "options": [{"name": "o", "type": "str"}, {"name": "o", "type": "int"}]})
+
+
+ENGINE = {"name": "e", "title": "E", "order": 1, "kind": "native", "formats": ["GGUF"], "auth": "native"}
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["", " ", "\t", ".", "./", "./x", "a/.", "a/./b", "a//b", "a/", "a/ /b", " /b", "a/\t", "/tmp/x", "..", "a/../b"],
+)
+def test_an_engine_path_names_something_strictly_inside_the_state_folder(path: str) -> None:
+    # Engine.path joins it to the state folder: an empty, blank or `.` part (or `//`, an empty part) would name the
+    # state folder itself, or the same folder twice, and `cleanup weights` removes what weight_dirs() names
+    # (checkpoint 4, F1).
+    with pytest.raises(ValidationError, match=re.escape(f"paths.data: {path!r} is not a path inside the state folder")):
+        EngineSpec.model_validate({**ENGINE, "paths": {"data": path}})
+
+
+@pytest.mark.parametrize("path", ["polystrata-data", ".polystrata.pid", "polystrata/terminal/engine-feed", "a b", "a."])
+def test_an_engine_path_inside_the_state_folder_is_accepted(path: str) -> None:
+    assert EngineSpec.model_validate({**ENGINE, "paths": {"data": path}}).paths == {"data": path}

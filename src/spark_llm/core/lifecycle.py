@@ -240,10 +240,10 @@ class Lifecycle:
     def cleanup(self, level: str | None = None) -> int:
         """cleanup: `stop` stops every server; `containers` also removes the engines' pulled and built images (and the
         benchmarks' containers before them, their images after); `weights` also deletes the downloaded weights in one
-        `rm -rf`; `all` deletes the state folder, after the oracle's guard and one on the resolved folder
-        (`_check_deletable`). Shows the usage and asks first (unless --yes). Without a level, it asks for one. While a
-        benchmark's part is not wired, a level beyond `stop` refuses once stop_all has run (`_check_complete`).
-        Returns the run's status (1 when no level could be read)."""
+        `rm -rf`, each strictly below the state folder (`_check_below_home`); `all` deletes the state folder, after the
+        oracle's guard and one on the resolved folder (`_check_deletable`). Shows the usage and asks first (unless
+        --yes). Without a level, it asks for one. While a benchmark's part is not wired, a level beyond `stop` refuses
+        once stop_all has run (`_check_complete`). Returns the run's status (1 when no level could be read)."""
         ctx = self.ctx
         if not level:  # level="${1:-}"; [ -z "$level" ]: an empty level asks too
             try:
@@ -264,6 +264,9 @@ class Lifecycle:
                     f"refusing to delete '{base}': HOME is not set, so it cannot be told from your home folder"
                 )
             self._check_deletable(base, home)
+        weights = [ctx.paths.models, *(folder for engine in self.engines for folder in engine.weight_dirs())]
+        if level in ("weights", "all"):
+            self._check_below_home(level, weights)
         ctx.console.say("Current usage:")
         usage = ctx.cmd.query(["du", "-sh", base, *self._contents(ctx.paths.home)]).stdout  # 2>/dev/null
         for line in _lines(usage):
@@ -284,7 +287,6 @@ class Lifecycle:
                 ctx.cmd.run(["docker", "rmi", image], quiet=Quiet.ALL, check=False)  # run -qq ... || true
         if level == "containers":
             return 0
-        weights = [ctx.paths.models, *(folder for engine in self.engines for folder in engine.weight_dirs())]
         ctx.cmd.run(["rm", "-rf", *(str(folder) for folder in weights)])
         if level == "weights":
             return 0
@@ -318,6 +320,26 @@ class Lifecycle:
             if target in resolved.parents:
                 return f"it holds {name} ({resolved})"
         return None
+
+    def _check_below_home(self, level: str, folders: list[Path]) -> None:
+        """Before `weights` or `all` shows, asks, stops or removes anything: every folder its `rm -rf` of the weights
+        names (models and each engine's weight_dirs(); the oracle names them by hand, spark-llm.sh 1850) must be
+        strictly below the state folder, both as written (absolute, the state folder as it is spelled followed by
+        names only, no `..`) and as the kernel finds it (the folders on the way resolved, Files.resolve, below the
+        resolved state folder). Its last part is not resolved: rm -rf removes a link it is given, never what it
+        leads to, so a models folder linked to another disk is removed as the oracle removes it (the link). An engine
+        that names the state folder, a relative path or anything outside is a bug: SparkLlmError `internal: ...`,
+        and nothing is removed. `all`'s own removal of the state folder is held by its guards (`_check_deletable`)."""
+        home = self.ctx.paths.home
+        real_home = self.ctx.files.resolve(home)
+        for folder in folders:
+            written = folder.is_absolute() and folder.is_relative_to(home) and folder != home
+            below = written and ".." not in folder.relative_to(home).parts
+            if not (below and real_home in (self.ctx.files.resolve(folder.parent) / folder.name).parents):
+                raise SparkLlmError(
+                    f"internal: cleanup {level} would remove '{folder}', which is not a folder inside the state "
+                    f"folder '{home}'"
+                )
 
     def _check_complete(self, level: str) -> None:
         """While a benchmark's part of cleanup is not wired (`unwired_cleanup`: Cybench's containers, network and

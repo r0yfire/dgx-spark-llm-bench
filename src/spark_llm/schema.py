@@ -214,9 +214,16 @@ class EngineSpec(_Schema):
             if names.count(name) > 1:
                 raise ValueError(f"option {name} is declared twice")
         for key, path in self.paths.items():
-            if not path or path.startswith("/") or ".." in path.split("/"):
+            if not _inside_state_folder(path):
                 raise ValueError(f"paths.{key}: {path!r} is not a path inside the state folder")
         return self
+
+
+def _inside_state_folder(path: str) -> bool:
+    """Whether `path`, joined to the state folder (Engine.path), names something strictly inside it, spelled one
+    way: relative, and every `/`-separated part a name, not empty (`a//b`, `a/`), blank, `.` or `..`. `.` alone would
+    be the state folder itself, which `cleanup weights` would then remove (checkpoint 4, F1)."""
+    return not path.startswith("/") and all(part.strip() and part not in (".", "..") for part in path.split("/"))
 
 
 class BenchmarkSpec(_Schema):

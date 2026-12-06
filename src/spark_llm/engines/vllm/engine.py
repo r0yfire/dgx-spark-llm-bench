@@ -11,7 +11,7 @@ decoding settings (VLLM_SPEC: unset is the MTP default, empty is off) and the DF
 from spark_llm.core import vllm
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.containers import LABEL, Containers
-from spark_llm.core.engine import Engine, ExtraDownload, ImageRole, Launch, Prepared, dflash2_drafter, weights_missing
+from spark_llm.core.engine import ExtraDownload, ImageRole, Launch, Prepared, dflash2_drafter, weights_missing
 from spark_llm.environment import Environment
 from spark_llm.ports import has_content
 from spark_llm.schema import Build
@@ -26,7 +26,7 @@ GB10_ENV = [
 ]  # fmt: skip
 
 
-class Vllm(Engine):
+class Vllm(vllm.VllmEngine):
     """The vLLM image (VLLM_IMAGE), one container `llm-<model>` behind BIND:PORT."""
 
     def image(self) -> str:
@@ -78,11 +78,6 @@ class Vllm(Engine):
         """`run docker pull "$VLLM_IMAGE"`, every time."""
         Containers(self.ctx).pull(self.image())
 
-    def prepare(self, build: Build, prepared: Prepared) -> Prepared:
-        """A real start's step before stop_all: (re)write the key-checking middleware the container mounts."""
-        vllm.write_auth_module(self.ctx)
-        return prepared
-
     def launch(self, build: Build, prepared: Prepared) -> Launch:
         """vllm_start, after stop_all: the config.json correction (dry-run aware: its path is still mounted, nothing is
         written), the image's PYTHONPATH, the say line, then `docker run -d` the server with the middleware, the
@@ -123,10 +118,8 @@ class Vllm(Engine):
     def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
         """write_active's vllm keys: the image and its ID, the speculative settings, the GPU memory share, the extra
         arguments, whether config.json was corrected, and the server's /version (unwrapped where it is written)."""
-        image = self.image()
         return {
-            "image": image,
-            "image_id": Containers(self.ctx).image_id(image),
+            **Containers(self.ctx).image_keys(self.image()),
             "vllm_spec": self.speculative(),
             "gpu_util": self.gpu_util(),
             "extra": self.extra(),

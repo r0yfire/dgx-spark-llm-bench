@@ -20,19 +20,18 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from spark_llm.core.checkouts import checkout_head
 from spark_llm.core.downloads import Downloads
-from spark_llm.core.engine import Engine, Identity, Launch, NativeServer, Prepared
+from spark_llm.core.engine import Identity, Launch, NativeServer, Prepared, SingleNativeServer
 from spark_llm.core.gguf import first_gguf, gguf_shards, missing_shards
 from spark_llm.core.pythons import make_venv, need_python3
-from spark_llm.core.serving import show_log_tail
 from spark_llm.core.strata_server import RunConfigScript, launch_server, printed, read_json, stamp_says, write_stamp
 from spark_llm.environment import Environment
-from spark_llm.errors import EngineExited, SparkLlmError
+from spark_llm.errors import SparkLlmError
 from spark_llm.ports import Quiet, has_content
 from spark_llm.schema import Build
 
 LABEL = "PolyStrata"
-LOG_TAIL = 40  # tail -40 of the server's log when it is gone
 SERVER_LOG = "polystrata-server.log"
 BUILD_LOG = "polystrata-build.log"
 BUILD_DIR = "build-poly-spark"  # strata-poly's build tree, in the checkout
@@ -102,7 +101,7 @@ class StrataBuild:
     drafter_title: str  # the model it was tuned for, as the install names it
 
 
-class PolyStrata(Engine):
+class PolyStrata(SingleNativeServer):
     """PolyStrata (pins: cuda_wheels; settings: PS_REPO, PS_REF, PS_REFUSAL_PROJECTION), one server on BIND:PORT."""
 
     # ---------------------------------------------------------------- its folders and files
@@ -161,6 +160,10 @@ class PolyStrata(Engine):
     def identity(self) -> Identity:
         """Its PID file, and PS_MARK: the run configs' folder and prefix (`$PS_DATA/strata-`)."""
         return Identity(self.path("pid_file"), f"{self.data}/strata-", LABEL)
+
+    def log(self, build: Build) -> Path:
+        """The server's log, the same for every build: logs/polystrata-server.log."""
+        return self.ctx.paths.logs / SERVER_LOG
 
     # ---------------------------------------------------------------- what a build needs
 
@@ -496,21 +499,15 @@ class PolyStrata(Engine):
         ctx = self.ctx
         ctx.console.say(f"Starting {build.title} on PolyStrata ({self.program_text(build)}, {prepared.context} ctx)")
         config = prepared.config if prepared.config is not None else self.config_path(build)
-        launch_server(ctx, self.identity(), folder=self.terminal, config=config, log=ctx.paths.logs / SERVER_LOG,
+        launch_server(ctx, self.identity(), folder=self.terminal, config=config, log=self.log(build),
                       install_hint=f"{build.model} --engine {self.name}")  # fmt: skip
         return Launch()
-
-    def check_alive(self, build: Build, launch: Launch) -> None:
-        """The server gone: the server log's tail, then the error (nothing else is left to stop)."""
-        if not NativeServer(self.ctx, self.identity()).alive():
-            log = self.ctx.paths.logs / SERVER_LOG
-            raise EngineExited(f"{LABEL} exited", lambda: show_log_tail(self.ctx, log, LOG_TAIL))
 
     def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
         """write_active's polystrata keys: the checkout's repo, ref and head, the first shard; a build of the Strata
         engine adds the engine's version, the drafter, the pack options, the engine's variables and the projection."""
         first = self.first(build)
-        head = self.ctx.cmd.query(["git", "-C", str(self.folder), "rev-parse", "HEAD"]).stdout.rstrip("\n")
+        head = checkout_head(self.ctx, self.folder)
         config = {"ps_repo": self.repo(), "ps_ref": self.ref(), "ps_head": head, "gguf": first.name if first else ""}
         if self.is_strata(build):
             config |= {
@@ -535,13 +532,6 @@ class PolyStrata(Engine):
             return ""
         return printed(f"{version}")
 
-    def stop(self) -> None:
-        """native_stop of its server."""
-        NativeServer(self.ctx, self.identity()).stop()
-
-    def status_lines(self) -> list[str]:
-        return [NativeServer(self.ctx, self.identity()).status_line()]
-
     def owned_dirs(self) -> list[Path]:
         """status's du: PS_DIR and PS_DATA."""
         return [self.folder, self.data]
@@ -549,9 +539,6 @@ class PolyStrata(Engine):
     def weight_dirs(self) -> list[Path]:
         """cleanup weights: PS_DATA (its packs, run configs and drafter)."""
         return [self.data]
-
-    def identities(self) -> list[Identity]:
-        return [self.identity()]
 
 
 ENGINE = PolyStrata

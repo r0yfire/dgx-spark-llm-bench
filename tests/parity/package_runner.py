@@ -184,6 +184,7 @@ class GuardedCommands:
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
+        stdout_to_stderr: bool = False,
         check: bool = True,
     ) -> int:
         if not self._allowed(argv, cwd, env, log):
@@ -199,6 +200,7 @@ class GuardedCommands:
             log=log,
             append=append,
             quiet=quiet,
+            stdout_to_stderr=stdout_to_stderr,
             check=check,
         )
 

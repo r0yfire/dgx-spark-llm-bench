@@ -6,6 +6,9 @@
 # set, 5.8 MB: pack_gguf reads only its header), and DSpark, the speculative drafter (Q8_0, 8 GB).
 # No Cybench sampling: the Bash tool has none for DeepSeek (it refuses to write Cybench's settings for it).
 # disk_gb is the default: the strata engine computes what an install still downloads (st_need_gb).
+# Both sets take setup.py's settings for an ISTA-DAS set (the pack's drafter noise token and Markov rank, the 2.00 bpw
+# expert profile, the run config's --dspark-conf 0.65) and the model's own end-of-text token (1) and 6 routed experts
+# per token (num_experts_per_tok, stated: the engine's `auto` can pick 5).
 #
 # Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
 
@@ -39,6 +42,12 @@ engram = "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"
 engram_meta = "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf"
 dspark = "dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf"
 arch = "deepseek41"
+drafter_args = ["--dspark-noise-token", "128799", "--dspark-markov-rank", "256"]
+expert_profile = "data/dsv41/profile-2.00.bin"
+eos_token = "1"
+dspark_conf = "0.65"
+routed_experts = "6"
+model_title = "DeepSeek-V4.1-Flash"
 
 [models.builds.options.file_sources]
 "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf" = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF@cb02422c900df489cea5833e8a92171224059b3c"
@@ -75,6 +84,12 @@ engram = "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"
 engram_meta = "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf"
 dspark = "dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf"
 arch = "deepseek41"
+drafter_args = ["--dspark-noise-token", "128799", "--dspark-markov-rank", "256"]
+expert_profile = "data/dsv41/profile-2.00.bin"
+eos_token = "1"
+dspark_conf = "0.65"
+routed_experts = "6"
+model_title = "DeepSeek-V4.1-Flash"
 
 [models.builds.options.file_sources]
 "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf" = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF@cb02422c900df489cea5833e8a92171224059b3c"

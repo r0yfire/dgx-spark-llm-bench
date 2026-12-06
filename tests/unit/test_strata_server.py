@@ -2,7 +2,6 @@
 environment (spark-llm.sh 537-541, 771-776), the run config the engine's own interpreter writes or prints (436-479 with
 490-495 and 531-533; 724-753 with 766-768), and a pack's stamp (374-375, 403, 412; 694-695, 712)."""
 
-import json
 import secrets
 from pathlib import Path
 
@@ -14,15 +13,16 @@ from spark_llm.core.strata_server import (
     KEY_VARIABLE,
     RunConfigScript,
     launch_server,
-    printed,
     read_json,
     stamp_says,
     write_stamp,
 )
 from spark_llm.errors import CommandFailed, SparkLlmError
+from spark_llm.ports import Quiet
 from tests.fakes import ConsoleLine
+from tests.unit import shell_cases
 from tests.unit.machine import HOME, machine
-from tests.unit.oracle_shell import oracle_calls
+from tests.unit.oracle_shell import BASH, oracle_calls
 
 FOLDER = HOME / "polystrata" / "terminal"
 PYTHON = FOLDER / ".venv" / "bin" / "python"
@@ -81,33 +81,49 @@ ARGS = ["a", "b c", ""]
 
 
 def test_write_runs_the_engines_interpreter_in_its_folder_with_the_script_on_stdin() -> None:
+    # A program that changes the machine is a run (the port's dry-run rule), its stdout sent where its stderr goes
+    # (`>&2`), and its status read here (checkpoint 4, F9)
     m = machine()
     m.files.add_dir(FOLDER)
     config = HOME / "polystrata-data" / "strata-flashnext.json"
     argv = [str(PYTHON), "-B", "-", "write", str(config), *ARGS]
-    m.commands.answer(argv, cwd=FOLDER, input=SCRIPT)
 
     script(m.ctx).write("flashnext", config, ARGS)
 
-    [query] = m.commands.queries
-    assert (query.show_stderr, query.show_stdout, query.stderr_to_stdout) == (True, False, False)
+    assert m.commands.queries == []
+    [run] = m.commands.runs
+    assert (run.argv, run.cwd, run.input, run.stdout_to_stderr, run.check) == (argv, FOLDER, SCRIPT, True, False)
+    assert (run.log, run.quiet, run.env) == (None, Quiet.NONE, None)
     assert m.console.lines == []
+
+
+def test_a_write_under_dry_run_runs_nothing() -> None:
+    # No start writes a run config under --dry-run (prepare is a real run's step); if one did, the dry run would only
+    # print its line, as every run's (checkpoint 4, F9: as a query it would have written the file)
+    m = machine(dry_run=True)
+    m.files.add_dir(FOLDER)
+    config = HOME / "c.json"
+
+    script(m.ctx).write("flashnext", config, ARGS)
+
+    assert m.commands.calls == []
+    assert m.console.lines == [ConsoleLine("info", f"+ {PYTHON} -B - write {config} a b c ")]
 
 
 def test_a_failed_write_shows_the_interpreters_words_then_dies() -> None:
     # `ps_strata_json write ... >&2 || die "could not write the PolyStrata run config of M"`: what the interpreter
-    # says goes to stderr (its own sys.exit message), then the error
+    # says, on stdout or stderr, goes to stderr (its own sys.exit message), then the error
     m = machine()
     m.files.add_dir(FOLDER)
     config = HOME / "c.json"
     argv = [str(PYTHON), "-B", "-", "write", str(config), *ARGS]
-    m.commands.answer(argv, "out\n", cwd=FOLDER, input=SCRIPT, stderr="no usable Strata engine in x\n", returncode=1)
+    m.commands.run_returns(argv, 1, cwd=FOLDER, input=SCRIPT, stdout="out\n", stderr="no usable Strata engine in x\n")
 
     with pytest.raises(SparkLlmError) as raised:
         script(m.ctx).write("flashnext", config, ARGS)
 
     assert str(raised.value) == "could not write the PolyStrata run config of flashnext"
-    assert m.console.lines == [ConsoleLine("err", "no usable Strata engine in x\n"), ConsoleLine("warn", "out")]
+    assert m.console.lines == [ConsoleLine("err", "out\n"), ConsoleLine("err", "no usable Strata engine in x\n")]
 
 
 CONFIG = HOME / "polystrata-data" / "strata-flashnext.json"
@@ -153,7 +169,7 @@ def test_a_folder_that_is_not_there_fails_the_write_as_cd_does() -> None:
     with pytest.raises(SparkLlmError, match=r"^could not write the PolyStrata run config of flashnext$"):
         script(m.ctx).write("flashnext", HOME / "c.json", [])
 
-    assert [line.kind for line in m.console.lines] == ["err"]
+    assert [line.kind for line in m.console.lines] == ["warn"]  # the package's line on stderr, as the shell's
     assert m.console.lines[0].text.startswith(f"cd: {FOLDER}: ")
 
 
@@ -240,18 +256,8 @@ def test_read_json_reads_as_the_oracles_python3_does(case: str, tmp_path: Path) 
         assert (status, said) == (0, str(expected))
 
 
-PRINTED = {"plain": "0.3.1", "newlines at the end": "a b\n\n", "a NUL": "a\x00b\x00", "a lone surrogate": "a\ud800",
-           "newlines inside": "a\nb", "empty": ""}  # fmt: skip
-
-
-@pytest.mark.parametrize("case", list(PRINTED))
+@pytest.mark.parametrize("case", list(shell_cases.PRINTED))
 def test_printed_is_what_the_oracles_print_gives_its_command_substitution(case: str, tmp_path: Path) -> None:
-    # `$(python3 - ... <<'PY' ... print(value) ... PY 2>/dev/null || true)` (ps_engine_version 481-488, st_cfg_get
-    # 754-760): bash drops NULs and the trailing newlines; a value UTF-8 cannot encode prints nothing (here under the C
-    # locale, Python's UTF-8 mode: a lone U+D800 is not one surrogateescape writes)
-    text = PRINTED[case]
-    (tmp_path / "v.json").write_text(json.dumps(text))
-    script = f"import json; print(json.load(open({str(tmp_path / 'v.json')!r})))"
-    [(_, said)] = oracle_calls([f'v=$(python3 -c "{script}" 2>/dev/null || true); printf %s "$v"'])
-
-    assert printed(text) == said
+    # The case is shared with the integration tier, which runs it against the Spark's bash 5.2 too (checkpoint 4, F3;
+    # tests/unit/shell_cases.py, which compares the call's stdout only: review of Task 20, N1)
+    shell_cases.check_printed(case, tmp_path, BASH)

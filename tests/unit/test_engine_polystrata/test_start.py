@@ -242,8 +242,8 @@ def test_prepare_is_ps_strata_config(build: Build, case: str, tmp_path: Path) ->
     argv = [str(ps_py(tmp_path)), "-B", "-", "write", str(cfg),
             *strata_json_args(tmp_path, build, projection_on=case == "projection")]  # fmt: skip
     failing = "PY_FAIL" in env
-    m.commands.answer(argv, cwd=terminal(tmp_path), input=SCRIPT, stderr="no usable Strata engine\n" if failing else "",
-                      returncode=1 if failing else 0)  # fmt: skip
+    m.commands.run_returns(argv, 1 if failing else 0, cwd=terminal(tmp_path), input=SCRIPT,
+                           stderr="no usable Strata engine\n" if failing else "")  # fmt: skip
     [(status, said)] = oracle(tmp_path, [f"ps_strata_config {build.model}"], env)
 
     got: list[Prepared] = []
@@ -309,7 +309,7 @@ def serving_machine(tmp_path: Path, build: Build) -> Machine:
     if build in STRATA:
         cfg = config_path(tmp_path, build)
         argv = [str(ps_py(tmp_path)), "-B", "-", "write", str(cfg), *strata_json_args(tmp_path, build)]
-        m.commands.answer(argv, cwd=terminal(tmp_path), input=SCRIPT, repeat=True)
+        m.commands.run_returns(argv, 0, cwd=terminal(tmp_path), input=SCRIPT, repeat=True)
         exe = terminal(tmp_path) / "engine-feed" / "engine" / "0.3.1-cuda" / "strata"
         put(m, cfg, json.dumps({"exe": str(exe)}))
     return m
@@ -346,7 +346,7 @@ def test_manifest_resolve_runs_at_every_start(build: Build, tmp_path: Path) -> N
     writes = []
     for _ in range(2):
         app.lifecycle(m.ctx).start(build.model, "polystrata")
-        writes = [q for q in m.commands.queries if q.argv[:4] == [str(ps_py(tmp_path)), "-B", "-", "write"]]
+        writes = [r for r in m.commands.runs if r.argv[:4] == [str(ps_py(tmp_path)), "-B", "-", "write"]]
     assert len(writes) == 2 and all(q.input == SCRIPT and q.cwd == terminal(tmp_path) for q in writes)
     assert 'full=(mode == "write")' in SCRIPT
 
@@ -356,8 +356,8 @@ def test_manifest_resolve_runs_at_every_start(build: Build, tmp_path: Path) -> N
     pid = failing.processes.running(tmp_path / "f" / "spark-llm" / ".tensorfold.pid", ["tensorfold-native"])
     argv = [str(ps_py(tmp_path / "f")), "-B", "-", "write", str(config_path(tmp_path / "f", build)),
             *strata_json_args(tmp_path / "f", build)]  # fmt: skip
-    failing.commands.answer(argv, cwd=terminal(tmp_path / "f"), input=SCRIPT, stderr="no usable Strata engine\n",
-                            returncode=1)  # fmt: skip
+    failing.commands.run_returns(argv, 1, cwd=terminal(tmp_path / "f"), input=SCRIPT,
+                                 stderr="no usable Strata engine\n")  # fmt: skip
     with pytest.raises(SparkLlmError, match=f"^could not write the PolyStrata run config of {build.model}$"):
         app.lifecycle(failing.ctx).start(build.model, "polystrata")
     assert failing.processes.stops == [] and failing.processes.alive(pid) and failing.processes.launches == []

@@ -228,14 +228,42 @@ def test_a_short_key_changes_no_value(key: str) -> None:
     ]
 
 
-def test_a_short_key_inside_a_run_config_value_is_refused() -> None:
-    # The run config is the engine's: any value holding the key, even a key too short to be a secret, is refused.
+@pytest.mark.parametrize(("name", "value"), [("extra", "4"), ("4", "1")], ids=["value", "name"])
+def test_a_short_key_is_refused_as_a_whole_field_value_or_name(name: str, value: str) -> None:
+    # The run config is the engine's: a field that is the key, even a key too short to be a secret, is refused.
     m = with_key("4")
 
+    with pytest.raises(SparkLlmError, match=r"holds the API key in (extra|a field's name): \.active\.json is not "):
+        ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: {name: value})
+
+
+@pytest.mark.parametrize(
+    ("key", "config"),
+    [
+        ("4", {"extra": "--max-num-seqs 4", "x4": "1"}),  # a vLLM start's vllm_spec and image_id hold such keys
+        ("test", {"recipe_used": "/srv/spark-llm-test/myllmbox/recipe-flashnext-abl.yaml"}),  # checkpoint 4, F2
+        ("a" * 15, {"extra": "x" + "a" * 15 + "x"}),  # one short of a scanned key
+    ],
+    ids=["digit", "test", "fifteen"],
+)
+def test_a_short_key_inside_a_value_or_name_is_written(key: str, config: dict[str, str]) -> None:
+    # A key shorter than 16 characters (a generated one is sk-local- and 32 hex digits) is scanned for only as a whole
+    # field: inside a longer value it is a coincidence, and refusing it would fail a start after the server is up
+    # (the oracle writes .active.json and exits 0: listed, differences.toml, active-json-key-check).
+    m = with_key(key)
+
+    ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: config)
+
+    meta = json.loads(m.files.read_text(m.ctx.paths.active_meta))
+    assert {name: meta[name] for name in config} == config
+
+
+def test_a_key_of_sixteen_characters_is_refused_inside_a_value() -> None:
+    key = "b" * 16
+    m = with_key(key)
+
     with pytest.raises(SparkLlmError, match=r"holds the API key in extra: \.active\.json is not written$"):
-        ActiveState(m.ctx).write(
-            registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: {"extra": "--max-num-seqs 4"}
-        )
+        ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: {"extra": f"x{key}x"})
 
 
 def test_write_without_a_key_file_makes_none() -> None:

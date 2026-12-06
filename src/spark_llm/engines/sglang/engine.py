@@ -129,10 +129,8 @@ class SGLang(Engine):
     def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
         """write_active's sglang keys: the image and its ID, the flags (sg_flags joined by spaces), the engine's own
         port, the extra arguments and the proxy's SHA-256."""
-        image = self.image()
         return {
-            "image": image,
-            "image_id": Containers(self.ctx).image_id(image),
+            **Containers(self.ctx).image_keys(self.image()),
             "engine_args": " ".join(self.flags(build)),
             "engine_port": f"127.0.0.1:{self.port()}",
             "extra": self.extra(),

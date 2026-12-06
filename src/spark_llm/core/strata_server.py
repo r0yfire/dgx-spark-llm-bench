@@ -58,15 +58,18 @@ class RunConfigScript:
 
     def write(self, model: str, config: Path, args: Sequence[str]) -> None:
         """`<x>_json write <model> <config> >&2 || die "could not write the <label> run config of <model>"`: the
-        interpreter writes `config`, and what it says goes to stderr. Its stderr goes there as it writes it; the
-        Commands port has no `>&2` for a program's stdout, so that is shown after it ends, as a line on stderr (the
-        interpreter prints nothing on stdout in write mode; engine map G8)."""
+        interpreter writes `config`, and what it says, on stdout or stderr, goes to stderr as it says it (a run with
+        `stdout_to_stderr`: engine map G8; checkpoint 4, F9). It changes the machine, so it is a run: a dry run would
+        only print its line (no start calls it then: prepare is a real run's step). A folder that is not there fails as
+        `( cd <folder> && ... )` does: the shell's line on stderr, nothing run, then the error."""
         ctx = self._ctx
-        result = ctx.cmd.query(self.argv("write", str(config), args), cwd=self.folder, input=self.script,
-                               show_stderr=True)  # fmt: skip
-        if result.stdout:
-            ctx.console.warn(result.stdout.removesuffix("\n"))
-        if result.returncode != 0:
+        try:
+            status = ctx.cmd.run(self.argv("write", str(config), args), cwd=self.folder, input=self.script,
+                                 stdout_to_stderr=True, check=False)  # fmt: skip
+        except OSError as error:  # the run's folder is not there: raised before the program starts
+            ctx.console.warn(f"cd: {self.folder}: {error.strerror or error}")
+            status = 1
+        if status != 0:
             raise SparkLlmError(f"could not write the {self.label} run config of {model}")
 
     def preview(self, args: Sequence[str], *, config: Path, installed: bool, installed_under: Path) -> None:

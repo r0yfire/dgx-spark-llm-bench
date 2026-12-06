@@ -115,6 +115,7 @@ class LockedRunCommands:
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
+        stdout_to_stderr: bool = False,
         check: bool = True,
     ) -> int:
         return self._inner.run(
@@ -126,6 +127,7 @@ class LockedRunCommands:
             log=log,
             append=append,
             quiet=quiet,
+            stdout_to_stderr=stdout_to_stderr,
             check=check,
         )
 

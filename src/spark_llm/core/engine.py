@@ -14,13 +14,14 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 from spark_llm.core.context import Ctx
 from spark_llm.core.downloads import Downloads
+from spark_llm.core.serving import show_log_tail
 from spark_llm.core.shellwords import shell_words
 from spark_llm.environment import Environment
-from spark_llm.errors import SparkLlmError
+from spark_llm.errors import EngineExited, SparkLlmError
 from spark_llm.ports import has_content
 from spark_llm.schema import Build, EngineSpec
 
@@ -282,3 +283,41 @@ class Engine(ABC):
     def container_name(self, build: Build) -> str:
         """The container a start of `build` runs in (1549): `llm-<model>`."""
         return f"llm-{build.model}"
+
+
+class SingleNativeServer(Engine):
+    """An engine whose start runs one native server and nothing beside it (TensorFold, PolyStrata, Strata): `identity()`
+    names the server (its PID file, marker and label) and `log(build)` is the log it writes. From those this gives the
+    hooks the three engines share word for word (checkpoint 4, F4): the liveness check (wait_ready 1429-1431: `tail
+    -40 <log>; die "<label> exited"`), native_stop of the server and its native_status line. `stop` and
+    `status_lines` go through `identities()`, the hook the oracle-backed identity tests check, so what those tests
+    prove is what stop and status use."""
+
+    LOG_TAIL: ClassVar[int] = 40  # tail -40 of the server's log when it is gone
+
+    @abstractmethod
+    def identity(self) -> Identity:
+        """The server's PID file, marker and label."""
+
+    @abstractmethod
+    def log(self, build: Build) -> Path:
+        """The log the server of `build` writes, whose tail a failed start shows."""
+
+    def check_alive(self, build: Build, launch: Launch) -> None:
+        """The server gone: its log's tail, then `<label> exited` (nothing else is left to stop)."""
+        identity = self.identity()
+        if not NativeServer(self.ctx, identity).alive():
+            log = self.log(build)
+            raise EngineExited(f"{identity.label} exited", lambda: show_log_tail(self.ctx, log, self.LOG_TAIL))
+
+    def stop(self) -> None:
+        """native_stop of each of its servers (the one)."""
+        for identity in self.identities():
+            NativeServer(self.ctx, identity).stop()
+
+    def status_lines(self) -> list[str]:
+        """native_status of each of its servers (the one)."""
+        return [NativeServer(self.ctx, identity).status_line() for identity in self.identities()]
+
+    def identities(self) -> list[Identity]:
+        return [self.identity()]

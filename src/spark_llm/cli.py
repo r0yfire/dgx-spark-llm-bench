@@ -5,6 +5,7 @@ import contextlib
 import dataclasses
 import locale
 import os
+import signal
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import NoReturn
@@ -211,7 +212,7 @@ def main(
 ) -> int:
     """Run spark-llm and return its exit status. `env` is the run's environment (default os.environ, which is read
     nowhere else) and `ports` builds its adapters (default real_ports); a handler finds them as `args.env` and
-    `args.ports`."""
+    `args.ports`. Ctrl-C ends the process by SIGINT, with nothing printed (_raise_sigint)."""
     _set_collation(env)
     arguments = sys.argv[1:] if argv is None else list(argv)
     parser = build_parser()
@@ -240,6 +241,26 @@ def main(
         # traceback (the wording is the package's: differences.toml, file-error-message).
         print(f"error: {_os_error_text(exc)}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        # Ctrl-C, once what the run holds is let go on the way out (the lock's `finally`; a program it runs finishes
+        # its own SIGINT first: Commands): no traceback and no message, as the oracle prints nothing beyond the
+        # terminal's ^C, and the process ends by SIGINT so a calling shell sees what it sees for bash (checkpoint 4,
+        # F7); 130 (128 + SIGINT) only where the signal cannot end it.
+        _raise_sigint()
+        return 130
+
+
+def _raise_sigint() -> None:
+    """End this process by SIGINT: what it printed flushed, SIGINT's default action put back, then SIGINT sent to
+    itself. Returns only where that cannot end it (outside the main thread, or the signal blocked)."""
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(OSError, ValueError):
+            stream.flush()
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+    except ValueError:  # not the main thread: only it may set a handler
+        return
+    signal.raise_signal(signal.SIGINT)
 
 
 def _os_error_text(exc: OSError) -> str:

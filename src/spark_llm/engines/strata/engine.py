@@ -8,43 +8,42 @@ one, links a shard the set beside it already holds, hashes each once (the verifi
 by its SHA-256 and Strata's own installer (its signed manifest), and packs the set. Every start has Strata's own
 interpreter write the run config, checking every file of the engine package against its manifest.
 
-What a set needs comes from its build (engine map P11, P12, G12): its pinned files and the shared ones (each `SHA-256
-size name`), where a file is downloaded from when not from the build's repo, the shared folder, the Engram, metadata
-and drafter files the pack reads, and the run config's arch; the sets beside it are the folders beside the build's own
-(`models/<the folder of the build's folder>/*/`). No model id is here."""
+What a set needs comes from its build (engine map P11, P12, G12; checkpoint 4, F5): its pinned files and the shared
+ones (each `SHA-256 size name`), where a file is downloaded from when not from the build's repo, the shared folder, the
+Engram, metadata and drafter files the pack reads, the pack's drafter settings and expert profile, the run config's
+arch, end-of-text token, drafter confidence floor and routed experts, and the model the CTX check names; the sets
+beside it are the folders beside the build's own (`models/<the folder of the build's folder>/*/`). No model id or
+model fact is here."""
 
 import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from spark_llm.core.checkouts import checkout_head
 from spark_llm.core.downloads import Downloads
-from spark_llm.core.engine import Engine, Identity, Launch, NativeServer, Prepared, check_max_ctx
+from spark_llm.core.engine import Identity, Launch, Prepared, SingleNativeServer, check_max_ctx
 from spark_llm.core.pythons import make_venv, need_python3
-from spark_llm.core.serving import show_log_tail
 from spark_llm.core.strata_server import RunConfigScript, launch_server, printed, read_json, stamp_says, write_stamp
-from spark_llm.errors import EngineExited, SparkLlmError
+from spark_llm.errors import SparkLlmError
 from spark_llm.ports import has_content
 from spark_llm.schema import Build
 
 LABEL = "Strata"
 ENGINE_PROGRAM = "DeepSeek"  # its engine program, as a dry run names it
-LOG_TAIL = 40  # tail -40 of the server's log when it is gone
 SERVER_LOG = "strata-server.log"
 PACK_STAMP = ".spark-llm-pack"
 PLATFORM = "linux-aarch64-cuda-cuda13"  # the engine package's build: strata-dsv41-<version>-<platform>.tar.gz
 ENGINE_FOLDER = "engine-dsv41"  # where Strata's installer puts the engine, under the engine's folder
 EXECUTABLE = "strata-dsv41"
 PACKER = "tools/dsv41/pack_gguf.py"  # in the checkout
-# setup's drafter settings for an ISTA-DAS set (its files do not carry them; without them it drafts deep less often)
-DRAFTER_ARGS = ["--dspark-noise-token", "128799", "--dspark-markov-rank", "256"]
-EXPERT_PROFILE = "data/dsv41/profile-2.00.bin"  # in the checkout: the experts the 2.00 bpw sets route to most
-PACKED_PROFILE = "expert-profile.bin"  # its copy in the pack
-ARCH = "@ARCH@"  # where the build's arch goes in the run config's script
+PACKED_PROFILE = "expert-profile.bin"  # the copy of the build's expert profile in the pack
+# Where the build's options go in the run config's script, each as a JSON string (the option it comes from).
+SCRIPT_OPTIONS = {"@ARCH@": "arch", "@EOS@": "eos_token", "@DSPARK_CONF@": "dspark_conf", "@EXPERTS@": "routed_experts"}
 
 # The run config of a set, written (or printed, for a dry run) by Strata's own interpreter from its checkout: st_json's
-# here-document, byte for byte once the build's arch is in it (tests/unit/test_engine_strata compares it with the
-# oracle's); the model's id is the build's (engine map G12). It is the engine's input, never imported or run by the
-# package itself.
+# here-document, byte for byte once the build's arch, end-of-text token, drafter confidence floor and routed experts
+# are in it (SCRIPT_OPTIONS; tests/unit/test_engine_strata compares it with the oracle's); the model's facts are the
+# build's (engine map G12; checkpoint 4, F5). It is the engine's input, never imported or run by the package itself.
 RUN_CONFIG_SCRIPT = r"""import json, sys
 from pathlib import Path
 mode, cfg, exe, pack, ctx, name, log, port, src = sys.argv[1:]
@@ -55,8 +54,8 @@ try:
 except Exception as exc:
     sys.exit(f"the DeepSeek engine in {Path(exe).parent} does not match its package: {exc} (run --install again)")
 conf = {"exe": exe,
-        "args": ["--pack", pack, "--max-context", ctx, "--eos", "1", "--vision", "off", "--dspark", "auto", "--dspark-conf", "0.65",
-                 "--prefill-chunk", "16384", "--experts", "6"],
+        "args": ["--pack", pack, "--max-context", ctx, "--eos", @EOS@, "--vision", "off", "--dspark", "auto", "--dspark-conf", @DSPARK_CONF@,
+                 "--prefill-chunk", "16384", "--experts", @EXPERTS@],
         "env": {"DS4_ASYNC_T": "4"}, "cwd": src, "tokenizer": f"{pack}/tokenizer", "model_name": name, "arch": @ARCH@,
         "lib_dirs": dsv41_engine.lib_dirs(exe), "log": log, "port": int(port), "engine_ready_s": 3600}
 text = json.dumps(conf, indent=1)
@@ -93,7 +92,7 @@ class Pinned:
         return f"{self.sha256} {self.size} {self.name}"
 
 
-class Strata(Engine):
+class Strata(SingleNativeServer):
     """Strata v0.2.13 and its DeepSeek engine (pins: repo, tag, ref, engine_version, package_sha256, releases), one
     server on BIND:PORT."""
 
@@ -191,8 +190,14 @@ class Strata(Engine):
         """Its PID file, and ST_MARK: the run configs' folder and prefix (`$ST_DIR/spark-llm-`)."""
         return Identity(self.path("pid_file"), f"{self.folder}/spark-llm-", LABEL)
 
+    def log(self, build: Build) -> Path:
+        """The server's log, the same for every build: logs/strata-server.log."""
+        return self.ctx.paths.logs / SERVER_LOG
+
     def run_config_script(self, build: Build) -> RunConfigScript:
-        script = RUN_CONFIG_SCRIPT.replace(ARCH, json.dumps(str(build.options["arch"])))
+        script = RUN_CONFIG_SCRIPT
+        for mark, option in SCRIPT_OPTIONS.items():
+            script = script.replace(mark, json.dumps(str(build.options[option])))
         return RunConfigScript(self.ctx, python=self.python, folder=self.source, script=script, label=LABEL,
                                engine=ENGINE_PROGRAM)  # fmt: skip
 
@@ -207,12 +212,12 @@ class Strata(Engine):
 
     def context(self, build: Build) -> str:
         """start_model 1524-1527: CTX, or the model's native window (default_ctx) when CTX is not set; a whole number
-        of at most max_ctx, or `CTX=<CTX>: DeepSeek-V4.1-Flash reads at most <max> tokens`. The value every later
+        of at most max_ctx, or `CTX=<CTX>: <the build's model_title> reads at most <max> tokens`. The value every later
         reader gets (the preview, the run config, the Starting line, .active.json)."""
         settings = self.ctx.settings
         limit = self.spec.max_ctx or 0
         context = settings.ctx if settings.ctx_asked or self.spec.default_ctx is None else str(self.spec.default_ctx)
-        check_max_ctx(context, limit, f"CTX={context}: DeepSeek-V4.1-Flash reads at most {limit} tokens")
+        check_max_ctx(context, limit, f"CTX={context}: {build.options['model_title']} reads at most {limit} tokens")
         return context
 
     def need_gb(self, build: Build) -> int:
@@ -273,10 +278,8 @@ class Strata(Engine):
         if not files.is_dir(source / ".git"):
             ctx.console.say(f"Cloning Strata {tag} ({repo})")
             ctx.cmd.run(["git", "clone", "-q", "--depth", "1", "--branch", tag, repo, str(source)])
-        if files.is_dir(source / ".git"):
-            head = ctx.cmd.query(["git", "-C", str(source), "rev-parse", "HEAD"], show_stderr=True).stdout
-            if head.rstrip("\n") != ref:
-                raise SparkLlmError(f"{source} is not Strata {tag} ({ref}): move it aside and install again")
+        if files.is_dir(source / ".git") and checkout_head(ctx, source, show_stderr=True) != ref:
+            raise SparkLlmError(f"{source} is not Strata {tag} ({ref}): move it aside and install again")
         if not files.is_executable(self.python):
             ctx.console.say("Creating Strata's Python environment")
             make_venv(ctx, source / ".venv")
@@ -334,9 +337,10 @@ class Strata(Engine):
             raise SparkLlmError(f"the engine package installed no {self.exe}")
 
     def _pack(self, build: Build) -> None:
-        """st_pack: nothing when the pack's stamp is current; else the pack made again with Strata's pack tool and
-        the shipped expert profile; then (not under --dry-run) the engine must find every tensor of it (--pack-info,
-        into its log), and the stamp is written last."""
+        """st_pack: nothing when the pack's stamp is current; else the pack made again with Strata's pack tool (the
+        build's drafter settings) and the build's expert profile, which the release ships; then (not under --dry-run)
+        the engine must find every tensor of it (--pack-info, into its log), and the stamp is written last. The stamp
+        is the oracle's (st_pack_want): the drafter settings and the profile are not in it."""
         ctx = self.ctx
         pack, shared, source = self.pack_dir(build), self.shared_dir(build), self.source
         if self.pack_ok(build):
@@ -348,10 +352,10 @@ class Strata(Engine):
         ctx.cmd.run([
             "env", "-C", str(source), str(self.python), PACKER, "--model", str(self.model_dir(build)),
             "--shards", *(pinned.name for pinned in self.pinned_files(build)),
-            "--engram", reads[0], "--engram-meta", reads[1], "--dspark-gguf", reads[2], *DRAFTER_ARGS,
-            "--out", str(pack),
+            "--engram", reads[0], "--engram-meta", reads[1], "--dspark-gguf", reads[2],
+            *(str(arg) for arg in self._list(build, "drafter_args")), "--out", str(pack),
         ])  # fmt: skip
-        ctx.cmd.run(["cp", str(source / EXPERT_PROFILE), str(pack / PACKED_PROFILE)])
+        ctx.cmd.run(["cp", str(source / str(build.options["expert_profile"])), str(pack / PACKED_PROFILE)])
         if ctx.settings.dry_run:
             return
         info = ctx.paths.logs / f"strata-pack-info-{build.model}.log"
@@ -393,22 +397,16 @@ class Strata(Engine):
             f"{prepared.context} ctx)"
         )
         config = prepared.config if prepared.config is not None else self.config_path(build)
-        launch_server(ctx, self.identity(), folder=self.source, config=config, log=ctx.paths.logs / SERVER_LOG,
+        launch_server(ctx, self.identity(), folder=self.source, config=config, log=self.log(build),
                       install_hint=build.model)  # fmt: skip
         return Launch()
-
-    def check_alive(self, build: Build, launch: Launch) -> None:
-        """The server gone: the server log's tail, then the error (nothing else is left to stop)."""
-        if not NativeServer(self.ctx, self.identity()).alive():
-            log = self.ctx.paths.logs / SERVER_LOG
-            raise EngineExited(f"{LABEL} exited", lambda: show_log_tail(self.ctx, log, LOG_TAIL))
 
     def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
         """write_active's strata keys: the release's repo, ref and the checkout's head, the engine's version and
         package SHA-256, the set's first file and its last file's SHA-256, then the run config's args and env as
         st_cfg_get prints them."""
         pins = self.spec.pins
-        head = self.ctx.cmd.query(["git", "-C", str(self.source), "rev-parse", "HEAD"]).stdout.rstrip("\n")
+        head = checkout_head(self.ctx, self.source)
         files = self.pinned_files(build)
         config = self.config_path(build)
         return {
@@ -437,19 +435,9 @@ class Strata(Engine):
             return ""
         return printed(text)
 
-    def stop(self) -> None:
-        """native_stop of its server."""
-        NativeServer(self.ctx, self.identity()).stop()
-
-    def status_lines(self) -> list[str]:
-        return [NativeServer(self.ctx, self.identity()).status_line()]
-
     def owned_dirs(self) -> list[Path]:
         """status's du: ST_DIR (its sets and packs are under models/, removed with it by cleanup weights)."""
         return [self.folder]
-
-    def identities(self) -> list[Identity]:
-        return [self.identity()]
 
 
 ENGINE = Strata

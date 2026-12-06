@@ -59,6 +59,17 @@ class Containers:
         # The callers take the names as words ($(our_containers) unquoted): no empty ones, no blanks.
         return sorted({*labeled.stdout.split(), *named}, key=collation_key)
 
+    def labeled(self, name: str) -> bool:
+        """Whether container `name` carries our label (LABEL, which every container the tool starts gets): `docker
+        inspect --type container -f '{{index .Config.Labels "spark-llm"}}' <name>` prints `1`. False for a container
+        without it (another tool's, under the same name) and when there is no such container. A package check the
+        oracle does not make: vllm-myllmbox asks it before removing the kit's container after a failed run.sh
+        (listed: differences.toml, myllmbox-container-label)."""
+        key, _, value = LABEL.partition("=")
+        argv = ["docker", "inspect", "--type", "container", "-f", f'{{{{index .Config.Labels "{key}"}}}}', name]
+        result = self._ctx.cmd.query(argv)
+        return result.returncode == 0 and _captured(result.stdout) == value
+
     def running(self, name: str) -> bool:
         """Whether container `name` runs: `docker inspect --type container -f '{{.State.Running}}'` prints `true`."""
         argv = ["docker", "inspect", "--type", "container", "-f", "{{.State.Running}}", name]
@@ -152,6 +163,12 @@ class Containers:
         """`image`'s ID as a run config records it: `$(docker image inspect -f '{{.Id}}' "$IMG" 2>/dev/null || true)`,
         what it printed whatever its status, trailing newlines dropped."""
         return _captured(self._ctx.cmd.query(["docker", "image", "inspect", "-f", "{{.Id}}", image]).stdout)
+
+    def image_keys(self, image: str) -> dict[str, str]:
+        """A docker engine's first two run config keys (write_active 1574, 1577, 1591, 1595, 1599: `image=<image>`
+        and `image_id=$(docker image inspect -f '{{.Id}}' <image> 2>/dev/null || true)`): the image, then its ID
+        (image_id). Every docker engine's run_config starts with them (checkpoint 4, F4)."""
+        return {"image": image, "image_id": self.image_id(image)}
 
     def pull(self, image: str, *, if_absent: bool = False) -> None:
         """`run docker pull "$IMG"` (vllm, llamacpp). With `if_absent`, as sglang and vllm-myllmbox install theirs:

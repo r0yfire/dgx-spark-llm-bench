@@ -214,6 +214,45 @@ def test_fake_commands_run_refuses_contradictory_output_options() -> None:
     assert commands.runs == []
 
 
+def test_fake_commands_run_with_stdout_to_stderr_shows_both_streams_on_stderr() -> None:
+    # `cmd >&2` (Commands.run's stdout_to_stderr): what the program prints goes to the run's stderr, as the real
+    # adapter sends it (test_the_real_adapter_sends_a_runs_stdout_to_stderr); a plain run's go where they go
+    console = FakeConsole()
+    commands = FakeCommands(console=console)
+    commands.run_returns(["writer"], 0, stdout="said\n", stderr="warned\n", repeat=True)
+
+    commands.run(["writer"], stdout_to_stderr=True)
+    commands.run(["writer"])
+    commands.run(["writer"], quiet=Quiet.STDERR)
+
+    assert console.lines == [ConsoleLine("err", "said\n"), ConsoleLine("err", "warned\n"),
+                             ConsoleLine("out", "said\n"), ConsoleLine("err", "warned\n"),
+                             ConsoleLine("out", "said\n")]  # fmt: skip
+    assert [run.stdout_to_stderr for run in commands.runs] == [True, False, False]
+
+
+def test_stdout_to_stderr_goes_with_neither_a_log_nor_a_quiet() -> None:
+    for options in ({"log": Path("/logs/x.log")}, {"quiet": Quiet.STDOUT}, {"quiet": Quiet.STDERR}):
+        with pytest.raises(ValueError, match="stdout_to_stderr"):
+            FakeCommands().run(["x"], stdout_to_stderr=True, **options)  # type: ignore[arg-type]
+
+
+def test_the_real_adapter_sends_a_runs_stdout_to_stderr(tmp_path: Path) -> None:
+    # In a process of its own, whose stdout and stderr this test reads apart
+    import subprocess
+    import sys
+
+    child = (
+        "import sys\nfrom spark_llm.adapters import SubprocessCommands\nfrom spark_llm.environment import Environment\n"
+        "commands = SubprocessCommands(Environment({'PATH': '/usr/bin:/bin'}))\n"
+        "program = [sys.executable, '-c', 'import sys; print(\"said\"); print(\"warned\", file=sys.stderr)']\n"
+        "print('status', commands.run(program, stdout_to_stderr=True, check=False))\n"
+    )
+    ran = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=60, cwd=tmp_path)
+
+    assert (ran.stdout, sorted(ran.stderr.splitlines())) == ("status 0\n", ["said", "warned"])
+
+
 def test_fake_commands_query_and_run_are_scripted_apart() -> None:
     commands = FakeCommands()
     commands.run_returns(["docker", "ps"], 0)

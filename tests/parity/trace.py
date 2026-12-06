@@ -34,6 +34,20 @@ from tests.parity.stubs import helpers
 _ISO_TIME = re.compile(r"\b20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-6][0-9][+-][0-9]{4}\b")
 
 
+# A line `du -sh` prints for a path of the state folder (status: `<size>\t{BASE}/...`; cleanup's usage, indented by its
+# sed: `  <size>\t{BASE}...`), its placeholders already in place. Its size is the blocks the materialized tree holds,
+# which the file system decides: the same tree, written in the same order, sometimes has a folder of 5 blocks with one
+# block more, a block of its extent tree (its blocks fell in more pieces than the inode's own 4 extents hold), on
+# either side (checkpoint 4, ruling CP4-3). It is masked as {DU} on both sides; the path stays, and every file a run
+# changes is compared with its size by the tree comparison (README, "How a case runs").
+_DU_LINE = re.compile(r"^( *)[0-9]+(?:\.[0-9])?[KMGTPEZY]?(\t\{BASE\}(?:/|$))", re.MULTILINE)
+
+
+def du_sizes_masked(stdout: str) -> str:
+    """`stdout` (normalized) with the size of each du line naming a path of the state folder as {DU}."""
+    return _DU_LINE.sub(r"\1{DU}\2", stdout)
+
+
 class HarnessError(Exception):
     """The harness or a scenario is wrong (an unlisted command, a query the world cannot answer, a dummy that did
     not start): a failure even for a case that is expected to fail."""
@@ -257,7 +271,7 @@ def collect(side_name: str, side: materialize.Side, before: Mapping[str, materia
     return Result(
         side=side_name,
         records=records,
-        stdout=tokens.normalize(side.out.read_text(errors="replace")),
+        stdout=du_sizes_masked(tokens.normalize(side.out.read_text(errors="replace"))),
         stderr=tokens.normalize(side.err.read_text(errors="replace")),
         status=status,
         tree=dict(sorted(tree.items())),

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from spark_llm import app
+from spark_llm.core.engine import Engine
 from spark_llm.core.lifecycle import Lifecycle
 from spark_llm.errors import SparkLlmError
 from tests.fakes import ConsoleLine
@@ -326,3 +327,81 @@ def test_the_oracles_own_guard_comes_first() -> None:
     with pytest.raises(SparkLlmError, match=r"^refusing to delete '/home/ada': point SPARK_LLM_HOME at a folder of "
                                             r"its own$"):  # fmt: skip
         Lifecycle(m.ctx, spies(m, [])).cleanup("all")
+
+
+# ---------------------------------------------------------------- what cleanup's rm -rf may take (checkpoint 4, F1)
+
+
+def answer_usage(m: Machine) -> None:
+    """Answer cleanup's `du -sh "$BASE" "$BASE"/*` with nothing."""
+    base = str(m.ctx.paths.home)
+    contents = [str(path) for path in m.files.glob(m.ctx.paths.home, "*")] or [f"{base}/*"]
+    m.commands.answer(["du", "-sh", base, *contents], "")
+
+
+def planted(m: Machine, steps: list[str], folder: Path) -> list[Engine]:
+    """Every engine a spy, polystrata's weight_dirs() giving `folder`."""
+
+    class Planted(Spy):
+        def weight_dirs(self) -> list[Path]:
+            return [folder] if self.name == "polystrata" else []
+
+    return [Planted(m, name, steps) for name in m.ctx.registry.engines]
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize("level", ["weights", "all"])
+@pytest.mark.parametrize(
+    "folder",
+    [HOME, Path("polystrata-data"), Path("."), Path("/"), USER, HOME / "x" / "..", HOME / ".." / "other", HOME.parent,
+     Path("/srv/elsewhere"), HOME / "out" / "models", HOME / "deep" / "out" / "models"],
+    ids=["the state folder", "relative", "dot", "root", "the home", "a dot-dot part", "up and over", "its parent",
+         "elsewhere", "through a link out", "through a nested link out"],
+)  # fmt: skip
+def test_cleanup_refuses_to_remove_a_folder_not_strictly_below_the_state_folder(
+    folder: Path, level: str, dry_run: bool, steps: list[str]
+) -> None:
+    # The oracle's rm -rf names models and its engines' weight folders by hand (spark-llm.sh 1850); the package takes
+    # them from every engine's weight_dirs(), so an engine that returns the state folder, a relative path or one
+    # outside it is a bug, refused before anything is shown, asked, stopped or removed. A link inside the state
+    # folder that leads out (`out`, `deep/out`) is followed for every part but the last: rm -rf would remove what is
+    # below it.
+    m = yes_machine(dry_run=dry_run)
+    m.files.add_symlink(HOME / "out", Path("/srv"))
+    m.files.add_dir(HOME / "deep")
+    m.files.add_symlink(HOME / "deep" / "out", Path("/srv"))
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, planted(m, steps, folder)).cleanup(level)
+
+    assert str(raised.value) == (
+        f"internal: cleanup {level} would remove '{folder}', which is not a folder inside the state folder '{HOME}'"
+    )
+    assert steps == [] and m.commands.calls == [] and m.console.lines == []
+
+
+@pytest.mark.parametrize("level", ["weights", "all"])
+def test_cleanup_removes_a_weight_folder_that_is_a_link_out_of_the_state_folder(level: str, steps: list[str]) -> None:
+    # rm -rf removes a link it is given, never what it leads to (as `rm -rf "$MODELS"` does when models is a link
+    # to another disk): only the folders on the way are resolved.
+    m = yes_machine()
+    m.files.add_symlink(HOME / "models", Path("/mnt/disk/models"))
+    m.files.add_symlink(HOME / "polystrata-data", Path("/"))
+    answer_usage(m)
+
+    assert Lifecycle(m.ctx, planted(m, steps, HOME / "polystrata-data")).cleanup(level) == 0
+
+    assert [" ".join(run.argv) for run in m.commands.runs][:1] == [f"rm -rf {HOME}/models {HOME}/polystrata-data"]
+
+
+def test_cleanup_checks_against_the_state_folder_as_it_is_spelled_and_as_it_resolves(steps: list[str]) -> None:
+    # SPARK_LLM_HOME keeps a `..` part (Settings.from_env removes none): its folders are below it as written, and
+    # resolved below the folder it resolves to.
+    m = yes_machine({"SPARK_LLM_HOME": f"{USER}/x/../spark-llm"})
+    m.files.add_dir(USER / "x")
+    home = m.ctx.paths.home
+    answer_usage(m)
+
+    assert Lifecycle(m.ctx, planted(m, steps, home / "polystrata-data")).cleanup("weights") == 0
+
+    assert [" ".join(run.argv) for run in m.commands.runs] == [f"rm -rf {home}/models {home}/polystrata-data"]

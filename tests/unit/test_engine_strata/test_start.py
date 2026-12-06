@@ -169,8 +169,8 @@ def test_prepare_is_st_config(build: Build, case: str, tmp_path: Path) -> None:
     argv = [str(st_py(tmp_path)), "-B", "-", "write", str(cfg),
             *strata_json_args(tmp_path, build, ctx=ctx, port=env.get("PORT", "8000"))]  # fmt: skip
     failing = "PY_FAIL" in env
-    m.commands.answer(argv, cwd=st_src(tmp_path), input=script_of(m, build),
-                      stderr=env["PY_FAIL"] + "\n" if failing else "", returncode=1 if failing else 0)  # fmt: skip
+    m.commands.run_returns(argv, 1 if failing else 0, cwd=st_src(tmp_path), input=script_of(m, build),
+                           stderr=env["PY_FAIL"] + "\n" if failing else "")  # fmt: skip
     oracle_ctx = {"CTX": ctx}
     [(status, said)] = oracle(tmp_path, build, [f"st_config {build.model}"], {**env, **oracle_ctx})
 
@@ -247,7 +247,7 @@ def serving_machine(tmp_path: Path, build: Build) -> Machine:
     m.commands.answer(["git", "-C", str(st_src(tmp_path)), "rev-parse", "HEAD"], "abc\n", repeat=True)
     cfg = config_path(tmp_path, build)
     argv = [str(st_py(tmp_path)), "-B", "-", "write", str(cfg), *strata_json_args(tmp_path, build)]
-    m.commands.answer(argv, cwd=st_src(tmp_path), input=script_of(m, build), repeat=True)
+    m.commands.run_returns(argv, 0, cwd=st_src(tmp_path), input=script_of(m, build), repeat=True)
     conf = {"exe": str(st_exe(tmp_path)), "args": ["--pack", "p", "--experts", "6"], "env": {"DS4_ASYNC_T": "4"}}
     put(m, cfg, json.dumps(conf, indent=1) + "\n")
     return m
@@ -281,7 +281,7 @@ def test_full_verify_runs_at_every_start(build: Build, tmp_path: Path) -> None:
     write = [str(st_py(tmp_path)), "-B", "-", "write"]
     for _ in range(2):
         app.lifecycle(m.ctx).start(build.model, "strata")
-    writes = [query for query in m.commands.queries if query.argv[:4] == write]
+    writes = [run for run in m.commands.runs if run.argv[:4] == write]
     assert len(writes) == 2 and all(q.input == SCRIPT and q.cwd == st_src(tmp_path) for q in writes)
     assert 'full=(mode == "write")' in SCRIPT
 
@@ -299,7 +299,7 @@ def test_full_verify_runs_at_every_start(build: Build, tmp_path: Path) -> None:
     argv = [str(st_py(tmp_path / "f")), "-B", "-", "write", str(config_path(tmp_path / "f", build)),
             *strata_json_args(tmp_path / "f", build)]  # fmt: skip
     refusal = "the DeepSeek engine in x does not match its package: y (run --install again)\n"
-    failing.commands.answer(argv, cwd=st_src(tmp_path / "f"), input=SCRIPT, returncode=1, stderr=refusal)
+    failing.commands.run_returns(argv, 1, cwd=st_src(tmp_path / "f"), input=SCRIPT, stderr=refusal)
     with pytest.raises(SparkLlmError, match=f"^could not write the Strata run config of {build.model}$"):
         app.lifecycle(failing.ctx).start(build.model, "strata")
     assert failing.processes.stops == [] and failing.processes.alive(pid) and failing.processes.launches == []

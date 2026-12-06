@@ -12,25 +12,23 @@ from pathlib import Path
 from spark_llm.core.allowlists import native_env
 from spark_llm.core.downloads import Downloads
 from spark_llm.core.engine import (
-    Engine,
     ExtraDownload,
     Identity,
     Launch,
     NativeServer,
     Prepared,
+    SingleNativeServer,
     dflash2_drafter,
     weights_missing,
 )
-from spark_llm.core.serving import show_log_tail
-from spark_llm.errors import EngineExited, SparkLlmError
+from spark_llm.errors import SparkLlmError
 from spark_llm.ports import has_content
 from spark_llm.schema import Build
 
 LABEL = "TensorFold"
-LOG_TAIL = 40  # tail -40 of its log when it is gone
 
 
-class TensorFold(Engine):
+class TensorFold(SingleNativeServer):
     """TensorFold (pins: tarball_sha256 of the default TF_VERSION, releases), one native server on BIND:PORT."""
 
     @property
@@ -162,12 +160,6 @@ class TensorFold(Engine):
         NativeServer(ctx, self.identity()).launch(argv, env=native_env(settings.env), log=self.log(build))
         return Launch()
 
-    def check_alive(self, build: Build, launch: Launch) -> None:
-        """The server gone: its log's tail, then the error (nothing else is left to stop)."""
-        if not NativeServer(self.ctx, self.identity()).alive():
-            log = self.log(build)
-            raise EngineExited(f"{LABEL} exited", lambda: show_log_tail(self.ctx, log, LOG_TAIL))
-
     def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
         """write_active's tensorfold keys, and the drafter's repo for a build that has one."""
         config = {
@@ -182,18 +174,8 @@ class TensorFold(Engine):
             config["drafter"] = drafter.repo
         return config
 
-    def stop(self) -> None:
-        """native_stop of its server."""
-        NativeServer(self.ctx, self.identity()).stop()
-
-    def status_lines(self) -> list[str]:
-        return [NativeServer(self.ctx, self.identity()).status_line()]
-
     def owned_dirs(self) -> list[Path]:
         return [self.folder]
-
-    def identities(self) -> list[Identity]:
-        return [self.identity()]
 
 
 ENGINE = TensorFold

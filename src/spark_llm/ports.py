@@ -60,9 +60,11 @@ class Commands(Protocol):
     process group of its own) is sent it.
 
     The rule that keeps a dry run safe: a query never changes the machine (DryRunCommands passes queries through, to
-    the real program), and everything that changes it goes through `run`. The one exception is `pkill` inside
-    Processes (LinuxProcesses.stop, native_stop's signals), which checks dry run itself, as the Bash script does, and
-    gets the unwrapped commands for it (cli.real_ports). An engine never issues a changing program as a query."""
+    the real program), and everything that changes it goes through `run`, a program that writes and prints (a run
+    config writer) included: `run` sends its stdout where its stderr goes when asked (`stdout_to_stderr`, `>&2`).
+    The one exception is `pkill` inside Processes (LinuxProcesses.stop, native_stop's signals), which checks dry run
+    itself, as the Bash script does, and gets the unwrapped commands for it (cli.real_ports). An engine never issues a
+    changing program as a query."""
 
     def query(
         self,
@@ -110,6 +112,7 @@ class Commands(Protocol):
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
+        stdout_to_stderr: bool = False,
         check: bool = True,
     ) -> int:
         """Run a program that changes something, and return its exit status (Bash `run`). Under dry run it only
@@ -118,7 +121,9 @@ class Commands(Protocol):
         whose dry-run line must show its folder keeps `env -C <folder>` or `git -C <folder>` in the argv instead, as
         every `run` in the Bash script does. Output goes to the terminal less what
         `quiet` drops or, with `log`, stdout and stderr both stream to `log` (truncated, or appended with `append`).
-        `log` with a `quiet` other than NONE, or `append` without `log`, is a ValueError. Its stdin is the caller's,
+        With `stdout_to_stderr` its stdout goes where its stderr goes, the run's own stderr (`cmd >&2`: a run config
+        writer, whose caller's stdout is its result). `log` with a `quiet` other than NONE, `append` without `log`, or
+        `stdout_to_stderr` with a `log` or a `quiet` other than NONE, is a ValueError. Its stdin is the caller's,
         or the text `input`, or with `input_file` (absolute) that file (`< "$f"`: run.sh's `< /dev/null`, spark-llm.sh
         1238), opened after the log as the shell opens its redirections; one it cannot open gives status 1 and
         `<path>: <reason>` where the program's stderr goes (the log, the terminal, or nowhere under Quiet.ALL), and

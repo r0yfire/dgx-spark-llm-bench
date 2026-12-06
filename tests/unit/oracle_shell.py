@@ -49,22 +49,27 @@ def settings_block() -> str:
     return "\n".join(lines[start:end])
 
 
-def run_bash(script: str, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    """Run `script` from a file (so BASH_SOURCE is set, as when the oracle runs) with a minimal environment."""
+def run_bash(
+    script: str, env: Mapping[str, str] | None = None, *, bash: str = BASH
+) -> subprocess.CompletedProcess[str]:
+    """Run `script` from a file (so BASH_SOURCE is set, as when the oracle runs) with a minimal environment, by `bash`
+    (the first bash on PATH unless given: the integration tier names the Spark's /bin/bash)."""
     full_env = {"HOME": HOME, "PATH": os.environ["PATH"], "LC_ALL": "C", **(env or {})}
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "oracle-run.sh"
         path.write_text(script)
-        return subprocess.run([BASH, str(path)], env=full_env, capture_output=True, text=True, cwd=work, timeout=60)
+        return subprocess.run([bash, str(path)], env=full_env, capture_output=True, text=True, cwd=work, timeout=60)
 
 
-def run_oracle(body: str, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def run_oracle(
+    body: str, env: Mapping[str, str] | None = None, *, bash: str = BASH
+) -> subprocess.CompletedProcess[str]:
     """Run `body` after the oracle's definitions."""
-    return run_bash(f"{definitions()}\n{body}\n", env)
+    return run_bash(f"{definitions()}\n{body}\n", env, bash=bash)
 
 
 def oracle_calls(
-    calls: Sequence[str], env: Mapping[str, str] | None = None, prelude: str = ""
+    calls: Sequence[str], env: Mapping[str, str] | None = None, prelude: str = "", *, bash: str = BASH
 ) -> list[tuple[int, str]]:
     """Run each Bash command after the oracle's definitions (and `prelude`), all in one process: for each, its exit
     status and its output (stdout and stderr together, trailing newlines dropped, as `$(...)` gives it).
@@ -73,7 +78,7 @@ def oracle_calls(
     body = "\n".join(
         f'if out=$( {{ {call}\n}} 2>&1 ); then rc=0; else rc=$?; fi; printf "%s %s\\036" "$rc" "$out"' for call in calls
     )
-    result = run_oracle(f"{prelude}\n{body}", env)
+    result = run_oracle(f"{prelude}\n{body}", env, bash=bash)
     assert result.returncode == 0, result.stderr
     records = result.stdout.split(RECORD)
     assert records[-1] == ""
@@ -82,6 +87,29 @@ def oracle_calls(
         status, _, output = record.partition(" ")
         answers.append((int(status), output))
     assert len(answers) == len(calls)
+    return answers
+
+
+def oracle_calls_apart(
+    calls: Sequence[str], env: Mapping[str, str] | None = None, prelude: str = "", *, bash: str = BASH
+) -> list[tuple[int, str, str]]:
+    """As oracle_calls, by `bash`, with each call's stdout and stderr apart: its exit status, its stdout and its
+    stderr (each with its trailing newlines dropped, as `$(...)` gives them). bash's own messages about a call (bash
+    4.4 and later warn on stderr when a command substitution drops a NUL byte; 3.2 drops it silently) are then never
+    read as what the call printed (review of Task 20, N1)."""
+    body = "\n".join(
+        f'if out=$( {{ {call}\n}} 2>"$ERRS/{index}" ); then rc=0; else rc=$?; fi; '
+        f'printf "%s %s\\036%s\\036" "$rc" "$out" "$(cat "$ERRS/{index}")"'
+        for index, call in enumerate(calls)
+    )
+    result = run_oracle(f'ERRS=$PWD/call-stderr; mkdir "$ERRS"\n{prelude}\n{body}', env, bash=bash)
+    assert result.returncode == 0, result.stderr
+    records = result.stdout.split(RECORD)
+    assert records[-1] == "" and len(records) == 2 * len(calls) + 1
+    answers = []
+    for record, stderr in zip(records[:-1:2], records[1:-1:2], strict=True):
+        status, _, output = record.partition(" ")
+        answers.append((int(status), output, stderr))
     return answers
 
 

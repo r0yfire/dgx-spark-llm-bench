@@ -142,6 +142,30 @@ The oracle builds its native servers' markers from SPARK_LLM_HOME as written (PS
 
 Tolerated: nothing (the cases avoid it).
 
+## missing-program-message
+
+For a program the shell cannot find, bash prints its own prefix before the message: `<script>: line <n>: <program>: command not found`, or `<script>: line <n>: <path>: No such file or directory` for one run by path; the package (adapters/commands.py, _cannot_start) prints `<program>: command not found` and `<path>: No such file or directory`, status 127 on both sides after the same steps and the same output (on the Mac, without `free`, `status` ends `tests/oracle/spark-llm.sh: line 1639: free: command not found` against `free: command not found`). The same prefix is missing from the line the package prints for a program's folder that is gone (`cd: <folder>: <reason>`: a query's cwd, the run config writer's), where bash prints `<script>: line <n>: cd: <folder>: <reason>`. On the Spark it would show for any tool the oracle calls without `need` first (free, ss, pgrep, df, tar, sha256sum, an engine's interpreter whose environment is gone). Nothing is tolerated: every program a case runs is a stub or an allowed tool on the case's PATH, and one that is neither is caught by the runner's command_not_found_handle as a harness error, never a case.
+
+Tolerated: nothing (the cases avoid it).
+
+## myllmbox-container-label
+
+After a failed run.sh, the oracle's vm_start removes the container by the name the kit gives it (`docker rm -f qwen38-flash-next >/dev/null 2>&1 || true`, spark-llm.sh 1239), whoever started it; the package first asks `docker inspect --type container -f '{{index .Config.Labels "spark-llm"}}' qwen38-flash-next` and removes it only when that prints `1` (the label the recipe copy gives the container it starts), so a container the owner started by hand with the kit's own run.sh (no label, the same name: possibly why run.sh failed) is left running. The log's tail, the error and the status are the same. Nothing is tolerated: run.sh never fails in the parity world (world.py answers `./run.sh` with status 0).
+
+Tolerated: nothing (the cases avoid it).
+
+## python3-outside-package-bin
+
+The python3 the package runs for the key proxy, every `python3 -m venv` (the Hugging Face CLI's, PolyStrata's, Strata's) and `need python3` (core.pythons) is the first executable python3 in an absolute folder of PATH less the package's own bin folder (the virtual environment it runs in, as `uv run spark-llm` or an activated venv put it first on PATH), and the key proxy and `python3 -m venv` are given that reduced PATH; the oracle run from the same shell takes the first python3 on PATH (the package's environment's, there) and passes PATH unchanged. The lookup also skips a relative or empty PATH entry, which bash's `command -v python3` searches (the current folder). Nothing is tolerated: no case's PATH holds the package's bin folder (the package side runs in the test process, with the case's PATH: the stubs and the allowed tools, harness.case_env) or a relative or empty entry (GuardedCommands refuses a lookup through one).
+
+Tolerated: nothing (the cases avoid it).
+
+## active-json-key-check
+
+Before writing .active.json, the package checks that no run config field holds the API key (a bug in an engine), and refuses with `error: internal: the run config of <M> (<E>) holds the API key in <field>: .active.json is not written`, status 1, after .active is written and with the server left running; the oracle checks nothing and writes it. A key of 16 characters or more (a generated one is `sk-local-` and 32 hex digits) is looked for anywhere in a field's name or value; a shorter, hand-made key only as a whole name or value, so a key file holding `test` and a state folder whose path holds `test` (recipe_used) start as the oracle's do (core.state.ActiveState.write). Nothing is tolerated: no engine's run config holds the key, and every case's key is a generated one (harness.prepare).
+
+Tolerated: nothing (the cases avoid it).
+
 ## printed-json-value-edges
 
 The oracle's st_cfg_get (spark-llm.sh 754-760: the engine_args and engine_env of a Strata start's .active.json) and ps_engine_version (481-488: the ps_engine_version key of a PolyStrata start's) print a value of the run config or of BUILD.json with python3 into `$(...)`; the package reads the file and gives the value as that output would be (core.strata_server.read_json, printed). Two edges differ. Where the oracle's python3 runs in Python's UTF-8 mode (under the C locale; under any locale from Python 3.15, PEP 686), a lone surrogate escape \udc80-\udcff in a JSON string is printed as that one byte (surrogateescape), and .active.json then holds it as the escape it was, where the package records "" for any value UTF-8 cannot encode (what the oracle's python3 does with every other lone surrogate: print fails, and `2>/dev/null || true` hides it). And a value holding a NUL character makes bash print `warning: command substitution: ignored null byte in input` on stderr; both drop the NUL, the package silently. Nothing is tolerated: no scenario's run config or BUILD.json holds a lone surrogate escape or a NUL.
@@ -153,15 +177,3 @@ Tolerated: nothing (the cases avoid it).
 When the engine's folder is gone at the launch (PolyStrata's terminal folder, Strata's checkout), the oracle's `( cd <folder> || die "missing <folder> (run --install <M>[ --engine polystrata])"; ...)` (spark-llm.sh 540, 774) prints bash's own `<script>: line <n>: cd: <folder>: No such file or directory` on stderr before that error line, status 1; the package (core.strata_server.launch_server) prints the error line alone, with the same status and after the same steps (the key read, stop_all). Nothing is tolerated: no case reaches it (a start without the folder stops first at the missing files, the engine's environment being under that folder).
 
 Tolerated: nothing (the cases avoid it).
-
-## run-config-writer-stdout
-
-Before a real start of a PolyStrata build that runs the Strata engine, and of a Strata build, the oracle has the engine's own interpreter write the run config with its standard output sent to stderr (`ps_strata_json write ... >&2`, spark-llm.sh 493, inside `cfg=$(ps_config M)`; `st_json write ... >&2`, 751, inside `cfg=$(st_config M)`), so its exec record's stdout is the run's stderr. The Commands port has no `>&2` for a program's stdout (engine map G8, which names this way round it), so the package runs it as a query with its stderr on the terminal and its stdout captured, then shows that stdout on stderr after it ends (the scripts print nothing there in write mode: core.strata_server.RunConfigScript.write). What reaches the terminal is the same; only where that record's stdout went differs. Tolerated: the stdout field of that one record, `<folder>/.venv/bin/python -B - write ...` run from {BASE}/polystrata/terminal (PolyStrata) or {BASE}/strata-dsv41/strata-0.2.13 (Strata) with its script on stdin, in a real start only, on both sides (this entry the oracle's `stderr`, run-config-writer-stdout-package the package's `hidden`); its other fields, and every other record, are compared.
-
-Tolerated, on the bash side, only in real `start` cases: `record_fields {"argv0": "python", "cwd": "{BASE}/polystrata/terminal", "field": "stdout", "kind": "exec", "stdin": "data", "stdout": "stderr"}`; `record_fields {"argv0": "python", "cwd": "{BASE}/strata-dsv41/strata-0.2.13", "field": "stdout", "kind": "exec", "stdin": "data", "stdout": "stderr"}`.
-
-## run-config-writer-stdout-package
-
-The package's half of run-config-writer-stdout (one entry tolerates one side): the stdout field of the same record, `hidden` on the package's side (a pipe it reads), in a real start only.
-
-Tolerated, on the package side, only in real `start` cases: `record_fields {"argv0": "python", "cwd": "{BASE}/polystrata/terminal", "field": "stdout", "kind": "exec", "stdin": "data", "stdout": "hidden"}`; `record_fields {"argv0": "python", "cwd": "{BASE}/strata-dsv41/strata-0.2.13", "field": "stdout", "kind": "exec", "stdin": "data", "stdout": "hidden"}`.

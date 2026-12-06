@@ -1,7 +1,8 @@
-"""The pieces the three vLLM engines share (vllm, vllm-flash, vllm-myllmbox): the key-checking middleware every vLLM
-server here loads, the image's own PYTHONPATH kept behind it, the server's version for the run config, and the
-config.json correction of RedHatAI's NVFP4 build (spark-llm.sh vllm_auth_module 984-1035, image_pythonpath 1036-1038,
-vllm_config_fix 1045-1067, and the `vllm_version` of write_active 1576/1595/1599).
+"""The pieces the three vLLM engines share (vllm, vllm-flash, vllm-myllmbox): their base (VllmEngine, whose real
+start writes the middleware), the key-checking middleware every vLLM server here loads, the image's own PYTHONPATH kept
+behind it and the server's version for the run config (spark-llm.sh vllm_auth_module 984-1035, image_pythonpath
+1036-1038, the `vllm_version` of write_active 1576/1595/1599); and the config.json correction of RedHatAI's NVFP4
+build, which only the vllm engine uses (vllm_config_fix 1045-1067).
 
 vLLM's own key check (VLLM_API_KEY) guards only /v1, /v2, /inference and /cohere, so POST /invocations would serve
 inference without the key. The middleware below, written into the state folder, mounted read-only into the container
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.context import Ctx
+from spark_llm.core.engine import Engine, Prepared
 from spark_llm.core.serving import probe_host
 from spark_llm.errors import SparkLlmError
 from spark_llm.schema import Build
@@ -108,6 +110,18 @@ def write_auth_module(ctx: Ctx) -> None:
     ctx.files.write_text(folder / "spark_llm_auth.py", MODULE)
 
 
+class VllmEngine(Engine):
+    """A vLLM engine (vllm, vllm-flash, vllm-myllmbox): its container loads the key-checking middleware, which every
+    real start of one (re)writes before anything is stopped (spark-llm.sh 1546: `vllm|vllm-flash|vllm-myllmbox)
+    vllm_auth_module`; checkpoint 4, F4)."""
+
+    def prepare(self, build: Build, prepared: Prepared) -> Prepared:
+        """A real start's step before stop_all: (re)write the key-checking middleware the container mounts, and
+        nothing else (a recipe copy or a config fix comes after stop_all, in the launch: G14)."""
+        write_auth_module(self.ctx)
+        return prepared
+
+
 def image_pythonpath(ctx: Ctx, image: str) -> str:
     """The PYTHONPATH `image` sets, "" when it sets none (or Docker does not know the image): the first line of
     `docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}'` that starts with `PYTHONPATH=`, less that
@@ -159,7 +173,8 @@ def config_fix(ctx: Ctx, build: Build) -> Path | None:
     removed. Under --dry-run it writes and removes nothing but still returns the path, which the printed docker run
     mounts (spark-llm.sh 1046: the oracle passes $DRY to it; engine map G1). A config.json it cannot open or parse
     fails with `cannot read <path>: <reason>`, where the oracle's python3 prints a traceback (both status 1; listed:
-    differences.toml, config-fix-unreadable)."""
+    differences.toml, config-fix-unreadable). Its one caller is the vllm engine's launch (engines/vllm; vllm_start
+    1489): the plan keeps it here, beside the other vLLM pieces."""
     source = ctx.paths.models / build.folder / "config.json"
     fixed = ctx.paths.home / "vllm-config" / f"{build.model}-config.json"
     dry = ctx.settings.dry_run

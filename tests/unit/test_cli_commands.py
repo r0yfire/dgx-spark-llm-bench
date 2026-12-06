@@ -288,3 +288,95 @@ def test_an_os_error_prints_its_reason_and_path(
 
     assert cli.main(["stop"], env=ENV) == 1
     assert capsys.readouterr() == ("", f"{line}\n")
+
+
+# ---------------------------------------------------------------- Ctrl-C (checkpoint 4, F7)
+
+
+def interrupted_install(fakes: Fakes) -> None:
+    """An install of cybertiel on llamacpp whose `docker pull`, run while the lock is held, gets Ctrl-C."""
+    fakes.commands = FakeCommands(
+        files=fakes.files, console=fakes.console, which={"docker": "/usr/bin/docker", "python3": "/usr/bin/python3"}
+    )
+    fakes.files.add_file(Path("/usr/bin/python3"), mode=0o755)
+    fakes.files.add_file(HOME / "venv" / "bin" / "hf", mode=0o755)
+    fakes.commands.answer(["docker", "info"])
+    fakes.commands.answer(["df", "-BG", "--output=avail", str(HOME)], "Avail\n 900G\n")
+
+    def ctrl_c() -> None:
+        assert fakes.files.locked_by(HOME / ".bench.lock") == "us"
+        raise KeyboardInterrupt
+
+    fakes.commands.run_returns(["docker", "pull", "ghcr.io/ggml-org/llama.cpp:server-cuda13"], 0, effect=ctrl_c)
+
+
+def test_ctrl_c_ends_the_run_by_sigint_without_a_traceback_after_the_lock_is_let_go(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The oracle killed by Ctrl-C prints nothing beyond the terminal's ^C and its shell sees it killed by SIGINT; the
+    # package lets the lock go (and its children finish: Commands), then puts SIGINT's default action back and sends
+    # itself SIGINT. Here the signal is recorded, not sent (test_ctrl_c_kills_the_process_by_sigint sends it).
+    interrupted_install(fakes)
+    sent: list[bool] = []
+    monkeypatch.setattr(cli, "_raise_sigint", lambda: sent.append(True))
+
+    status = cli.main(["install", "cybertiel", "--engine", "llamacpp"], env=ENV | {"HF_TOKEN": "x"}, ports=fakes.ports)
+
+    assert status == 130 and sent == [True]  # 128 + SIGINT, where the signal did not end the process
+    assert capsys.readouterr() == ("", "")
+    assert fakes.files.locked_by(HOME / ".bench.lock") is None
+
+
+# A run of cli.main in a process of its own (the signal ends it): its console's first line gets Ctrl-C.
+INTERRUPTED = """
+import sys
+from spark_llm import cli
+from tests.fakes import FakeClock, FakeCommands, FakeConsole, FakeHttp, FakeProcesses, MemoryFiles
+
+class Console(FakeConsole):
+    def say(self, text):
+        print("partial output", end="")  # buffered: written before the process ends
+        raise KeyboardInterrupt
+
+def ports(settings):
+    files = MemoryFiles()
+    console = Console()
+    return cli.Ports(FakeCommands(files=files, console=console), files, FakeHttp(), FakeClock(), console,
+                     FakeProcesses(files=files, console=console))
+
+sys.exit(cli.main(["status"], env={"HOME": "/home/ada", "SPARK_LLM_HOME": "/home/ada/spark-llm"}, ports=ports))
+"""
+
+
+def test_ctrl_c_kills_the_process_by_sigint(tmp_path: Path) -> None:
+    # What a calling shell sees: the process killed by SIGINT (bash's `$?` is 130 and a loop it runs stops), as when
+    # Ctrl-C ends the oracle; no traceback, and what it printed until then flushed first
+    import signal
+    import subprocess
+    import sys
+
+    repo = Path(__file__).resolve().parents[2]
+    ran = subprocess.run([sys.executable, "-c", INTERRUPTED], cwd=repo, capture_output=True, text=True, timeout=60)
+
+    assert (ran.returncode, ran.stdout, ran.stderr) == (-signal.SIGINT, "partial output", "")
+
+
+# ---------------------------------------------------------------- a missing program's message (checkpoint 4, F8)
+
+
+@pytest.mark.parametrize("program", ["spark-llm-no-such-program", "/nonexistent/spark-llm-no-such-program"])
+def test_a_missing_programs_message_is_bashs_without_its_script_and_line(program: str, tmp_path: Path) -> None:
+    # bash: `<script>: line <n>: <program>: command not found` (`... <path>: No such file or directory` by path); the
+    # package: the same without bash's prefix, status 127 on both sides (listed: differences.toml,
+    # missing-program-message, which tolerates nothing)
+    from spark_llm.adapters import SubprocessCommands
+    from tests.parity import compare
+    from tests.unit.oracle_shell import run_bash
+
+    package = SubprocessCommands(Environment({"PATH": str(tmp_path)})).query([program])
+    ran = run_bash(f"{program}\n", {"PATH": str(tmp_path)})
+
+    assert (package.returncode, ran.returncode) == (127, 127)
+    assert ran.stderr.endswith(f": line 1: {package.stderr}") and not ran.stderr.startswith(package.stderr)
+    [listed] = [item for item in compare.differences() if item["id"] == "missing-program-message"]
+    assert not listed["tolerates"]

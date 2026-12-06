@@ -19,12 +19,14 @@ from spark_llm.errors import CommandFailed
 from spark_llm.ports import CommandResult, Commands, Console, Quiet
 
 
-def check_output_options(log: Path | None, append: bool, quiet: Quiet) -> None:
+def check_output_options(log: Path | None, append: bool, quiet: Quiet, stdout_to_stderr: bool = False) -> None:
     """The `run` options that contradict each other (Commands.run)."""
     if log is not None and quiet is not Quiet.NONE:
         raise ValueError("a run with a log has nothing on the terminal to quiet")
     if append and log is None:
         raise ValueError("append needs a log")
+    if stdout_to_stderr and (log is not None or quiet is not Quiet.NONE):
+        raise ValueError("stdout_to_stderr sends stdout to the terminal's stderr: not with a log or a quiet")
 
 
 def _text(data: bytes | None) -> str:
@@ -37,7 +39,8 @@ def _status(returncode: int) -> int:
 
 
 def _cannot_start(program: str, error: OSError) -> tuple[int, str]:
-    """The shell's status and message for a program it cannot start: 127 when it is not there, else 126."""
+    """The shell's status and message for a program it cannot start: 127 when it is not there, else 126. bash puts
+    its own `<script>: line <n>: ` before the message (listed: differences.toml, missing-program-message)."""
     if isinstance(error, FileNotFoundError):
         return 127, f"{program}: {'No such file or directory' if '/' in program else 'command not found'}\n"
     return 126, f"{program}: {error.strerror or error}\n"
@@ -250,9 +253,10 @@ class SubprocessCommands:
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
+        stdout_to_stderr: bool = False,
         check: bool = True,
     ) -> int:
-        check_output_options(log, append, quiet)
+        check_output_options(log, append, quiet, stdout_to_stderr)
         if input is not None and input_file is not None:
             raise ValueError("a program reads input or input_file on its stdin, not both")
         if cwd is not None and (error := _folder_error(cwd)) is not None:
@@ -263,7 +267,9 @@ class SubprocessCommands:
             open(log, "ab" if append else "wb") if log is not None else contextlib.nullcontext() as output,
             contextlib.ExitStack() as stack,
         ):
+            # `>&2`: the program's stdout on the run's own stderr (file descriptor 2, as the program inherits it)
             stdout = output if output is not None else subprocess.DEVNULL if quiet in _NO_STDOUT else None
+            stdout = 2 if stdout_to_stderr else stdout
             stderr = subprocess.STDOUT if output is not None else subprocess.DEVNULL if quiet in _NO_STDERR else None
             status, message = 0, ""
             stdin: int | None = None if input is None else subprocess.PIPE
@@ -357,9 +363,10 @@ class DryRunCommands:
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
+        stdout_to_stderr: bool = False,
         check: bool = True,
     ) -> int:
-        check_output_options(log, append, quiet)
+        check_output_options(log, append, quiet, stdout_to_stderr)
         if input is not None and input_file is not None:
             raise ValueError("a program reads input or input_file on its stdin, not both")
         # The line never shows a stdin file: no `run` of the oracle has one (run.sh's `< /dev/null` is a direct call,

@@ -19,7 +19,7 @@ from spark_llm.core import vllm
 from spark_llm.core.allowlists import recipe_env
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.containers import LABEL, Containers
-from spark_llm.core.engine import Engine, ImageRole, Launch, Prepared, check_max_ctx, weights_missing
+from spark_llm.core.engine import ImageRole, Launch, Prepared, check_max_ctx, weights_missing
 from spark_llm.core.recipes import RecipeCheckout, refuse_whitespace
 from spark_llm.core.serving import show_log_tail
 from spark_llm.errors import CommandFailed, SparkLlmError
@@ -99,7 +99,7 @@ def has_partial_files(files: Files, folder: Path) -> bool:
     return False
 
 
-class VllmMyllmbox(Engine):
+class VllmMyllmbox(vllm.VllmEngine):
     """myllmbox's kit (pins: recipe_repo, recipe_ref; its folder: paths.folder, with recipe/, models/ and cache/), its
     image (images.server, by digest), one container that run.sh names (pins.container)."""
 
@@ -227,12 +227,6 @@ class VllmMyllmbox(Engine):
         ctx.cmd.run(["mkdir", "-p", str(self.models_dir), str(self.cache_dir)])
         ctx.cmd.run(["ln", "-sfn", str(self.model_dir(build)), str(self.link(build))])
 
-    def prepare(self, build: Build, prepared: Prepared) -> Prepared:
-        """A real start's step before stop_all: (re)write the key-checking middleware the container mounts. The recipe
-        copy is written after stop_all, by the launch (G14)."""
-        vllm.write_auth_module(self.ctx)
-        return prepared
-
     def _begin(self) -> None:
         """vm_start's first check, in both modes, before its dry-run branch (1225): run.sh splits its Docker flags on
         white space, so a state folder with white space in its path (bash's class in the run's locale) is refused."""
@@ -269,7 +263,11 @@ class VllmMyllmbox(Engine):
         """vm_start in a real run, after stop_all: the white-space refusal, the recipe copy (else `could not write <cfg>
         from the recipe`), the say line, then `env -C <recipe> ./run.sh <cfg>` with its output to the log and
         /dev/null on its stdin, in the recipe scripts' environment plus the key, to its end. A failing run.sh: the
-        log's last 30 lines, the container removed (silently), `myllmbox's run.sh failed (see <log>)`."""
+        log's last 30 lines, the container removed (silently) when it carries our label, then `myllmbox's run.sh
+        failed (see <log>)`. The kit names the container (qwen38-flash-next), so one the owner started with the kit's
+        own run.sh has that name too, and run.sh may have failed on that very conflict: the oracle removes whatever
+        has the name (vm_start 1239), the package only its own (checkpoint 4, F10; listed: differences.toml,
+        myllmbox-container-label)."""
         ctx = self.ctx
         self._begin()
         copy, log, name = self.recipe_copy_path(build), self.log(build), self.container_name(build)
@@ -289,7 +287,9 @@ class VllmMyllmbox(Engine):
         env = recipe_env(ctx.settings.env, **ApiKey(ctx).env(vllm.KEY_VARIABLE))
         if ctx.cmd.run(argv, env=env, input_file=NULL, log=log, check=False) != 0:
             show_log_tail(ctx, log, RUN_TAIL)
-            Containers(ctx).remove(name, silent=True)
+            containers = Containers(ctx)
+            if containers.labeled(name):
+                containers.remove(name, silent=True)
             raise SparkLlmError(f"{OWNER}'s run.sh failed (see {log})")
         return Launch(container=name)
 
@@ -300,8 +300,7 @@ class VllmMyllmbox(Engine):
     def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
         """write_active's vllm-myllmbox keys, in the oracle's order: the image and its ID, the recipe (its commit and
         the one checked out), the copy run.sh read, and the server's /version (unwrapped where it is written)."""
-        image = self.image()
-        found = {"image": image, "image_id": Containers(self.ctx).image_id(image)}
+        found = Containers(self.ctx).image_keys(self.image())
         found |= self.recipe().run_config()
         return found | {"recipe_used": str(self.recipe_copy_path(build)), "vllm_version": vllm.server_version(self.ctx)}
 

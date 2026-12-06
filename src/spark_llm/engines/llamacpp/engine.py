@@ -105,11 +105,9 @@ class LlamaCpp(Engine):
     def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
         """write_active's llamacpp keys: the image and its ID, the GGUF it serves, the extra arguments, and
         LLAMA_ABL_MTP for a build with a separate draft model."""
-        image = self.image()
         first = first_gguf(self.ctx.files, self.model_dir(build))
         config = {
-            "image": image,
-            "image_id": Containers(self.ctx).image_id(image),
+            **Containers(self.ctx).image_keys(self.image()),
             "gguf": "" if first is None else first.name,
             "extra": self.extra(),
         }

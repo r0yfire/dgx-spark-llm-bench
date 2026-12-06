@@ -39,6 +39,7 @@ class RunCall:
     quiet: Quiet
     check: bool
     input_file: Path | None = None
+    stdout_to_stderr: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,9 @@ class FakeCommands:
 
     A stream a query shows (`show_stdout`, `show_stderr`) is left out of its result, as with the real adapter, and,
     with `console` (the FakeConsole of the test), handed to it raw (`program_output`: "out" or "err", no newline
-    added), so a test sees it in order with the run's other lines; without a console it goes nowhere."""
+    added), so a test sees it in order with the run's other lines; without a console it goes nowhere. A run without a
+    log hands it its scripted stdout ("out", or "err" with `stdout_to_stderr`), then its scripted stderr ("err"), less
+    what its `quiet` drops."""
 
     def __init__(
         self,
@@ -239,11 +242,14 @@ class FakeCommands:
         log: Path | None = None,
         append: bool = False,
         quiet: Quiet = Quiet.NONE,
+        stdout_to_stderr: bool = False,
         check: bool = True,
     ) -> int:
-        check_output_options(log, append, quiet)  # the adapter's own rules, before anything is recorded
+        check_output_options(
+            log, append, quiet, stdout_to_stderr
+        )  # the adapter's own rules, before anything is recorded
         stdin = _stdin(input, input_file)
-        self.calls.append(RunCall(list(argv), cwd, env, input, log, append, quiet, check, input_file))
+        self.calls.append(RunCall(list(argv), cwd, env, input, log, append, quiet, check, input_file, stdout_to_stderr))
         self._enter(cwd)
         before = self._open_log(log, append)
         result, effect = self._runs.take((tuple(argv), cwd, stdin)) or (CommandResult(0, "", ""), None)
@@ -251,6 +257,11 @@ class FakeCommands:
             effect()
         if self._files is not None and log is not None and result.stdout + result.stderr:
             self._files.write_text(log, before + result.stdout + result.stderr)
+        if log is None:  # the terminal, less what quiet drops; `>&2` puts stdout on stderr
+            self._show(
+                "err" if stdout_to_stderr else "out", "" if quiet in (Quiet.STDOUT, Quiet.ALL) else result.stdout
+            )
+            self._show("err", "" if quiet in (Quiet.ALL, Quiet.STDERR) else result.stderr)
         if check and result.returncode != 0:
             raise CommandFailed(list(argv), result.returncode, "", shown=True)  # the stderr went to the log
         return result.returncode

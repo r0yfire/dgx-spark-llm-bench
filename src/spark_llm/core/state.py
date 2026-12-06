@@ -48,6 +48,12 @@ def _unwrap_version(meta: dict[str, object]) -> None:
         meta["vllm_version"] = json.loads(raw)["version"]
 
 
+# The shortest key whose text is looked for inside a run config's values and names (a generated key is `sk-local-` and
+# 32 hex digits, 41 characters): a shorter, hand-made key (`test`, `4`) is part of a path, a flag or an image ID by
+# chance, and is refused only as a whole field (checkpoint 4, F2; differences.toml, active-json-key-check).
+SCANNED_KEY_LENGTH = 16
+
+
 def _holds(value: object, key: str) -> bool:
     """Whether `key` is in any text of `value`: a string, or the names and values of what it holds."""
     if isinstance(value, str):
@@ -75,8 +81,10 @@ class ActiveState:
         A run config never holds the API key: one that does, in a field's name or anywhere in its value (after the
         unwrapping), is a bug, refused with SparkLlmError (`internal: ...`, naming the field, never the value) before
         `.active.json` is written, so no `.active.json` ever holds the key; the common keys are written as they are,
-        whatever key file the user made. A start returns before this under --dry-run, so getting here then is a bug
-        too."""
+        whatever key file the user made. A key shorter than SCANNED_KEY_LENGTH is refused only as a whole field name
+        or value: inside a longer text it is a coincidence (`test` in a state folder's path), which must not fail a
+        start whose server is up. The oracle checks nothing here (differences.toml, active-json-key-check). A start
+        returns before this under --dry-run, so getting here then is a bug too."""
         ctx = self._ctx
         if ctx.settings.dry_run:
             raise SparkLlmError("internal: write_active under --dry-run")
@@ -94,8 +102,11 @@ class ActiveState:
         meta.update(config)
         _unwrap_version(meta)
         key = self._key()
+        scanned = len(key) >= SCANNED_KEY_LENGTH
         for name in config if key else ():
-            field = "a field's name" if key in name else name if _holds(meta[name], key) else None
+            in_name = key in name if scanned else key == name
+            in_value = _holds(meta[name], key) if scanned else meta[name] == key
+            field = "a field's name" if in_name else name if in_value else None
             if field is not None:
                 raise SparkLlmError(
                     f"internal: the run config of {build.model} ({build.engine}) holds the API key in {field}:"

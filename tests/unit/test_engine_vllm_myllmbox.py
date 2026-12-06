@@ -39,6 +39,7 @@ ENVLINES = "PATH=/usr/bin\nPYTHONPATH=/workspace/patches\n\n"  # the image's own
 PS_ALL = ["docker", "ps", "-a", "--format", "{{.Names}}"]
 PS_LABELED = ["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"]
 RUNNING = ["docker", "inspect", "--type", "container", "-f", "{{.State.Running}}", NAME]
+LABEL_OF = ["docker", "inspect", "--type", "container", "-f", '{{index .Config.Labels "spark-llm"}}', NAME]
 NULL = Path("/dev/null")
 # The kit's recipe.yaml as its pinned commit has it, in short: every line vm_recipe replaces exactly once, the model it
 # lists commented out, and lines it keeps.
@@ -706,13 +707,15 @@ def test_a_unicode_space_in_the_home_is_refused_in_a_utf8_locale_only(lang: str,
 # ---------------------------------------------------------------- a real start
 
 
-def real_start_machine(tmp_path: Path, env: dict[str, str] | None = None) -> tuple[Machine, str]:
+def real_start_machine(
+    tmp_path: Path, env: dict[str, str] | None = None, *, key: str | None = None
+) -> tuple[Machine, str]:
     """A machine where the build is installed, a container of ours (llm-old) runs, and the new server answers with the
-    key on BIND:PORT; with the key, on disk too (the oracle's api_key reads it)."""
+    key (`key`, else a generated one) on BIND:PORT; with the key, on disk too (the oracle's api_key reads it)."""
     m = home_machine(tmp_path, env)
     install_weights(m, tmp_path)
     install_kit(m, tmp_path)
-    key = f"sk-local-{secrets.token_hex(16)}"
+    key = key or f"sk-local-{secrets.token_hex(16)}"
     (base(tmp_path) / ".api_key").write_text(f"{key}\n")  # on disk for the oracle; mode 600 for the package
     m.files.add_file(base(tmp_path) / ".api_key", f"{key}\n", mode=0o600)
     m.commands.answer(["docker", "info"])
@@ -792,6 +795,7 @@ def test_a_real_vm_start_is_the_oracles(fails: bool, tmp_path: Path) -> None:
     m.commands.answer(["tail", "-30", str(run_log(tmp_path))], output)
     if fails:
         (base(tmp_path) / "run-fails").write_text("")
+        m.commands.answer(LABEL_OF, "1\n")  # ours: the recipe copy gives it the label (test_a_failed_run_sh_...)
     package_copy = tmp_path / "package.yaml"
 
     raised: SparkLlmError | None = None
@@ -825,6 +829,32 @@ def test_a_real_vm_start_is_the_oracles(fails: bool, tmp_path: Path) -> None:
     assert ((base(tmp_path) / "docker-rm").read_text() if fails else "") == (f"{NAME}\n" if fails else "")
 
 
+@pytest.mark.parametrize(
+    ("label", "returncode", "removed"),
+    [("1\n", 0, True), ("\n", 0, False), ("0\n", 0, False), ("", 1, False)],
+    ids=["ours", "no label", "another value", "no such container"],
+)
+def test_a_failed_run_sh_removes_the_kits_container_only_when_it_carries_our_label(
+    label: str, returncode: int, removed: bool, tmp_path: Path
+) -> None:
+    # Checkpoint 4, F10: the container is named by the kit (qwen38-flash-next), so one the owner started by hand with
+    # the kit's own run.sh has that name too; run.sh may have failed on exactly that conflict. The oracle removes it by
+    # name (vm_start 1239); the package only when `docker inspect` finds our label on it, as the recipe copy sets it
+    # (listed: differences.toml, myllmbox-container-label). The log's tail and the error are the same either way.
+    m, _ = real_start_machine(tmp_path)
+    output = "docker: Error response from daemon: Conflict. The container name is already in use\n"
+    m.commands.run_returns(run_sh_argv(tmp_path), 125, stdout=output, input_file=NULL)
+    m.commands.answer(["tail", "-30", str(run_log(tmp_path))], output)
+    m.commands.answer(LABEL_OF, label, returncode=returncode)
+
+    with pytest.raises(SparkLlmError) as raised:
+        engine(m).launch(BUILD, Prepared(m.ctx.settings.ctx, []))
+
+    assert str(raised.value) == f"myllmbox's run.sh failed (see {run_log(tmp_path)})"
+    assert [run.argv for run in m.commands.runs[1:]] == ([["docker", "rm", "-f", NAME]] if removed else [])
+    assert [query.argv for query in m.commands.queries][-2:] == [["tail", "-30", str(run_log(tmp_path))], LABEL_OF]
+
+
 def test_run_sh_never_gets_the_lock_holder_while_the_run_holds_the_lock(tmp_path: Path) -> None:
     # A start through the CLI holds the benchmark lock: the programs that get the run's own environment get
     # SPARK_LLM_LOCK_HELD (docker rm here), run.sh's allow-listed environment never does (differences.toml,
@@ -842,6 +872,26 @@ def test_run_sh_never_gets_the_lock_holder_while_the_run_holds_the_lock(tmp_path
     assert rm.env is not None and rm.env.as_dict()[HELD_VARIABLE] == str(os.getpid())
     assert run_sh.argv == run_sh_argv(tmp_path)
     assert run_sh.env is not None and HELD_VARIABLE not in run_sh.env.names()
+
+
+def test_a_short_key_inside_the_recipe_copys_path_ends_the_start_with_status_0(tmp_path: Path) -> None:
+    # The review's failing input (checkpoint 4, F2): a hand-made key file holding `test` and a state folder whose path
+    # holds it too, so recipe_used holds the key's text. The oracle writes both files and exits 0; so does the package,
+    # which scans values for a key of fewer than 16 characters only as a whole field (listed: differences.toml,
+    # active-json-key-check).
+    m, key = real_start_machine(tmp_path, key="test")
+    m.commands.run_returns(run_sh_argv(tmp_path), 0, input_file=NULL)
+    env = {"HOME": "/home/ada", "SPARK_LLM_HOME": str(base(tmp_path)), "PATH": "/usr/bin"}
+
+    def ports(settings: Settings) -> cli.Ports:
+        return cli.Ports(m.commands, m.files, m.http, m.clock, m.console, m.processes)
+
+    in_path = key in str(recipe_copy(tmp_path))  # the review's case: recipe_used holds the key's text
+    assert in_path
+    assert cli.main(["start", BUILD.model, "--engine", "vllm-myllmbox"], env=env, ports=ports) == 0
+    meta = json.loads(m.files.read_text(base(tmp_path) / ".active.json"))
+    assert meta["recipe_used"] == str(recipe_copy(tmp_path))
+    assert m.files.read_text(base(tmp_path) / ".active") == f"{BUILD.model} vllm-myllmbox 0.0.0.0\n"
 
 
 # ---------------------------------------------------------------- liveness, the run configuration, the rest

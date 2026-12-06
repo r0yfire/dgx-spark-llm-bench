@@ -67,3 +67,35 @@ required = true
 name = "arch"  # the run config's "arch"
 type = "str"
 required = true
+
+# What the Bash tool has for the model of the sets, from the build (checkpoint 4, F5): st_pack 701-706 and st_json
+# 715-729 (setup.py's dsv41_pack_cmd and dsv41_config_for for an ISTA-DAS set), start_model 1526.
+[[options]]
+name = "drafter_args"  # st_pack: pack_gguf's drafter settings that the set's files do not carry
+type = "list"
+required = true
+
+[[options]]
+name = "expert_profile"  # st_pack: the experts the set's bit rate routes to most (a checkout file, copied in the pack)
+type = "str"
+required = true
+
+[[options]]
+name = "eos_token"  # the run config's --eos: the model's end-of-text token
+type = "str"
+required = true
+
+[[options]]
+name = "dspark_conf"  # the run config's --dspark-conf: setup's confidence floor for the set's drafter
+type = "str"
+required = true
+
+[[options]]
+name = "routed_experts"  # the run config's --experts: the model's routed experts per token (num_experts_per_tok)
+type = "str"
+required = true
+
+[[options]]
+name = "model_title"  # the CTX check's message: `CTX=<CTX>: <model_title> reads at most <max_ctx> tokens`
+type = "str"
+required = true

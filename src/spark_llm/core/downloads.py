@@ -44,7 +44,8 @@ _AWK_BLANKS = re.compile(r"[ \t\n]+")  # awk's default field separator: runs of 
 
 def split_source(source: str) -> tuple[str, str]:
     """`repo@revision` as the oracle splits it: `${spec%%@*}` and `${spec#*@}` (without an `@`, both are the whole
-    text): link_or_fetch's source of a file (Strata's pinned files)."""
+    text): link_or_fetch's source of a file (Strata's pinned files). Its one caller is link_or_fetch, so the strata
+    engine (engines/strata) is the only user; the plan keeps it here with the other download pieces."""
     repo, _, revision = source.partition("@")
     return repo, revision if "@" in source else source
 
@@ -149,7 +150,7 @@ class Downloads:
         description (spark-llm.sh 617). Messages name the file by `dest`'s name. `resume` without `size` is a
         ValueError: the oracle's one resumable download is st_curl, always with the size (614-624; its other curls,
         679, 863 and 933, are plain). The plain form's callers are `release` and Strata's engine package, the `size`
-        form's link_or_fetch (Strata's Engram)."""
+        form's link_or_fetch (Strata's Engram): the strata engine (engines/strata) is the `size` form's only user."""
         if resume and size is None:
             raise ValueError(
                 "a resumable fetch is st_curl's, which needs the pinned size (spark-llm.sh 614-624; the plain curls at "
@@ -192,7 +193,8 @@ class Downloads:
         """st_ok, which hashes nothing: `<folder>/<name>`, followed through links to the file itself, is a file of
         the pinned `size` whose `.spark-llm-verified` (beside that file) holds the whole line `<sha256> <size>
         <mtime> <its name>` for its current size and modification time. Any change to either, and it is no longer
-        vouched for. Strata's missing files and link_or_fetch ask it, and verify first."""
+        vouched for. Strata's missing files and link_or_fetch ask it, and verify first: the strata engine
+        (engines/strata) is its only user, through them; the plan keeps it here with the other download pieces."""
         real = self._real_file(folder, name)
         if real is None:
             return False
@@ -209,7 +211,7 @@ class Downloads:
         real run, fail unless the file is there and has the pinned size, say `Checking <name> against its pinned
         SHA-256`, hash it with `sha256sum < <file>` and fail unless it matches (the file is kept: the message says to
         delete it); then record its line, replacing any line for the same name, and return False (Strata's
-        st_verify)."""
+        st_verify). Its one caller is the strata engine's install (engines/strata); the plan keeps it here."""
         ctx = self._ctx
         if self.verified(folder, name, sha256, size):
             return True
@@ -299,7 +301,8 @@ class Downloads:
         (`run ln -s ../<sibling>/<name> <model_dir>/<name>`) instead of a second download. Otherwise it is fetched
         from `source` (`repo@revision`): with `resume`, by curl from the Hub's resolve URL (fetch with resume: a
         file above huggingface_hub's 50 GB plain-HTTP limit), else by `hf download <repo> <name> --revision
-        <revision> --local-dir <model_dir>` (Strata's st_fetch)."""
+        <revision> --local-dir <model_dir>` (Strata's st_fetch). Its one caller is the strata engine's install
+        (engines/strata); the plan keeps it here with the other download pieces."""
         ctx = self._ctx
         target = Path(f"{model_dir}/{name}")
         if ctx.files.is_symlink(target) and not ctx.files.exists(target):

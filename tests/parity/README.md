@@ -37,7 +37,15 @@ compares the two `trace.Result`s.
 The trace record kinds (`exec`, `launch`, `http`, `sleep`) and their fields are described in `trace.py`; the record
 files' format in `stubs/helpers.py`; the world's tables in `world.py`. The tree both sides are compared on is the
 state folder, the home folder, the working folder and the run's TMPDIR. A dummy's PID and start time are masked only
-where the tools print them (`pid N`, `session N`, `-s N`, a PID file), never elsewhere. `test_harness_sides.py`
+where the tools print them (`pid N`, `session N`, `-s N`, a PID file), never elsewhere. The size `du -sh` prints for a
+path of the state folder (status's disk lines, cleanup's usage) is masked as `{DU}` on both sides
+(trace.du_sizes_masked; the path stays): it counts the blocks the file system gives the materialized tree, which are
+not the same on every run. On the Spark's ext4 the same tree, written in the same order, sometimes gets one block more
+in a folder of a few blocks: the folder's blocks fell in more pieces than the 4 extents its inode holds, so it needs a
+block of extent tree too (its size, st_size, is the same; checkpoint 4, ruling CP4-3). The sizes add nothing to the
+comparison: both sides start from the same materialized tree, du runs before cleanup changes anything and status
+changes nothing, and every file a run adds, removes or changes is compared with its size by the tree comparison
+(test_du_sizes.py shows a real tree difference still fails the case). `test_harness_sides.py`
 checks that each record kind comes out the same from both producers for the same call.
 
 ## Safety
