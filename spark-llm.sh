@@ -4,13 +4,16 @@
 # then runs the package's command for them from this checkout with its locked dependencies (uv run --frozen), so a
 # `git pull` takes effect without a reinstall. It needs uv: https://docs.astral.sh/uv/getting-started/installation/
 #
+# Models (see `--list`) run on the engines `--list` names for each, one model at a time, behind an OpenAI-compatible
+# API on :8000 (bearer key required on every inference route; checked at each start). The README describes each engine.
+#
 # Interactive menu by default. Flags for scripting:
 #   --list                                    models and the engines each one runs on
 #   --install MODEL [--engine E]              download weights + the engine (image, image build, PolyStrata build, or a Strata,
 #                                             TensorFold or veloGB10 release)
 #   --start   MODEL [--engine E]              (re)start that model; E defaults to the model's first engine
 #   --stop | --status
-#   --speed [cases]                           tokens/s of the running model (prefill + decode), see speedtest.py
+#   --speed [cases]                           tokens/s of the running model (prefill + decode), see `spark-llm speed --help`
 #   --parity                                  greedy answers to fixed prompts, to compare two engines on one model
 #   --cybench-setup                           clone + patch Cybench, pull its image
 #   --cybench-run [N]                         Cybench (unguided, 15 iterations) on the running model

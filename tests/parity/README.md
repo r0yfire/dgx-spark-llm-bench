@@ -272,6 +272,8 @@ Both tier folders must exist: a missing one fails the gate. The Mac's own test r
   a tool's version) is a `pins` tolerance: it maps only that exact value, read from the declarations, back to the
   oracle's form (`compare.resolve_pin`), and the world answers the pinned form as it answers the oracle's
   (`world._downloads`, `world._pinned_images`, and the kits' images listed by both names).
+  A message the package words differently on purpose is an `output` tolerance: one side's whole line, exactly, read
+  as the other side's (`compare._swap_line`; Task 27's `aider-model-settings-message`).
 - **The package's command line**: `Case.package_argv` maps each action to the design's `spark-llm` commands (global
   options first). The task that adds a command adjusts it if its options differ.
 

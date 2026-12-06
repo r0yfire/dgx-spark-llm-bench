@@ -4,8 +4,8 @@
 #   tools/gate.sh [--mac | --spark] [-- <extra pytest args>]
 #
 # The Mac half: uv sync --locked (fails on a stale uv.lock), ruff check, ruff format --check, mypy, the unit
-# tests with coverage, the secret scan, the oracle drift check (tests/oracle/ is the commit ORACLE_COMMIT names, and
-# origin/main has not changed those files since; never fetched).
+# tests with coverage, the secret scan, the oracle drift check (tests/oracle/ is the Bash tools at the commit
+# ORACLE_COMMIT names, and origin/main holds the same Bash tools; never fetched).
 # The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, holding the benchmark lock
 # ~/spark-llm/.bench.lock, installs the locked environment on a uv-managed CPython (the version in .python-version;
 # on the first run uv downloads it, checksum-verified, into its own Python folder, ~/.local/share/uv/python, and
@@ -199,9 +199,10 @@ mac_half() {
   step "the tests ran (tools/no_xfail.py --ran-only)" \
     "${run[@]}" python -I tools/no_xfail.py tests "$report" 0 --ran-only
   step "secret scan" "${run[@]}" python tools/secret_scan.py --literals-file "$GATE_LITERALS"
-  # Offline: tests/oracle/ against the files at ORACLE_COMMIT, and the commits origin/main already has here (fetch
-  # first to compare with GitHub's main); the repository's root holds the wrappers, never compared.
-  step "oracle drift (tests/oracle/ is ORACLE_COMMIT's, unchanged on origin/main since)" \
+  # Offline: tests/oracle/ against the files at ORACLE_COMMIT, and those against origin/main's Bash tools as origin/main
+  # already is here (fetch first to compare with GitHub's main), followed along its own commits; the wrappers are never
+  # compared.
+  step "oracle drift (tests/oracle/ is ORACLE_COMMIT's, and origin/main's Bash tools are the same)" \
     "${run[@]}" python tools/oracle_drift.py --against origin/main
 }
 

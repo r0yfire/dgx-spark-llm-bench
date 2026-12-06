@@ -32,7 +32,7 @@ class ParityMismatch(AssertionError):
 # The keys differences.toml may use (its header says what each does). A key the comparator does not read would be
 # ignored: a misspelt scope (`action` for `actions`) would widen its tolerance to every case, so loading refuses it.
 _ITEM_KEYS = frozenset({"id", "reason", "tolerates"})
-_TOLERANCE_KEYS = frozenset({"records", "record_fields", "env_names", "tree", "pins"})
+_TOLERANCE_KEYS = frozenset({"records", "record_fields", "env_names", "tree", "pins", "output"})
 _TOLERATES_KEYS = _TOLERANCE_KEYS | {"side", "actions", "dry_run"}
 _SIDES = ("bash", "package")
 
@@ -69,6 +69,15 @@ def _check(item: Mapping[str, Any]) -> None:
             resolve_pin(spec)
         except (KeyError, ValueError, TypeError) as error:
             raise ValueError(f"{where}: pins: {spec!r}: {error}") from None
+    for spec in tolerates.get("output", []):
+        if not (
+            isinstance(spec, dict)
+            and set(spec) == {"stream", "line", "other"}
+            and spec["stream"] in ("stdout", "stderr")
+            and isinstance(spec["line"], str)
+            and isinstance(spec["other"], str)
+        ):
+            raise ValueError(f"{where}: output: {spec!r}: needs a stream (stdout or stderr), its line and the other's")
 
 
 # ---------------------------------------------------------------- pins (Task 24)
@@ -262,6 +271,11 @@ def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]]
     return records, text(result.stdout), text(result.stderr), tree
 
 
+def _swap_line(text: str, line: str, other: str) -> str:
+    """`text` with every line that is exactly `line` replaced by `other` (an `output` tolerance)."""
+    return "\n".join(other if each == line else each for each in text.split("\n"))
+
+
 def _key(record: Mapping[str, object]) -> str:
     return json.dumps(record, sort_keys=True)
 
@@ -337,6 +351,11 @@ def tolerate(
                         record["env_values"] = {k: v for k, v in values.items() if not pattern.search(k)}
         for pattern in tolerates.get("tree", []):
             tree = {path: change for path, change in tree.items() if not fnmatch.fnmatchcase(path, pattern)}
+        for spec in tolerates.get("output", []):  # that side's whole line, read as the other side's
+            if spec["stream"] == "stdout":
+                stdout = _swap_line(stdout, spec["line"], spec["other"])
+            else:
+                stderr = _swap_line(stderr, spec["line"], spec["other"])
         if (_key({"r": records}), _key(tree), stdout, stderr) != before:
             applied.append(item["id"])
     kept = Result(
@@ -447,7 +466,7 @@ def differences_markdown() -> str:
         lines.append(" ".join(str(item["reason"]).split()))
         lines.append("")
         parts = []
-        for name in ("records", "record_fields", "env_names", "tree", "pins"):
+        for name in ("records", "record_fields", "env_names", "tree", "pins", "output"):
             for spec in tolerates.get(name, []):
                 parts.append(f"{name} {json.dumps(spec, sort_keys=True)}")
         if parts:

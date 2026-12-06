@@ -186,6 +186,18 @@ def flags_block() -> list[str]:
     return lines[next(i for i, line in enumerate(lines) if line.startswith("# Interactive menu by default.")) :]
 
 
+SPEEDTEST_POINTER = ", see speedtest.py"  # the oracle's pointer at the file beside it, which the root no longer has
+SPEED_HELP_POINTER = ", see `spark-llm speed --help`"
+
+
+def help_block() -> list[str]:
+    """The flags block as the wrapper's help prints it: the oracle's, its speedtest.py pointer turned to the speed
+    command's help (differences.toml, wrapper-help)."""
+    block = flags_block()
+    assert sum(SPEEDTEST_POINTER in line for line in block) == 1
+    return [line.replace(SPEEDTEST_POINTER, SPEED_HELP_POINTER) for line in block]
+
+
 def header_flags() -> set[str]:
     """Every flag the two oracles' headers document (spark-llm.sh's flags block; aider-polyglot.sh's usage lines)."""
     aider = [line for line in header(ORACLE / "aider-polyglot.sh") if line.startswith("#   aider-polyglot.sh --")]
@@ -345,7 +357,7 @@ def check_spark_row(argv: list[str], expected: list[str] | None, work: Path, bas
     if expected is HELP:
         assert (ran.status, ran.stderr, ran.uv) == (0, "", None)
         lines = ran.stdout.splitlines()
-        block = flags_block()
+        block = help_block()
         assert any(lines[i : i + len(block)] == block for i in range(len(lines))), ran.stdout
         assert ran.stdout == "".join(f"{line}\n" for line in header(SPARK))
         return

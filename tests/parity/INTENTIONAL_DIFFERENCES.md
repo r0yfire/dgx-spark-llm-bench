@@ -216,9 +216,15 @@ Tolerated: nothing (the cases avoid it).
 
 ## aider-script-name
 
-aider-polyglot.sh names itself ($0, as it was called) in three messages: `run $0 --setup first`, `no Aider sampling settings for '<model>': add them to model_settings in $0`, and `AIDER_SUBSET: no file '<name>' (here or beside $0)`, and prints its own header for an unknown or missing option. The package names its checkout's aider-polyglot.sh by its absolute path when it runs from a checkout that has one (the oracle's text when the oracle is called by that path, as in every parity case: {REPO}/aider-polyglot.sh), else its own words: `run spark-llm aider setup first`, `add them to its model file's [models.aider] table`, `(here or in <the package's aider folder>)`. A relative $0 prints relative, the package always absolute. An unknown or missing action is argparse's usage error (`error: ...`, status 2), where the oracle prints its header and exits 1; `--setup` and the other flags are the wrapper's (Task 25). Nothing is tolerated: every case runs both from the repository, the oracle by its absolute path, with an action.
+aider-polyglot.sh names itself ($0, as it was called) in two messages: `run $0 --setup first` and `AIDER_SUBSET: no file '<name>' (here or beside $0)` (a third, for a model without Aider settings, is aider-model-settings-message), and prints its own header for an unknown or missing option. The package names its checkout's aider-polyglot.sh (the wrapper, since Task 27) by its absolute path when it runs from a checkout that has one (the oracle's text when the oracle is called by that path, as in every parity case: {REPO}/aider-polyglot.sh), else its own words: `run spark-llm aider setup first`, `(here or in <the package's aider folder>)`. A relative $0 prints relative, the package always absolute. An unknown or missing action is argparse's usage error (`error: ...`, status 2), where the oracle prints its header and exits 1; `--setup` and the other flags are the wrapper's (Task 27). Nothing is tolerated: every case runs both from the repository, the oracle by its absolute path, with an action.
 
 Tolerated: nothing (the cases avoid it).
+
+## aider-model-settings-message
+
+A run on a model without Aider sampling settings: the oracle says `no Aider sampling settings for '<model>': add them to model_settings in $0`, naming its own function; the package says `... add them to its model file's [models.aider] table`, where the settings live, whether it runs from a checkout or not: the checkout's aider-polyglot.sh is the wrapper, which has no model_settings (Task 27; review of Task 27, F2). Tolerated: that one line, on the package side, in aider-run cases, for the one model a case runs without settings (deepseek41, its oracle as {REPO}/aider-polyglot.sh, as every case calls it); the whole line must match, the run and its other output are compared as they are.
+
+Tolerated, on the package side, only in `aider-run` cases: `output {"line": "\u001b[1;31merror:\u001b[0m no Aider sampling settings for 'deepseek41': add them to its model file's [models.aider] table", "other": "\u001b[1;31merror:\u001b[0m no Aider sampling settings for 'deepseek41': add them to model_settings in {REPO}/aider-polyglot.sh", "stream": "stderr"}`.
 
 ## aider-edges
 
@@ -265,5 +271,11 @@ Tolerated: nothing (the cases avoid it).
 ## menu-interrupt
 
 Ctrl-C during an action the menu runs. The oracle's menu runs each action as a child bash in the foreground (`self`, spark-llm.sh 1859-1862), with no job control and no trap: the terminal's SIGINT reaches both, and bash acts on it only once its child has ended, and only when the child died of it. A child whose program handled the SIGINT and exited, or a Cybench run, whose task timeout(1) keeps out of the terminal's process group so that the run carries on to its end (cybench-interrupt), ends normally: the menu prints its failure line (for a status other than 0) and shows itself again. The package runs each action in the menu's own process (cli._again), where a KeyboardInterrupt cannot say how the oracle's child would have ended, so Ctrl-C during any action ends the whole menu by SIGINT, as it ends any run (review of Task 26, F2). Nothing is tolerated: no case interrupts a menu.
+
+Tolerated: nothing (the cases avoid it).
+
+## wrapper-help
+
+`spark-llm.sh -h` prints the wrapper's own header, as the oracle's prints its own: a short description, the oracle's flags block with its `see speedtest.py` pointing at `spark-llm speed --help` instead (the file no longer sits beside the script), and how each flag maps to the package's command. It leaves out the oracle's table of the nine engines and their formats: `--list` names each model's engines, and the README describes them, where the next phase adds engines (review of Task 27, F3). Nothing is tolerated: no case runs a wrapper (tests/unit/test_wrappers.py checks its help).
 
 Tolerated: nothing (the cases avoid it).

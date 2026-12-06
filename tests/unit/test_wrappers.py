@@ -150,6 +150,19 @@ def test_aider_wrapper_answers_with_the_oracles_usage(argv: list[str], tmp_path:
     cases.check_aider_usage(argv, tmp_path, BASH)
 
 
+def test_the_wrappers_help_keeps_the_key_note_and_points_at_the_package(tmp_path: Path) -> None:
+    # It leaves out the oracle's engine table, listed (review of Task 27, F3): `--list` and the README name the
+    # engines, which the next phase adds to; the API key note stays, and nothing points at a file the root lacks
+    ran = cases.run_wrapper(cases.SPARK, ["-h"], tmp_path, bash=BASH)
+
+    assert "speedtest.py" not in ran.stdout
+    assert "(bearer key required on every inference route; checked at each start)" in ran.stdout
+    from tests.parity import compare
+
+    listed = {item["id"]: item for item in compare.differences()}["wrapper-help"]
+    assert not listed["tolerates"]
+
+
 # ---------------------------------------------------------------- uv
 
 

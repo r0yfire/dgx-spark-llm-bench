@@ -9,6 +9,8 @@
 #   pins           pins the package has and the oracle lacks (Task 24), package side only, each named by a build,
 #                  a setting, an image or a tool and its value read from the declarations: that exact value mapped
 #                  back to the oracle's unpinned form in argv, output and the named files (compare.resolve_pin)
+#   output         lines of that side's output read as the other side's: { stream = "stdout" or "stderr", line = that
+#                  side's whole line, other = the other side's }, the whole line equal or nothing (compare._swap_line)
 # An entry with none of them tolerates nothing: it documents a difference the cases avoid, and says how. Two optional
 # keys scope what an entry tolerates to the cases its reason names (compare.applies; without them, every case):
 #   actions        the case actions it applies to (cases.Case.actions: start, install, stop, aider-run, ...; a menu
@@ -463,16 +465,32 @@ tolerated: no case interrupts a run."""
 
 [[difference]]
 id = "aider-script-name"
-reason = """aider-polyglot.sh names itself ($0, as it was called) in three messages: `run $0 --setup first`, `no Aider \
-sampling settings for '<model>': add them to model_settings in $0`, and `AIDER_SUBSET: no file '<name>' (here or \
-beside $0)`, and prints its own header for an unknown or missing option. The package names its checkout's \
-aider-polyglot.sh by its absolute path when it runs from a checkout that has one (the oracle's text when the oracle is \
-called by that path, as in every parity case: {REPO}/aider-polyglot.sh), else its own words: `run spark-llm aider setup \
-first`, `add them to its model file's [models.aider] table`, `(here or in <the package's aider folder>)`. A relative $0 \
+reason = """aider-polyglot.sh names itself ($0, as it was called) in two messages: `run $0 --setup first` and \
+`AIDER_SUBSET: no file '<name>' (here or beside $0)` (a third, for a model without Aider settings, is \
+aider-model-settings-message), and prints its own header for an unknown or missing option. The package names its \
+checkout's aider-polyglot.sh (the wrapper, since Task 27) by its absolute path when it runs from a checkout that has \
+one (the oracle's text when the oracle is called by that path, as in every parity case: {REPO}/aider-polyglot.sh), \
+else its own words: `run spark-llm aider setup first`, `(here or in <the package's aider folder>)`. A relative $0 \
 prints relative, the package always absolute. An unknown or missing action is argparse's usage error (`error: ...`, \
-status 2), where the oracle prints its header and exits 1; `--setup` and the other flags are the wrapper's (Task 25). \
+status 2), where the oracle prints its header and exits 1; `--setup` and the other flags are the wrapper's (Task 27). \
 Nothing is tolerated: every case runs both from the repository, the oracle by its absolute path, with an action."""
 [difference.tolerates]
+
+[[difference]]
+id = "aider-model-settings-message"
+reason = """A run on a model without Aider sampling settings: the oracle says `no Aider sampling settings for \
+'<model>': add them to model_settings in $0`, naming its own function; the package says `... add them to its model \
+file's [models.aider] table`, where the settings live, whether it runs from a checkout or not: the checkout's \
+aider-polyglot.sh is the wrapper, which has no model_settings (Task 27; review of Task 27, F2). Tolerated: that one \
+line, on the package side, in aider-run cases, for the one model a case runs without settings (deepseek41, its \
+oracle as {REPO}/aider-polyglot.sh, as every case calls it); the whole line must match, the run and its other output \
+are compared as they are."""
+[difference.tolerates]
+side = "package"
+actions = ["aider-run"]
+output = [
+    { stream = "stderr", line = "\u001b[1;31merror:\u001b[0m no Aider sampling settings for 'deepseek41': add them to its model file's [models.aider] table", other = "\u001b[1;31merror:\u001b[0m no Aider sampling settings for 'deepseek41': add them to model_settings in {REPO}/aider-polyglot.sh" },
+]
 
 [[difference]]
 id = "aider-edges"
@@ -607,4 +625,14 @@ run carries on to its end (cybench-interrupt), ends normally: the menu prints it
 than 0) and shows itself again. The package runs each action in the menu's own process (cli._again), where a \
 KeyboardInterrupt cannot say how the oracle's child would have ended, so Ctrl-C during any action ends the whole \
 menu by SIGINT, as it ends any run (review of Task 26, F2). Nothing is tolerated: no case interrupts a menu."""
+[difference.tolerates]
+
+[[difference]]
+id = "wrapper-help"
+reason = """`spark-llm.sh -h` prints the wrapper's own header, as the oracle's prints its own: a short description, \
+the oracle's flags block with its `see speedtest.py` pointing at `spark-llm speed --help` instead (the file no \
+longer sits beside the script), and how each flag maps to the package's command. It leaves out the oracle's table of the \
+nine engines and their formats: `--list` names each model's engines, and the README describes them, where the next \
+phase adds engines (review of Task 27, F3). Nothing is tolerated: no case runs a wrapper (tests/unit/test_wrappers.py \
+checks its help)."""
 [difference.tolerates]

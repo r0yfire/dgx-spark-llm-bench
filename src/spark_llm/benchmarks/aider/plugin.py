@@ -12,9 +12,11 @@ benchmark.log, elapsed_s, stats.txt, total_time.txt, .done) are the oracle's, so
 the other's runs.
 
 Its printed lines are the oracle's own (`==>` in blue, `error:` in red: aider-polyglot.sh's say and die, not
-spark-llm.sh's). Where the oracle names itself ($0: `run $0 --setup first`, `add them to model_settings in $0`, `here
-or beside $0`), the package names its checkout's aider-polyglot.sh when it runs from a checkout that has one, the
-same text as the oracle's called by that path, else its own command (differences.toml, aider-script-name).
+spark-llm.sh's). Where the oracle names itself ($0: `run $0 --setup first`, `here or beside $0`), the package names its
+checkout's aider-polyglot.sh (the wrapper) when it runs from a checkout that has one, the same text as the oracle's
+called by that path, else its own command (differences.toml, aider-script-name). For a model without Aider settings
+the oracle names its own function (`add them to model_settings in $0`), which the wrapper does not have: the package
+names the model file's table (differences.toml, aider-model-settings-message).
 
 Setup, run and the toolchain check hold the benchmark lock (new: differences.toml, bench-lock), taken no earlier than
 the oracle first makes the state folder: setup once it made aider-bench/, the run before .active is read when the
@@ -46,6 +48,9 @@ SUBSET = HERE / "aider-subset-60.txt"  # the package's copy of the oracle's subs
 # The checkout's aider-polyglot.sh when the package runs from a checkout: the oracle's $0 and SCRIPT_DIR, beside which
 # AIDER_SUBSET is looked for.
 SCRIPT = CHECKOUT / "aider-polyglot.sh"
+# Where a model's Aider settings are added, as the refusal for a model without them says it (the oracle: `model_settings
+# in $0`, a function of its own)
+MODEL_SETTINGS_WHERE = "its model file's [models.aider] table"
 SAY = "\033[1;34m==>\033[0m "  # aider-polyglot.sh's say
 ERROR = "\033[1;31merror:\033[0m "  # and its die, on stderr, status 1
 WORK = "aider-bench"  # WORK="$BASE/aider-bench": the Aider checkout (mounted at /aider) and the exercises
@@ -288,11 +293,11 @@ class Aider(Benchmark):
         try:
             check_run_settings(thinking=thinking, effort=effort, max_tokens=max_tokens)
             found = ctx.registry.models.get(model)
-            script = self._checkout_script()
-            where = f"model_settings in {script}" if script else "its model file's [models.aider] table"
+            # where the settings live, run from a checkout or not: its aider-polyglot.sh is a wrapper with no
+            # model_settings (differences.toml, aider-model-settings-message)
             text = model_settings(
                 None if found is None else found.aider, model, served, thinking=thinking, effort=effort,
-                max_tokens=max_tokens, edit_format=edit_format, where=where,
+                max_tokens=max_tokens, edit_format=edit_format, where=MODEL_SETTINGS_WHERE,
             )  # fmt: skip
         except Refused as refused:
             self._die(str(refused))

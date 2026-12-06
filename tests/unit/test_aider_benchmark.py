@@ -569,7 +569,10 @@ def test_a_failing_benchmark_ends_with_its_status_after_the_report() -> None:
         ("no-address", "cannot tell this host's LAN address"),
         ("down", f"the model server does not answer at http://{HOSTIP}:8000/v1"),
         ("subset-and-n", "AIDER_SUBSET already chooses the exercises: drop AIDER_KEYWORDS, AIDER_LANGUAGES and N"),
-        ("no-settings", f"no Aider sampling settings for 'deepseek41': add them to model_settings in {SCRIPT}"),
+        # the checkout's aider-polyglot.sh is the wrapper, which has no model_settings: the model file's table, where
+        # the settings live (differences.toml, aider-model-settings-message; review of Task 27, F2)
+        ("no-settings",
+         "no Aider sampling settings for 'deepseek41': add them to its model file's [models.aider] table"),
     ],
 )  # fmt: skip
 def test_run_refusals_are_the_oracles(change: str, message: str) -> None:
@@ -870,3 +873,63 @@ def test_the_run_folder_files_get_the_oracles_modes() -> None:
 
     for name, mode in (("run.json", 0o644), ("elapsed_s", 0o644), ("total_time.txt", 0o644)):
         assert stat.S_IMODE(m.files.mode(out / name)) == mode, name
+
+
+# The parity case of a model without Aider settings (cases.py: aider-run on deepseek41): the one line the package words
+# differently, as the oracle says it and as the package does.
+NO_SETTINGS_ORACLE = (
+    f"{ERROR}no Aider sampling settings for 'deepseek41': add them to model_settings in {{REPO}}/aider-polyglot.sh"
+)
+NO_SETTINGS_PACKAGE = (
+    f"{ERROR}no Aider sampling settings for 'deepseek41': add them to its model file's [models.aider] table"
+)
+
+
+def test_the_model_settings_message_is_tolerated_only_as_that_line_of_an_aider_run() -> None:
+    from tests.parity import trace
+
+    entry = {item["id"]: item for item in compare.differences()}["aider-model-settings-message"]
+    assert (entry["tolerates"]["side"], entry["tolerates"]["actions"]) == ("package", ["aider-run"])
+    run = cases.Case(scenario="installed", action="aider-run", args=("2",))
+
+    def results(package_line: str, *, before: str = "") -> tuple[trace.Result, trace.Result]:
+        bash = trace.Result("bash", [], "", f"{before}{NO_SETTINGS_ORACLE}\n", 1)
+        return bash, trace.Result("package", [], "", f"{before}{package_line}\n", 1)
+
+    tolerated = compare.compare(*results(NO_SETTINGS_PACKAGE), case=run)
+    assert tolerated.ok and tolerated.applied == ["aider-model-settings-message"]
+    # another action, the line inside another, or another model's line: still a difference
+    assert not compare.compare(
+        *results(NO_SETTINGS_PACKAGE), case=cases.Case(scenario="installed", action="aider-setup")
+    ).ok
+    assert not compare.compare(*results(f"x{NO_SETTINGS_PACKAGE}"), case=run).ok
+    assert not compare.compare(*results(NO_SETTINGS_PACKAGE.replace("deepseek41", "qwen27b")), case=run).ok
+    assert compare.compare(*results(NO_SETTINGS_PACKAGE, before="first\n"), case=run).ok
+
+
+def test_the_package_says_the_model_settings_line_the_difference_names() -> None:
+    # the text the difference maps is the plugin's own: a model without settings, run from a checkout with its wrapper
+    m = serving("deepseek41", "strata", "DeepSeek-V4.1-Flash-1017", "0.0.0.0",
+                meta=active_json("deepseek41", "strata", "DeepSeek-V4.1-Flash-1017", "0.0.0.0"))  # fmt: skip
+    m.files.add_file(SCRIPT, "#!/bin/bash\n")
+
+    with pytest.raises(Reported):
+        aider(m).run(["2"])
+
+    assert m.console.texts("warn") == [NO_SETTINGS_PACKAGE]
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"stream": "stdin", "line": "a", "other": "b"},
+        {"stream": "stderr", "line": "a"},
+        {"stream": "stderr", "line": "a", "other": 1},
+        {"stream": "stderr", "line": "a", "other": "b", "lines": "c"},
+    ],
+)
+def test_an_output_tolerance_must_name_its_stream_and_both_lines(spec: dict[str, object]) -> None:
+    item = {"id": "x", "reason": "x", "tolerates": {"side": "package", "output": [spec]}}
+
+    with pytest.raises(ValueError, match="output"):
+        compare._check(item)
