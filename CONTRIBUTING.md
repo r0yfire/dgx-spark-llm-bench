@@ -22,9 +22,12 @@ Write the test first, watch it fail, then write the code. Everything that touche
 | `tests/unit/` | the logic, against the fakes | anywhere, in seconds |
 | `tests/integration/` | the real adapters against local stand-ins: a fake OpenAI-compatible server, a dummy native process, a small container, local HTTP servers | the Spark (it needs Linux and Docker) |
 | `tests/parity/` | the package and the Bash tool run the same cases, and their traces must match ([tests/parity/README.md](tests/parity/README.md)) | the Spark, inside an OS sandbox |
+| `tests/spark/` | the real installation: every build's lifecycle, what it exposes, where the key goes ([below](#the-spark-tier)) | the Spark, by hand, with nothing serving; never in the gate |
 | `tests/oracle/` | not tests: the Bash tool, byte for byte, which the parity tests run | |
 
 No test in the integration or parity tiers may be marked to fail or skip; the gate checks it.
+
+`tests/unit/sse/` holds streamed chat responses for `speedtest.py`'s rate tests. Each `<name>.json` there names its stream (`<name>.sse`) and is a recording, replayed through `speedtest.py` by `tests/unit/test_recorded_sse.py`, which must give the record `speedtest.py` computed when it was recorded. A new one is recorded on the Spark from a serving build (`tests/unit/sse_recording.py` shows how) and comes into the repository only through the secret scan.
 
 ## The gate
 
@@ -39,6 +42,22 @@ tools/gate.sh --help            # what it runs, and its settings
 
 The Mac half runs `uv sync --locked`, ruff, ruff's format check, mypy, the unit tests, the secret scan, the docs checks and the oracle drift check. The Spark half copies the working tree to the Spark and runs the integration and parity tiers there, holding the benchmark lock. `SPARK_LLM_GATE_SSH_OPTS` passes ssh options, and `SPARK_LLM_GATE_LITERALS_FILE` names a file of secret values the scan must not find.
 
+## The Spark tier
+
+`tests/spark/` checks the real installation on the Spark: every build's install (nothing downloaded), start, the harness's own key probes, status and stop, with nothing left running (`test_lifecycle.py`); what each server listens on, and that the LAN address refuses every probe without the key (`test_exposure.py`); and that canary credentials and the key reach no server's environment, command line or log, nor any file of the state folder (`test_no_key_leaks.py`). It starts and stops every model, so it runs only by hand, with the owner's OK, while nothing serves and no benchmark runs. The gate never selects it: pyproject's `addopts` leaves out the `spark` marker, and it is skipped unless `SPARK_LLM_SPARK_TESTS=1`.
+
+```bash
+# on the Spark, in the checkout under test, after uv sync
+SPARK_LLM_SPARK_TESTS=1 uv run pytest -m spark tests/spark -v
+SPARK_LLM_SPARK_TESTS=1 SPARK_LLM_SPARK_BUILDS=cybertiel:llamacpp uv run pytest -m spark tests/spark   # one build
+```
+
+- It refuses to begin while anything runs (an engine or proxy process, one of our containers, PORT, VG_PORT or SG_PORT in use, a PID file), so it never stops a server it did not start, and at its end it stops what it started.
+- It runs the package as a program, on the state folder and ports the environment names (the tool's defaults), with fresh canary values for `HF_TOKEN`, `OPENAI_API_KEY` and `CC`. It never takes the benchmark lock itself and never signals a process: only `spark-llm stop` stops a server.
+- Its settings: `SPARK_LLM_SPARK_CLI` (the package's command; default this interpreter's `-m spark_llm`), `SPARK_LLM_SPARK_BUILDS` (`model:engine`, comma-separated), `SPARK_LLM_SPARK_LAN` (the address the exposure probes use; default the source of the default route), `SPARK_LLM_SPARK_RX_LIMIT_MB` (what an install may receive, 256), `SPARK_LLM_SPARK_SCAN_LIMIT_MB` (files above it are listed, not read, 256), `SPARK_LLM_SPARK_MEM_TOLERANCE_GIB` (4) and `SPARK_LLM_SPARK_STOP_WAIT` (seconds a stop may take to leave nothing running, 180).
+- A new test there takes its place in `tests/spark/session.py` (`STEPS`, `LOOPBACK_STEP` or `FINAL`); one without a place is refused. Its pure logic gets unit tests with made-up machine output (`tests/unit/test_spark_observe.py`, `tests/unit/test_spark_session.py`).
+- Never pass `-l` (`--showlocals`): it prints every local of a failing test, the key included.
+
 ## Style
 
 - ruff (lint and format, lines of 120), and mypy in strict mode on `src/`.
@@ -52,7 +71,12 @@ The Mac half runs `uv sync --locked`, ruff, ruff's format check, mypy, the unit 
 The README says what the tool is, its results and how to start; everything else is under `docs/`. Write in US English, in short, plain sentences, with no em dashes. The gate checks three things:
 
 - `tools/check_links.py`: every link inside the repository leads to a file, folder or heading that exists.
-- `tools/readme_numbers.py`, on the README at `tests/oracle/ORACLE_COMMIT` (the Bash tool's results). Its `## Results` section is in the README's Results section (its old headings at any level, and the README's Summary) and in `docs/results.md`, line for line: every line there is one of its lines, with only white space, heading levels and link targets inside the repository normalized, but for the few lines of the new text's own the tool names, none with a number. Its results tables are whole in `docs/results.md`, and the README's tables there are a selection of one, row for row. Elsewhere, each of its table rows is a row of `README.md` or `docs/`, cell by cell, and a copy of one of its tables keeps that table's rows; each of its sentences that holds a number is on one line, with every number and the words on each side of it. Measured results are never recomputed or edited; new results go beside them, with how they were measured. A row or line changed on purpose is listed in the tool, with the reason.
+- `tools/readme_numbers.py`, on the README at `tests/oracle/ORACLE_COMMIT` (the Bash tool's results). It reads tables as GitHub renders them, inside blockquotes and alerts too, and a row's first cell as GitHub shows it: escapes and entities decoded, formatting and links dropped.
+  - The results: its `## Results` section is in the README's Results section (its old headings at any level, and the README's Summary) and in `docs/results.md`, line for line and in the old order. Every line there is one of its lines, with only white space, heading levels and link targets inside the repository normalized, but for the few lines of the new text's own that the tool names (`NEW_RESULTS_LINES`), none with a number. Its results tables are whole in `docs/results.md`. The README's results hold only the summary's tables, and under each caption `SUMMARY` pins the rows by their line numbers in the old README: the old table's header, then the rows chosen.
+  - Elsewhere, each of its table rows is a row of `README.md` or `docs/`, cell by cell. A row whose first cell names an old result (a build, a task) is held to that old row, under that row's table's header; any other row with an old row's first cell and width is one of the old rows. Each of its sentences that holds a number is on one line, with every number and the words on each side of it.
+  - Measured results are never recomputed or edited. A row or line changed on purpose is listed in the tool (`CHANGED_ROWS`, `UNCHANGED_EXCEPT`), with the reason.
+  - A new measurement goes beside the old ones, with how it was measured, and names its build apart from the old rows, as the old README's "(earlier)" rows do: a row named exactly like an old result is held to that row.
+  - A new `ORACLE_COMMIT` whose README moved its lines means updating `SUMMARY` in the tool: its numbers are line numbers of the README at `ORACLE_COMMIT`.
 - `grep -rn` finds no em dash in `README.md`, `docs`, `CONTRIBUTING.md` or `CHANGELOG.md`.
 
 Each claim in [docs/security.md](docs/security.md) names the test or gate check that proves it. A change to what it describes changes that page and its test together.
@@ -72,5 +96,5 @@ Until this package's pull request merges, the Bash tool is still the tool on `ma
 2. In the same commit, copy the Bash tools as `main` has them at the commit the check names into `tests/oracle/` (`git show <commit>:<file> > tests/oracle/<file>`, for each of `spark-llm.sh`, `aider-polyglot.sh`, `auth-proxy.py`, `speedtest.py` and `aider-subset-60.txt`), and write that commit's full hash into `tests/oracle/ORACLE_COMMIT`. Keep the scripts' executable bit.
 3. A fix to `speedtest.py`, `auth-proxy.py` or `aider-subset-60.txt` goes into the package's copy too: tests check that each copy is the oracle's, byte for byte.
 4. Check that the oracle's `python3 -` and `python3 -c` programs still open no socket and write only under `$BASE`, `$HOME` or `TMPDIR`: the parity tier runs them for real on the Spark.
-5. If `main`'s README changed (new results, say), bring the change into `README.md` or `docs/`: `tools/readme_numbers.py` reads the README at the new `ORACLE_COMMIT`.
+5. If `main`'s README changed (new results, say), bring the change into `README.md` or `docs/`: `tools/readme_numbers.py` reads the README at the new `ORACLE_COMMIT`. Update `SUMMARY` in the tool when the lines it names moved.
 6. Run the gate, both halves.

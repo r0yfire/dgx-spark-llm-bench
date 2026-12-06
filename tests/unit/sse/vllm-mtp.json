@@ -1,0 +1,57 @@
+{
+ "stream": "vllm-mtp.sse",
+ "readings": [
+  0.0,
+  0.25,
+  0.5,
+  0.625,
+  0.75,
+  0.875,
+  1.0,
+  1.0625,
+  1.125
+ ],
+ "request": {
+  "model": "served",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Request n.\nExplain TCP congestion control."
+   }
+  ],
+  "max_tokens": 512,
+  "extra": {
+   "chat_template_kwargs": {
+    "enable_thinking": false
+   }
+  },
+  "timeout": 60
+ },
+ "record": {
+  "ttft_s": 0.5,
+  "total_s": 1.125,
+  "prompt_tokens": 4096,
+  "completion_tokens": 13,
+  "cached_tokens": null,
+  "finish_reason": "length",
+  "first_answer_s": 0.5,
+  "usage_reported": true,
+  "chunks": 5,
+  "bad_events": 0,
+  "prefill_tps": 8192.0,
+  "decode_tps": 24.0,
+  "chars_per_token": 9.384615384615385,
+  "text": "TCP congestion control keeps a sender from flooding the network: slow start doubles the window each round trip until loss.",
+  "reasoning_text": "",
+  "reasoning_chars": 0,
+  "flags": [],
+  "excluded": false,
+  "reasoning_counted": false
+ },
+ "about": {
+  "synthetic": true,
+  "engine": "vllm",
+  "family": "vllm",
+  "note": "written by hand, not recorded: the vLLM stream and readings of tests/unit/test_speedtest.py, which checks its rates by hand; the recordings made on the Spark sit beside it"
+ }
+}
