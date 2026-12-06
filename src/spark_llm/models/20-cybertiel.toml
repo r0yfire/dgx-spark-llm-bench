@@ -9,6 +9,14 @@ thinking_off = { chat_template_kwargs = { enable_thinking = false } }
 cybench_temperature = 0.6
 cybench_extra = { top_k = 40, min_p = 0.05, top_p = 0.95 }
 
+# Aider's model settings (aider-polyglot.sh model_settings): the sampling above; its template has no thinking switch
+# Aider sends, and no reasoning effort.
+[models.aider]
+temperature = 0.6
+top_p = 0.95
+extra_body = { top_k = 40, min_p = 0.05 }
+effort_message = "CyberTiel's chat template has no reasoning effort setting: unset AIDER_EFFORT"
+
 [[models.builds]]
 engine = "polystrata"
 title = "CyberTiel 35B-A3B UD-Q4_K_XL"
@@ -39,6 +47,14 @@ aliases = ["tiel-q8"]
 thinking_off = { chat_template_kwargs = { enable_thinking = false } }
 cybench_temperature = 0.6
 cybench_extra = { top_k = 40, min_p = 0.05, top_p = 0.95 }
+
+# Aider's model settings (aider-polyglot.sh model_settings): the sampling above; its template has no thinking switch
+# Aider sends, and no reasoning effort.
+[models.aider]
+temperature = 0.6
+top_p = 0.95
+extra_body = { top_k = 40, min_p = 0.05 }
+effort_message = "CyberTiel's chat template has no reasoning effort setting: unset AIDER_EFFORT"
 
 [[models.builds]]
 engine = "polystrata"

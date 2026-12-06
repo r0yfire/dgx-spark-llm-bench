@@ -1,7 +1,11 @@
 """Bash's word splitting and pathname expansion, as the Bash script applies them to an unquoted expansion
 (`${LLAMA_EXTRA:-${TIEL_EXTRA:-}}`, `${VG_EXTRA:-}`): the words an engine (and, later, a benchmark: CYBENCH and
 Aider extras) passes on from a variable's text. Shell semantics, not the engine contract (core.engine), which uses
-it through Engine.words."""
+it through Engine.words.
+
+Also the other shell semantics the engines and benchmarks share, each spelled once (review of Task 22, F3): how the
+Bash script's tools take a program's output as lines (`lines`), how an unquoted `$(...)` splits it into words without
+globbing (`words`), and how test(1) reads an integer operand (`bash_integer`)."""
 
 import re
 from pathlib import Path
@@ -15,11 +19,33 @@ _SLASHES = re.compile(r"(/+)")
 # What fnmatch cannot read as bash does in a pattern: a character class inside brackets, and a backslash (an escape in
 # bash's pattern). A word holding one with a wildcard is refused rather than globbed differently.
 _UNMATCHABLE = re.compile(r"\[:[A-Za-z]+:\]|\\")
+# What test(1) takes as an integer operand (bash's legal_number): white space before it (C's isspace), a sign, decimal
+# digits, then spaces and tabs only, in a 64-bit signed integer.
+_BASH_INTEGER = re.compile(r"[ \t\n\v\f\r]*([+-]?[0-9]+)[ \t]*")
+_INT64 = range(-(2**63), 2**63)
 
 
-def _words(text: str) -> list[str]:
-    """`text` split as the default IFS splits an unquoted expansion: on runs of spaces, tabs and newlines."""
+def lines(text: str) -> list[str]:
+    """A program's output as the Bash script's line readers take it (sed, grep, `while read`): split at newlines, a
+    last line without one included; no lines for no output."""
+    return text.removesuffix("\n").split("\n") if text else []
+
+
+def words(text: str) -> list[str]:
+    """`text` split as the default IFS splits an unquoted expansion (`$(...)`, `$VAR`): on runs of spaces, tabs and
+    newlines, no word empty. Nothing is globbed: for names that hold no wildcard (Docker's names and IDs, paths the
+    tool made), or where shell_words globs them."""
     return [word for word in _IFS.split(text) if word]
+
+
+def bash_integer(text: str) -> int | None:
+    """`text` as bash's test reads an integer operand (`[ "$n" -gt 0 ]`, `[ $i -le "$n" ]`), or None where test says
+    `integer expression expected` (not one of its integers, or past its 64 bits)."""
+    match = _BASH_INTEGER.fullmatch(text)
+    if match is None:
+        return None
+    value = int(match.group(1))
+    return value if value in _INT64 else None
 
 
 def _check(word: str) -> None:
@@ -32,7 +58,7 @@ def check_words(text: str) -> None:
     """Refuse `text` when shell_words would (a word with a wildcard and a character class or a backslash), from the
     text alone: nothing is globbed or read. A start checks its engine's *_EXTRA text with it before anything is
     stopped (core.lifecycle), so a word that cannot be passed on never takes the serving model down."""
-    for word in _words(text):
+    for word in words(text):
         _check(word)
 
 
@@ -43,15 +69,15 @@ def shell_words(ctx: Ctx, text: str) -> list[str]:
     names nothing stays as it is. Quotes and braces in the text are plain characters, as in an expansion's words (no
     brace expansion after a parameter expansion). A word with a wildcard and a character class or a backslash is
     refused rather than globbed differently (check_words; listed: differences.toml, extra-word-class-or-backslash)."""
-    words: list[str] = []
-    for word in _words(text):
+    found_words: list[str] = []
+    for word in words(text):
         if not has_magic(word):
-            words.append(word)
+            found_words.append(word)
             continue
         _check(word)
         found = _glob(ctx, word)
-        words += sorted(found, key=collation_key) if found else [word]
-    return words
+        found_words += sorted(found, key=collation_key) if found else [word]
+    return found_words
 
 
 def _glob(ctx: Ctx, word: str) -> list[str]:

@@ -1,0 +1,98 @@
+"""tools/no_xfail.py: the gate's guard that no test of the Spark tiers (tests/parity, tests/integration) is expected to
+fail or skipped (design, Test-first item 8: "no test in the parity or integration tiers may be marked expected-to-fail
+or skipped; the gate checks it"), a tier whose every module skipped at import (pytest's status 5) included. Fed the
+JUnit reports pytest itself writes for a clean run, an xfail, a skip and a tier skipped whole."""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / "tools" / "no_xfail.py"
+GATE = ROOT / "tools" / "gate.sh"
+
+CLEAN = "def test_a():\n    pass\n\ndef test_b():\n    assert 1 + 1 == 2\n"
+XFAIL = (
+    "import pytest\n\n@pytest.mark.xfail(strict=True, reason='Task 99 has not landed')\n"
+    "def test_later():\n    assert False\n\ndef test_now():\n    pass\n"
+)
+SKIP = "import pytest\n\ndef test_skipped():\n    pytest.skip('no flock here')\n\ndef test_now():\n    pass\n"
+SKIPPED_MODULE = "import pytest\n\npytest.skip('needs Linux', allow_module_level=True)\n\ndef test_x():\n    pass\n"
+
+
+def junit(pytester: pytest.Pytester, source: str, *args: str) -> tuple[Path, int]:
+    """The JUnit report and status of a pytest run of `source`, as the gate runs a tier (--junitxml)."""
+    pytester.makepyfile(test_tier=source)
+    report = pytester.path / "junit.xml"
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", f"--junitxml={report}", *args)
+    return report, int(result.ret)
+
+
+def guard(tier: str, report: Path, status: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", str(TOOL), tier, str(report), str(status)], capture_output=True, text=True, check=False
+    )
+
+
+def test_a_clean_run_passes(pytester: pytest.Pytester) -> None:
+    report, status = junit(pytester, CLEAN)
+
+    done = guard("tests/parity", report, status)
+
+    assert (status, done.returncode) == (0, 0), done.stderr
+    assert done.stdout == "no_xfail: tests/parity: 2 tests, none expected to fail or skipped\n"
+
+
+@pytest.mark.parametrize(("source", "kind", "name"), [(XFAIL, "xfail", "test_later"), (SKIP, "skip", "test_skipped")])
+def test_an_xfail_or_a_skip_fails_the_gate_naming_it(
+    source: str, kind: str, name: str, pytester: pytest.Pytester
+) -> None:
+    report, status = junit(pytester, source)
+
+    done = guard("tests/integration", report, status)
+
+    assert (status, done.returncode) == (0, 1)
+    assert re.search(rf"^no_xfail: tests/integration: {kind}: test_tier\.{name}: ", done.stderr, re.M), done.stderr
+    assert "1 of 2 tests expected to fail or skipped" in done.stderr
+
+
+def test_a_tier_whose_every_module_skipped_at_import_fails_the_gate(pytester: pytest.Pytester) -> None:
+    # pytest's status 5 (no test collected), which the gate lets through for a run narrowed by -k: here it is not a
+    # narrowed run but a tier skipped whole (re-review of the Task 1 fix, Minor)
+    report, status = junit(pytester, SKIPPED_MODULE)
+
+    done = guard("tests/integration", report, status)
+
+    assert (status, done.returncode) == (5, 1)
+    assert "every module of tests/integration skipped (pytest status 5)" in done.stderr
+    assert "skip: test_tier: " in done.stderr
+
+
+def test_a_narrowed_run_that_selects_nothing_is_not_a_skip(pytester: pytest.Pytester) -> None:
+    report, status = junit(pytester, CLEAN, "-k", "no_such_test")
+
+    done = guard("tests/parity", report, status)
+
+    assert (status, done.returncode) == (5, 0), done.stderr
+
+
+def test_a_missing_or_broken_report_fails_the_gate(tmp_path: Path) -> None:
+    missing = guard("tests/parity", tmp_path / "none.xml", 0)
+    (tmp_path / "broken.xml").write_text("<testsuites><testsuite>")
+    broken = guard("tests/parity", tmp_path / "broken.xml", 0)
+
+    for done in (missing, broken):
+        assert done.returncode == 1 and done.stderr.startswith("no_xfail: tests/parity: cannot read the report "), (
+            done.stderr
+        )
+
+
+def test_the_gate_runs_it_on_both_spark_tiers() -> None:
+    # Each Spark tier writes its JUnit report into a folder the gate removes, and the guard reads it after the tier
+    text = GATE.read_text()
+    assert text.count('--junitxml="$GATE_WORK/junit-integration.xml"') == 1
+    assert text.count('--junitxml="$SANDBOX_WORK/junit-parity.xml"') == 1
+    assert len(re.findall(r'tools/no_xfail\.py" "\$tier" "\$report" "\$status"', text)) == 1

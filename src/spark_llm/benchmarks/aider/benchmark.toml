@@ -1,0 +1,57 @@
+# Aider Polyglot (Aider-AI/aider's benchmark harness on Aider-AI/polyglot-benchmark): 225 Exercism exercises in C++, Go,
+# Java, JavaScript, Python and Rust; the model edits each exercise, its tests run, and on a failure it sees their output
+# and tries again. The harness runs model-written code, so every run is inside Aider's benchmark container, built from
+# the pinned checkout (aider-polyglot.sh: setup, run, toolchains, report).
+name = "aider"
+title = "Aider Polyglot: 225 coding exercises in six languages, two tries each, scored as on Aider's leaderboard"
+
+[images]
+bench = "spark-llm-aider-benchmark:5dc9490bb35f"  # IMAGE: built by setup, tagged with the first 12 of aider_ref
+
+[pins]
+aider_repo = "https://github.com/Aider-AI/aider.git"
+aider_ref = "5dc9490bb35f9729ef2c95d00a19ccd30c26339c"  # Aider's main, where the harness lives (2026-05-22)
+polyglot_repo = "https://github.com/Aider-AI/polyglot-benchmark.git"
+polyglot_ref = "7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f"  # the exercises (2024-12-22)
+
+[[env]]
+# a file listing the exercises to run, one path per line (# comments allowed): as given, else beside the wrapper
+# (aider-polyglot.sh), else, by its bare name, the package's (aider-subset-60.txt)
+name = "AIDER_SUBSET"
+default = ""
+
+[[env]]
+name = "AIDER_KEYWORDS"  # only exercises whose path holds one of these (comma-separated)
+default = ""
+
+[[env]]
+name = "AIDER_LANGUAGES"  # only these languages (comma-separated)
+default = ""
+
+[[env]]
+name = "AIDER_TRIES"  # attempts per exercise (${AIDER_TRIES:-2}, as on the leaderboard)
+default = "2"
+
+[[env]]
+name = "AIDER_THREADS"  # exercises in parallel (${AIDER_THREADS:-1}: the engines here serve one stream at a time)
+default = "1"
+
+[[env]]
+name = "AIDER_EDIT_FORMAT"  # the edit format (${AIDER_EDIT_FORMAT:-diff})
+default = "diff"
+
+[[env]]
+name = "AIDER_NEW"  # 1 starts a new run even if an unfinished one exists (${AIDER_NEW:-0})
+default = "0"
+
+[[env]]
+name = "AIDER_THINKING"  # on or off (${AIDER_THINKING:-on}), checked by the run as the oracle checks it
+default = "on"
+
+[[env]]
+name = "AIDER_EFFORT"  # reasoning effort through the chat template (${AIDER_EFFORT:-}: the template's own default)
+default = ""
+
+[[env]]
+name = "AIDER_MAX_TOKENS"  # output limit per reply (${AIDER_MAX_TOKENS:-32768})
+default = "32768"

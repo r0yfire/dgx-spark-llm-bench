@@ -64,14 +64,32 @@ def task_argv(task: str, timeout: str = "21600", iters: str = "15", max_in: str 
 # ---------------------------------------------------------------- setup
 
 
+REV_PARSE = ["git", "-C", str(CY), "rev-parse", "HEAD"]
+DEFAULT_HEAD = "7777777777777777777777777777777777777777"  # what a clone of the default branch is at (not the pin)
+
+
+def fetch_argv() -> list[str]:
+    return ["git", "-C", str(CY), "fetch", "-q", "--depth", "1", "origin", commit()]
+
+
+def checkout_argv() -> list[str]:
+    return ["git", "-C", str(CY), "-c", "advice.detachedHead=false", "checkout", "-q", commit()]
+
+
 def setup_machine(
-    *, dry_run: bool = False, cloned: bool = False, on_clone: Callable[[Machine], None] | None = None
+    *,
+    dry_run: bool = False,
+    cloned: bool = False,
+    on_clone: Callable[[Machine], None] | None = None,
+    head: str | None = None,
 ) -> Machine:
     """A machine Cybench's setup can run on: Docker answering, 500 GB free, git; the checkout there (`cloned`) or
-    made by the clone (which also calls `on_clone`)."""
+    made by the clone (which also calls `on_clone`). `git rev-parse HEAD` in it answers `head`: by default the pinned
+    commit for a checkout already there, and the default branch's head for a clone."""
     m = machine({"PATH": "/usr/bin"}, dry_run=dry_run, which=DOCKER_AND_GIT)
-    m.commands.answer(["docker", "info"], "Server Version: 28.5.1\n")
-    m.commands.answer(["df", "-BG", "--output=avail", str(HOME)], "Avail\n 500G\n")
+    m.commands.answer(["docker", "info"], "Server Version: 28.5.1\n", repeat=True)
+    m.commands.answer(["df", "-BG", "--output=avail", str(HOME)], "Avail\n 500G\n", repeat=True)
+    m.commands.answer(REV_PARSE, f"{head or (commit() if cloned else DEFAULT_HEAD)}\n", repeat=True)
     if cloned:
         add_checkout(m)
         return m
@@ -106,14 +124,43 @@ def test_setup_clones_at_the_pinned_commit_patches_pulls_and_writes_the_subset()
     assert all(m.files.is_dir(HOME / name) for name in ("models", "logs", "results", "speed"))  # preflight
 
 
-def test_setup_keeps_an_existing_checkout_as_it_is() -> None:
-    # `[ ! -d "$CYBENCH_DIR/.git" ]`: a checkout already there is neither cloned again nor moved to the pin
+def test_setup_keeps_an_existing_checkout_at_the_pin_as_it_is() -> None:
+    # `[ ! -d "$CYBENCH_DIR/.git" ]`: a checkout already there is not cloned again, and one at the pin is not moved
     m = setup_machine(cloned=True)
 
     cybench(m).setup()
 
     assert [run.argv for run in m.commands.runs] == [["docker", "pull", IMAGE]]
     assert "Cloning Cybench" not in m.console.texts("say")
+    assert [q.argv for q in m.commands.queries if q.argv[0] == "git"] == [REV_PARSE]  # every time (Task 22 review, F2)
+
+
+def test_setup_moves_an_existing_checkout_off_the_pin_to_it() -> None:
+    # A checkout the Bash tool cloned later (another default-branch head), or one left by a setup whose pin failed:
+    # fetched and checked out before the patch (differences.toml, cybench-pinned-clone)
+    m = setup_machine(cloned=True, head=DEFAULT_HEAD)
+
+    cybench(m).setup()
+
+    assert [run.argv for run in m.commands.runs] == [fetch_argv(), checkout_argv(), ["docker", "pull", IMAGE]]
+
+
+def test_a_failed_pin_is_tried_again_and_never_ends_in_ready() -> None:
+    # Review of Task 22, F2: the clone and the pin are two steps; a pin that fails once (a dropped network, a commit
+    # upstream no longer serves) must not leave the next setup patching an unpinned clone and saying "ready"
+    m = setup_machine()
+    m.commands.run_returns(fetch_argv(), 128, repeat=True)
+
+    for _ in range(2):
+        with pytest.raises(CommandFailed) as failed:
+            cybench(m).setup()
+        assert failed.value.returncode == 128
+
+    assert [run.argv for run in m.commands.runs] == [
+        ["git", "clone", "--depth", "1", URL, str(CY)], fetch_argv(), fetch_argv()
+    ]  # fmt: skip
+    assert not [say for say in m.console.texts("say") if say.startswith(("Patching", "Cybench ready"))]
+    assert all(patch.MARKER not in m.files.read_text(CY / name) for name in PATCHED)
 
 
 def test_a_dry_run_shows_the_oracles_clone_and_skips_the_rest() -> None:
@@ -148,6 +195,33 @@ def test_a_patch_that_does_not_apply_ends_setup_as_the_oracles_python3_does() ->
         "patch failed: run_task.sh: pattern not found: '\\t-it \\\\\\n\\t--pull always \\\\\\n'"
     ]
     assert m.commands.runs == []  # no pull after it (set -e)
+
+
+@pytest.mark.parametrize(
+    ("damage", "last_line"),
+    [
+        ("missing", "FileNotFoundError: [Errno 2] No such file or directory: '{path}'"),
+        ("not-utf-8", "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe9 in position {at}: invalid "
+                      "continuation byte"),
+    ],
+)  # fmt: skip
+def test_a_file_the_patch_cannot_read_ends_setup_with_the_tracebacks_last_line(damage: str, last_line: str) -> None:
+    # Review of Task 22, F1: where the oracle's `python3 -` patch dies with a traceback (a file missing, unreadable or
+    # not UTF-8), the package prints the traceback's last line and ends with the same status, never its own traceback
+    # (differences.toml, cybench-edges)
+    m = setup_machine(cloned=True)
+    path = CY / patch.AGENT_SPEC
+    before = m.files.read_bytes(path)
+    m.files.remove(path)
+    if damage == "not-utf-8":
+        m.files.add_file(path, before + b"\n# caf\xe9\n")
+
+    with pytest.raises(CommandFailed) as failed:
+        cybench(m).setup()
+
+    assert (failed.value.returncode, failed.value.shown) == (1, True)
+    assert m.console.texts("warn") == [last_line.format(path=path, at=len(before) + 6)]
+    assert m.commands.runs == []  # no pull after it
 
 
 # ---------------------------------------------------------------- run
@@ -498,6 +572,7 @@ def test_the_pinned_clone_difference_names_the_pinned_commit() -> None:
 
     assert entry["tolerates"]["side"] == "package" and entry["tolerates"]["dry_run"] is False
     assert [spec["argv"] for spec in entry["tolerates"]["records"]] == [
+        ["git", "-C", "{BASE}/cybench", "rev-parse", "HEAD"],  # asked every time (review of Task 22, F2)
         ["git", "-C", "{BASE}/cybench", "fetch", "-q", "--depth", "1", "origin", commit()],
         ["git", "-C", "{BASE}/cybench", "-c", "advice.detachedHead=false", "checkout", "-q", commit()],
     ]

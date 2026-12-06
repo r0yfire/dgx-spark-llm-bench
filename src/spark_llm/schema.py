@@ -75,6 +75,32 @@ class Build(_Schema):
     options: dict[str, Annotated[OptionValue, PlainValidator(_option_value)]] = {}
 
 
+class AiderSettings(_Schema):
+    """A model's settings for Aider's benchmark (aider-polyglot.sh model_settings, 93-133, whose `case` on the model's
+    name they replace): its recommended sampling, the same as for Cybench, and its chat template's thinking switches.
+    Nothing is converted: each value is written into Aider's model settings as the TOML gives it."""
+
+    temperature: float  # use_temperature
+    top_p: float | None = None  # extra_params.top_p; None: not sent (the model's own default)
+    extra_body: dict[str, int | float] = {}  # sampling sent in extra_body, before chat_template_kwargs, in order
+    enable_thinking: bool = False  # the template's switch: `enable_thinking: true` or `false` with thinking on or off
+    thinking_off_effort: str | None = None  # a template without that switch: the effort that stands for thinking off
+    efforts: list[str] = []  # the reasoning_effort words the template takes (sent quoted)
+    effort_number: str | None = None  # a pattern for the whole of a numeric effort the template takes (sent as is)
+    effort_message: str  # the refusal of any other AIDER_EFFORT; `{effort}` is the value given
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.effort_number is not None:
+            try:
+                re.compile(self.effort_number)
+            except re.error as error:
+                raise ValueError(f"effort_number {self.effort_number!r} is not a regular expression: {error}") from None
+        if self.enable_thinking and self.thinking_off_effort is not None:
+            raise ValueError("a template turns thinking off by enable_thinking or by an effort, not both")
+        return self
+
+
 class Model(_Schema):
     """A model: its names, its request settings, and its builds, the first being its default engine."""
 
@@ -84,6 +110,8 @@ class Model(_Schema):
     # Cybench sampling (write_env): None when the oracle has none for the model (it then refuses to run Cybench).
     cybench_temperature: float | None = None
     cybench_extra: dict[str, object] | None = None
+    # Aider's model settings: None when the oracle has none for the model (it then refuses to run Aider).
+    aider: AiderSettings | None = None
     builds: list[Build] = Field(min_length=1)
 
     @model_validator(mode="after")

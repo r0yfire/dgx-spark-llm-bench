@@ -124,11 +124,12 @@ class LocalFiles:
         return os.stat(path).st_size
 
     def mtime(self, path: Path) -> float:
-        """Planned: no caller in src/ yet; Task 23 (Files.mtime)."""
+        """Its caller: Cybench's summary, which orders a run's logs by it (Files.mtime)."""
         return os.stat(path).st_mtime
 
     def mtime_ns(self, path: Path) -> int:
-        """Its caller: Downloads' verified cache, which Strata's install and missing files read (Files.mtime_ns)."""
+        """Its callers: Downloads' verified cache, which Strata's install and missing files read, and Aider's stats
+        (`-nt`) (Files.mtime_ns)."""
         return os.stat(path).st_mtime_ns
 
     def read_text(self, path: Path) -> str:
@@ -259,11 +260,12 @@ class DryRunFiles:
         return self._inner.size(path)
 
     def mtime(self, path: Path) -> float:
-        """Planned: no caller in src/ yet; Task 23 (Files.mtime)."""
+        """Its caller: Cybench's summary, which orders a run's logs by it (Files.mtime)."""
         return self._inner.mtime(path)
 
     def mtime_ns(self, path: Path) -> int:
-        """Its caller: Downloads' verified cache, which Strata's install and missing files read (Files.mtime_ns)."""
+        """Its callers: Downloads' verified cache, which Strata's install and missing files read, and Aider's stats
+        (`-nt`) (Files.mtime_ns)."""
         return self._inner.mtime_ns(path)
 
     def read_text(self, path: Path) -> str:

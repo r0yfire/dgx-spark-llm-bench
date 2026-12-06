@@ -1,5 +1,7 @@
 """Readiness and the key check: wait until a started server answers, then prove it refuses requests without the key
-(spark-llm.sh probe_host, public_host, chat_body, probe_body, noauth_status, auth_check, wait_ready: 1388-1458).
+(spark-llm.sh probe_host, public_host, chat_body, probe_body, noauth_status, auth_check, wait_ready: 1388-1458); and
+where other machines and the benchmarks' containers reach the server (public_host; lan_address, which Cybench's
+write_env, 1735, and aider-polyglot.sh's host_ip, 165, share).
 
 These work over plain values (the served name, the engine's name, the routes it must refuse, its liveness check); the
 engines are wired into them by the start (Task 13)."""
@@ -10,8 +12,9 @@ from pathlib import Path
 
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.context import Ctx
-from spark_llm.errors import EngineExited, SparkLlmError
-from spark_llm.ports import HttpResponse
+from spark_llm.core.shellwords import lines, words
+from spark_llm.errors import CommandFailed, EngineExited, SparkLlmError
+from spark_llm.ports import CommandResult, HttpResponse
 
 WAITING = "Waiting for the server (first start can take 10+ minutes: weights load, kernels compile)"
 # The key the probes send as a wrong one (noauth_status); not a secret.
@@ -34,6 +37,9 @@ ABSENT = (404, 405)
 PROBE_TIMEOUT_S = 60  # noauth_status: curl --max-time 60
 MODELS_TIMEOUT_S = 5  # kcurl --max-time 5 .../v1/models
 CHAT_TIMEOUT_S = 600  # kcurl --max-time 600 .../v1/chat/completions
+ROUTE = ["ip", "-4", "route", "get", "1.1.1.1"]  # the route out, whose `src` is this host's LAN address
+HOSTNAME_I = ["hostname", "-I"]
+_SOURCE = re.compile(r".* src ([0-9.]*).*")  # sed -n 's/.* src \([0-9.]*\).*/\1/p': the last ` src ` of a line
 
 
 def probe_host(bind: str) -> str:
@@ -43,12 +49,42 @@ def probe_host(bind: str) -> str:
 
 def public_host(ctx: Ctx) -> str:
     """Where other machines reach the server: BIND, or for every interface the first address `hostname -I` prints
-    (`hostname -I | awk '{print $1}'`: the first field of each line, the trailing newlines dropped)."""
+    (`hostname -I | awk '{print $1}'`: the first field of each line, the trailing newlines dropped). hostname's stderr
+    stays on the terminal, and its status is not looked at (the oracle prints it inside say's argument)."""
     if ctx.settings.bind != "0.0.0.0":
         return ctx.settings.bind
-    output = ctx.cmd.query(["hostname", "-I"], show_stderr=True).stdout
-    lines = output.removesuffix("\n").split("\n") if output else []
-    return "\n".join(re.split(r"[ \t]+", line.strip(" \t"))[0] for line in lines).rstrip("\n")
+    return _first_fields(_hostname_addresses(ctx).stdout)
+
+
+def lan_address(ctx: Ctx) -> str:
+    """This host's LAN address, where a benchmark's container reaches a server listening on every interface
+    (Cybench's write_env, aider-polyglot.sh's host_ip): `$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src
+    \\([0-9.]*\\).*/\\1/p')`, else, when that printed nothing, `$(hostname -I | awk '{print $1}')`, each as `$(...)`
+    keeps it (every line's match or first field, the trailing newlines dropped); "" when neither gives one. Either
+    failing ends the run with its status (CommandFailed, shown), as set -e and pipefail end both scripts in that
+    assignment: ip's message dropped, hostname's on the terminal."""
+    routed = ctx.cmd.query(ROUTE)
+    if routed.returncode != 0:
+        raise CommandFailed(ROUTE, routed.returncode, "", shown=True)
+    sources = [match.group(1) for line in lines(routed.stdout) if (match := _SOURCE.fullmatch(line))]
+    found = "\n".join(sources).rstrip("\n")
+    if found:
+        return found
+    listed = _hostname_addresses(ctx)
+    if listed.returncode != 0:
+        raise CommandFailed(HOSTNAME_I, listed.returncode, "", shown=True)
+    return _first_fields(listed.stdout)
+
+
+def _hostname_addresses(ctx: Ctx) -> CommandResult:
+    """`hostname -I`, its stderr on the terminal."""
+    return ctx.cmd.query(HOSTNAME_I, show_stderr=True)
+
+
+def _first_fields(output: str) -> str:
+    """`| awk '{print $1}'` in `$(...)`: the first field of each line (blanks around fields dropped; "" for a blank
+    line), the trailing newlines dropped."""
+    return "\n".join((words(line) or [""])[0] for line in lines(output)).rstrip("\n")
 
 
 def show_log_tail(ctx: Ctx, log: Path, lines: int) -> None:

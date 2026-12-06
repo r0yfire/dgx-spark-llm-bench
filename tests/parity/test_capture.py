@@ -513,4 +513,9 @@ def test_a_recorded_scenario_runs_every_action_with_its_owner(recorded: tuple[Pa
         f"{RECORDED}-default-cybench-setup-dry-en_US.UTF-8",
         f"{RECORDED}-default-cybench-run-1-real-en_US.UTF-8",
         f"{RECORDED}-default-cybench-run-1-dry-en_US.UTF-8",
+        f"{RECORDED}-default-aider-setup-real-en_US.UTF-8",
+        f"{RECORDED}-default-aider-run-2-real-en_US.UTF-8",
+        f"{RECORDED}-default-aider-toolchains-real-en_US.UTF-8",
+        f"{RECORDED}-default-aider-stats-real-en_US.UTF-8",
     ]  # fmt: skip
+    assert [case.id for case in found if case.owner not in cases.LANDED] == []  # every owner has landed (Task 23)

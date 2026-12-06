@@ -139,9 +139,11 @@ The parity tier runs on the Spark while it may be serving a model.
   CPython adds `LC_CTYPE` under the C locale). `pkill` and `pgrep` are stubs, so neither tool
   signals anything. The harness kills only its own dummies, checking PID, start time and their command line, and a
   dummy exits by itself once its case folder is gone.
-- The API key is generated at run time, per side, and normalized to `{KEY}` in every record; a record keeps the value
-  of an environment variable only when it is on an allow-list (`stubs/helpers.py`), so a credential in a variant is
-  kept by name only.
+- The API key is generated at run time, per side, and normalized to `{KEY}` in every record, the tree and the output:
+  the key in the side's state folder after the run, or, when the run removed the key file (`cleanup all` removes the
+  whole state folder), the key it started with, read from the snapshot taken before it (`trace.started_key`); a key a
+  run made and then removed itself stays as it is, so it shows. A record keeps the value of an environment variable
+  only when it is on an allow-list (`stubs/helpers.py`), so a credential in a variant is kept by name only.
 - `/usr/local/cuda` is the one machine path the oracle reads (ps_install's nvcc): the runner points that line at the
   case's `machine/` folder (a scenario fact, kit `machine-cuda`), and the package side's file adapter does the same.
 
@@ -223,7 +225,10 @@ Every case has one owner: the task whose landing makes it pass, the latest task 
 - if it passes, strict XPASS fails the run: either its owner has landed (add the task to `LANDED`) or its owner is
   wrong (correct it in `cases.owner`).
 
-When a task lands, it adds its number to `LANDED`, and every case it owns must pass.
+When a task lands, it adds its number to `LANDED`, and every case it owns must pass. Since Task 23 (Aider) every
+owner has landed, so no case is expected to fail: `tools/no_xfail.py` runs in the gate on each Spark tier's JUnit
+report and fails the gate on any expected failure or skip in `tests/parity` and `tests/integration` (a tier whose
+every module skipped at import, pytest's status 5, included).
 
 ## Adding to it
 

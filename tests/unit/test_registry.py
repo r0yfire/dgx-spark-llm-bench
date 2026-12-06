@@ -311,7 +311,7 @@ def test_benchmarks_load_from_their_folders(data: Path) -> None:
 
     loaded = Registry.load(data)
 
-    assert list(loaded.benchmarks) == ["cybench", "speed"]
+    assert list(loaded.benchmarks) == ["aider", "cybench", "speed"]
     assert loaded.setting("CYBENCH_ITER").default == "15"
     assert loaded.setting("SPEED_RUNS").default == "3"
     assert loaded.setting("VG_PORT").default == "8001"

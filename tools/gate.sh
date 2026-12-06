@@ -13,7 +13,9 @@
 # runs: the integration tier as the gate's user (it needs Docker and its local stand-ins), then the parity tier inside
 # an OS sandbox (tools/parity_sandbox.sh: bwrap under passwordless sudo, then setpriv; no network, no Docker, no host
 # process, a read-only host but for a per-run scratch folder the gate makes and removes, the home hidden, no
-# privilege), whose conftest refuses to run anywhere else. The gate prints each tier's pytest status. The lock is
+# privilege), whose conftest refuses to run anywhere else. The gate prints each tier's pytest status, and then
+# tools/no_xfail.py reads the tier's JUnit report and fails the gate on any test expected to fail or skipped there (a
+# tier whose every module skipped at import, pytest's status 5, included: design, Test-first item 8). The lock is
 # a flock that only serializes the runs that take it: this gate, the owner's benchmark scripts and, later, the
 # package's benchmarks. spark-llm.sh does not take it, so the gate does not wait for a --speed or --cybench-run
 # started with the Bash tool. The tests themselves
@@ -248,25 +250,36 @@ print(" ".join(str(s.getsockname()[1]) for s in socks))
   SANDBOX_WORK=$(mktemp -d)
   trap 'rm -rf "$GATE_WORK" "$SANDBOX_WORK"' EXIT
   mkdir "$GATE_WORK/home"
-  local status results=() failed=0 ran=0
+  local status results=() failed=0 ran=0 report
   for tier in "${tiers[@]}"; do
     status=0
     case $tier in
       tests/integration)  # outside the sandbox: it needs Docker and its local stand-ins
         echo "== gate: $tier (every test in it)"
         echo "SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port"
+        report=$GATE_WORK/junit-integration.xml
         SPARK_LLM_HOME=$GATE_WORK/home PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
-          "$uv" run --no-sync pytest "$tier" "$@" || status=$?
+          "$uv" run --no-sync pytest "$tier" --junitxml="$GATE_WORK/junit-integration.xml" "$@" || status=$?
         ;;
       tests/parity)  # inside the OS sandbox; the benchmark lock's descriptor stays out of it
         echo "== gate: $tier (every test in it, in the OS sandbox of tools/parity_sandbox.sh)"
         echo "scratch folder $SANDBOX_WORK, PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port"
+        report=$SANDBOX_WORK/junit-parity.xml
         PORT=$port VG_PORT=$vg_port SG_PORT=$sg_port \
-          "$dir/tools/parity_sandbox.sh" "$SANDBOX_WORK" "$py_dir" -- "$dir/.venv/bin/pytest" "$tier" "$@" 9>&- ||
-          status=$?
+          "$dir/tools/parity_sandbox.sh" "$SANDBOX_WORK" "$py_dir" -- "$dir/.venv/bin/pytest" "$tier" \
+          --junitxml="$SANDBOX_WORK/junit-parity.xml" "$@" 9>&- || status=$?
         ;;
     esac
     results+=("$tier: pytest status $status")
+    # No test of a Spark tier may be expected to fail or skipped, a tier skipped whole (status 5) included
+    case $status in
+      0 | 5)
+        "$dir/.venv/bin/python" -I "$dir/tools/no_xfail.py" "$tier" "$report" "$status" || {
+          results+=("$tier: tools/no_xfail.py found tests expected to fail or skipped")
+          failed=1
+        }
+        ;;
+    esac
     case $status in
       0) ran=1 ;;
       5)  # no test ran: only extra pytest args may deselect a whole tier

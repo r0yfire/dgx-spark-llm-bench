@@ -12,6 +12,7 @@ def checkout_head(ctx: Ctx, folder: Path, *, show_stderr: bool = False) -> str:
     dropped (`2>/dev/null`), or with `show_stderr` left on the terminal (st_install's check, spark-llm.sh 655).
     Callers: RecipeCheckout.head (vllm-flash's and vllm-myllmbox's recipe: vf_ref_ok 1090, vm_ref_ok 1177,
     write_active 1593, 1597), PolyStrata's run config (ps_head, 1580) and Strata's install check (655) and run config
-    (strata_head, 1585)."""
+    (strata_head, 1585), and Cybench's setup, whose pin moves the checkout unless it is at the pinned commit (new: the
+    oracle does not pin it; differences.toml, cybench-pinned-clone)."""
     argv = ["git", "-C", str(folder), "rev-parse", "HEAD"]
     return ctx.cmd.query(argv, show_stderr=show_stderr).stdout.rstrip("\n")

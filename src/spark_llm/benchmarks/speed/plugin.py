@@ -11,7 +11,6 @@ start cannot replace that server between it and the measurement, and the lock ne
 has no lock; differences.toml, bench-lock, which also covers the lock file of a run that then finds no model)."""
 
 import os
-import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -19,6 +18,7 @@ from spark_llm.benchmarks import Benchmark
 from spark_llm.core.downloads import make_dirs
 from spark_llm.core.pythons import system_path
 from spark_llm.core.serving import probe_host
+from spark_llm.core.shellwords import bash_integer
 from spark_llm.core.state import ActiveState
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed, SparkLlmError
@@ -30,19 +30,6 @@ SCRIPT = PLUGIN.parent / "speedtest.py"  # the package's byte copy of the oracle
 DEFAULT_CASES = "short,4k,16k,32k"  # ${2:-short,4k,16k,32k}
 STAMP_FORMAT = "%Y%m%d-%H%M%S"  # $(date +%Y%m%d-%H%M%S), from the clock (differences.toml, clock-not-date)
 RESULT_SUFFIXES = (".json", "-needle.json", "-parity.json")  # the files a run writes, after its results' name
-# What `[ "$n" -gt 0 ]` takes as a number (bash's legal_number): white space before it (C's isspace), a sign, decimal
-# digits, then spaces and tabs only, in a 64-bit signed integer.
-_BASH_INTEGER = re.compile(r"[ \t\n\v\f\r]*([+-]?[0-9]+)[ \t]*")
-_INT64 = range(-(2**63), 2**63)
-
-
-def bash_integer(text: str) -> int | None:
-    """`text` as bash's test reads an integer operand, or None where test says `integer expression expected`."""
-    match = _BASH_INTEGER.fullmatch(text)
-    if match is None:
-        return None
-    value = int(match.group(1))
-    return value if value in _INT64 else None
 
 
 class Speed(Benchmark):

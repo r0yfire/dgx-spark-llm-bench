@@ -6,6 +6,7 @@ names it `ENGINE`, for every engine the registry declares, and `benchmarks/<fold
 for every benchmark."""
 
 import importlib
+import re
 from pathlib import Path
 
 from spark_llm.benchmarks import Benchmark
@@ -95,9 +96,10 @@ class LockedRunCommands:
     it does not wait for its own lock (core.lock). A program given an explicit environment gets it exactly as given,
     with no SPARK_LLM_LOCK_HELD: an allow-list (a recipe script's), or the run's own environment plus a key (the vLLM
     docker run: the run's environment plus VLLM_API_KEY). A benchmark that gives its program the run's own environment
-    with something changed (speedtest.py's PATH) adds the holder itself (Benchmark.held_env); Cybench's programs
-    (git, docker, run_task.sh) get the run's own, so they get it here. The native servers are started by Processes,
-    never through here."""
+    with something changed (speedtest.py's PATH, the docker that runs Aider's benchmark container with the key) adds
+    the holder itself (Benchmark.held_env); Cybench's programs (git, docker, run_task.sh) and Aider's others (git, the
+    image build, the stats container) get the run's own, so they get it here. The native servers are started by
+    Processes, never through here."""
 
     def __init__(self, inner: Commands, env: Environment) -> None:
         self._inner = inner
@@ -150,6 +152,7 @@ class LockedRunCommands:
         quiet: Quiet = Quiet.NONE,
         stdout_to_stderr: bool = False,
         check: bool = True,
+        show_matching: re.Pattern[bytes] | None = None,
     ) -> int:
         return self._inner.run(
             argv,
@@ -162,6 +165,7 @@ class LockedRunCommands:
             quiet=quiet,
             stdout_to_stderr=stdout_to_stderr,
             check=check,
+            show_matching=show_matching,
         )
 
     def describe(self, text: str) -> None:

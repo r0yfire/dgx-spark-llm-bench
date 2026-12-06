@@ -12,6 +12,7 @@ import pytest
 import spark_llm
 from spark_llm import app
 from spark_llm.benchmarks import Benchmark
+from spark_llm.benchmarks.aider.plugin import Aider
 from spark_llm.benchmarks.cybench.plugin import Cybench
 from spark_llm.benchmarks.speed.plugin import SCRIPT, Speed
 from spark_llm.core.lifecycle import BenchmarkCleanup
@@ -79,7 +80,11 @@ def test_without_a_lock_a_benchmark_takes_none_and_passes_no_holder() -> None:
 def test_every_benchmark_folder_has_its_plugin_naming_its_class() -> None:
     folders = {path.parent.name for path in (PACKAGE / "benchmarks").glob("*/benchmark.toml")}
 
-    assert folders == {spec.name.replace("-", "_") for spec in registry().benchmarks.values()} == {"cybench", "speed"}
+    assert (
+        folders
+        == {spec.name.replace("-", "_") for spec in registry().benchmarks.values()}
+        == {"aider", "cybench", "speed"}
+    )
     for spec in registry().benchmarks.values():
         folder = PACKAGE / "benchmarks" / spec.name.replace("-", "_")
         assert (folder / "plugin.py").is_file() and (folder / "__init__.py").is_file(), spec.name
@@ -131,7 +136,7 @@ def test_benchmarks_are_built_for_the_run_in_registry_order() -> None:
 
     found = app.benchmarks(m.ctx)
 
-    assert [type(b) for b in found] == [Cybench, Speed] and found[0].ctx is m.ctx
+    assert [type(b) for b in found] == [Aider, Cybench, Speed] and found[0].ctx is m.ctx
     assert isinstance(app.benchmark(m.ctx, "speed"), Speed)
     with pytest.raises(SparkLlmError, match=r"^internal: no benchmark 'nope'"):
         app.benchmark(m.ctx, "nope")
@@ -142,7 +147,7 @@ def test_the_lifecycle_gets_every_benchmark_for_cleanup() -> None:
     # spark-llm.sh 1845-1847, is wired: no level refuses any more)
     lifecycle = app.lifecycle(machine().ctx)
 
-    assert [type(b) for b in lifecycle._benchmarks] == [Cybench, Speed]
+    assert [type(b) for b in lifecycle._benchmarks] == [Aider, Cybench, Speed]
     assert not hasattr(app, "UNWIRED_CLEANUP") and not hasattr(lifecycle, "_check_complete")
 
 

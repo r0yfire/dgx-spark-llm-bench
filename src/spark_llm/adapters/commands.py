@@ -4,6 +4,7 @@ run."""
 import contextlib
 import errno
 import os
+import re
 import select
 import shutil
 import signal
@@ -12,14 +13,20 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import TextIO
+from typing import IO, TextIO
 
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
 from spark_llm.ports import CommandResult, Commands, Console, Quiet
 
 
-def check_output_options(log: Path | None, append: bool, quiet: Quiet, stdout_to_stderr: bool = False) -> None:
+def check_output_options(
+    log: Path | None,
+    append: bool,
+    quiet: Quiet,
+    stdout_to_stderr: bool = False,
+    show_matching: re.Pattern[bytes] | None = None,
+) -> None:
     """The `run` options that contradict each other (Commands.run)."""
     if log is not None and quiet is not Quiet.NONE:
         raise ValueError("a run with a log has nothing on the terminal to quiet")
@@ -27,6 +34,8 @@ def check_output_options(log: Path | None, append: bool, quiet: Quiet, stdout_to
         raise ValueError("append needs a log")
     if stdout_to_stderr and (log is not None or quiet is not Quiet.NONE):
         raise ValueError("stdout_to_stderr sends stdout to the terminal's stderr: not with a log or a quiet")
+    if show_matching is not None and log is None:
+        raise ValueError("show_matching shows lines of what goes into a log: it needs a log")
 
 
 def _text(data: bytes | None) -> str:
@@ -143,6 +152,33 @@ def _settle(process: subprocess.Popen[bytes], *, own_group: bool, deadline: floa
                 _signal_group(process, signal.SIGINT)
 
 
+def _show_bytes(data: bytes) -> None:
+    """Write `data` to the run's own stdout, as it is (grep writes a matching line's bytes), and flush it."""
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is None:
+        _show(sys.stdout, data.decode("utf-8", errors="replace"))
+        return
+    buffer.write(data)
+    buffer.flush()
+
+
+def _relay(process: subprocess.Popen[bytes], output: IO[bytes], pattern: re.Pattern[bytes]) -> None:
+    """`| tee <log> | grep -a -E <pattern>`: what the program writes into its pipe, written to `output` as it comes,
+    and each line `pattern` finds a match in to the run's own stdout, a newline added to a last line without one."""
+    assert process.stdout is not None
+    pending = b""
+    while chunk := os.read(process.stdout.fileno(), 65536):
+        output.write(chunk)
+        output.flush()
+        pending += chunk
+        *complete, pending = pending.split(b"\n")
+        for line in complete:
+            if pattern.search(line):
+                _show_bytes(line + b"\n")
+    if pending and pattern.search(pending):
+        _show_bytes(pending + b"\n")
+
+
 def _folder_error(folder: Path) -> OSError | None:
     """What changing into `folder` fails with, checked before a program starts there; None when it can."""
     try:
@@ -255,10 +291,13 @@ class SubprocessCommands:
         quiet: Quiet = Quiet.NONE,
         stdout_to_stderr: bool = False,
         check: bool = True,
+        show_matching: re.Pattern[bytes] | None = None,
     ) -> int:
-        check_output_options(log, append, quiet, stdout_to_stderr)
+        check_output_options(log, append, quiet, stdout_to_stderr, show_matching)
         if input is not None and input_file is not None:
             raise ValueError("a program reads input or input_file on its stdin, not both")
+        if input is not None and show_matching is not None:
+            raise ValueError("a run whose lines are shown as they come takes no input text")
         if cwd is not None and (error := _folder_error(cwd)) is not None:
             raise error
         # `> log 2>&1` or `>> log 2>&1`: opened here, before the program starts, which then writes into it as it runs;
@@ -267,9 +306,12 @@ class SubprocessCommands:
             open(log, "ab" if append else "wb") if log is not None else contextlib.nullcontext() as output,
             contextlib.ExitStack() as stack,
         ):
-            # `>&2`: the program's stdout on the run's own stderr (file descriptor 2, as the program inherits it)
-            stdout = output if output is not None else subprocess.DEVNULL if quiet in _NO_STDOUT else None
-            stdout = 2 if stdout_to_stderr else stdout
+            # `>&2`: the program's stdout on the run's own stderr (file descriptor 2, as the program inherits it); with
+            # show_matching, a pipe read here (`2>&1 | tee ...`)
+            stdout: IO[bytes] | int | None = (
+                output if output is not None else subprocess.DEVNULL if quiet in _NO_STDOUT else None
+            )
+            stdout = 2 if stdout_to_stderr else subprocess.PIPE if show_matching is not None else stdout
             stderr = subprocess.STDOUT if output is not None else subprocess.DEVNULL if quiet in _NO_STDERR else None
             status, message = 0, ""
             stdin: int | None = None if input is None else subprocess.PIPE
@@ -279,6 +321,8 @@ class SubprocessCommands:
                 except OSError as error:  # the redirection fails: the program never runs
                     status, message = 1, f"{input_file}: {error.strerror}\n"
             if not message:
+                if show_matching is not None:
+                    _flush()  # what the run printed comes before the lines shown
                 try:
                     process = subprocess.Popen(
                         argv,
@@ -293,7 +337,11 @@ class SubprocessCommands:
                 else:
                     with process:
                         try:
-                            process.communicate(None if input is None else input.encode())
+                            if show_matching is not None and output is not None:
+                                _relay(process, output, show_matching)
+                                process.wait()
+                            else:
+                                process.communicate(None if input is None else input.encode())
                         except KeyboardInterrupt:  # Ctrl-C: the program finishes handling it first, as under bash
                             _settle(process, own_group=False, deadline=None)
                             raise
@@ -365,8 +413,9 @@ class DryRunCommands:
         quiet: Quiet = Quiet.NONE,
         stdout_to_stderr: bool = False,
         check: bool = True,
+        show_matching: re.Pattern[bytes] | None = None,
     ) -> int:
-        check_output_options(log, append, quiet, stdout_to_stderr)
+        check_output_options(log, append, quiet, stdout_to_stderr, show_matching)
         if input is not None and input_file is not None:
             raise ValueError("a program reads input or input_file on its stdin, not both")
         # The line never shows a stdin file: no `run` of the oracle has one (run.sh's `< /dev/null` is a direct call,

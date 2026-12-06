@@ -114,6 +114,7 @@ class Commands(Protocol):
         quiet: Quiet = Quiet.NONE,
         stdout_to_stderr: bool = False,
         check: bool = True,
+        show_matching: re.Pattern[bytes] | None = None,
     ) -> int:
         """Run a program that changes something, and return its exit status (Bash `run`). Under dry run it only
         prints `+ ` and the argv joined with single spaces, then ` > <log>` (` >> <log>` with `append`) when there is
@@ -133,7 +134,14 @@ class Commands(Protocol):
         `check` and the status is not 0, always with shown=True: its `stderr` is "" for a program that ran (its stderr
         streamed to the terminal or `log` and was never captured) and, for one that could not start, the shell's
         message (`<program>: command not found`), which run has already written where the shell writes it. Code that
-        needs a failing program's stderr uses `query`."""
+        needs a failing program's stderr uses `query`.
+
+        With `show_matching` (and a `log`, which it needs, and no `input`) the program's stdout and stderr go into one
+        pipe the run reads, `cmd 2>&1 | tee [-a] <log> | grep -a -E <pattern>` (aider-polyglot.sh 252): every byte is
+        written to `log` as it comes, and every line of it in which `show_matching` finds a match (`re.search` on the
+        line's bytes, without its newline) also to the run's own stdout as it comes, as it is, its newline after it
+        (one added to a last line that has none). The status is the program's (PIPESTATUS[0]). Under dry run it is
+        printed as any logged run is."""
         ...
 
     def describe(self, text: str) -> None:
@@ -196,15 +204,15 @@ class Files(Protocol):
     def mtime(self, path: Path) -> float:
         """Seconds since the epoch, as a float (os.stat's st_mtime). Its whole part is not always what `stat -L -c %Y`
         prints: near 1.7e9 s a float's step is about 2.4e-7 s, so a time just before a whole second rounds up to it.
-        Whole seconds come from `mtime_ns`.
-        Planned: no caller in src/ yet; Task 23 (Aider's --stats: the newest run.json by `-nt`, aider-polyglot.sh
-        302)."""
+        Whole seconds come from `mtime_ns`. Its caller: Cybench's summary, which orders a run's logs by it as the
+        oracle's python3 does (benchmarks/cybench/summary.py)."""
         ...
 
     def mtime_ns(self, path: Path) -> int:
         """Nanoseconds since the epoch, exact (st_mtime_ns): `mtime_ns(path) // 1_000_000_000` is what `stat -L -c
         %Y` prints (spark-llm.sh 591, the verified cache's mtime field, which Strata's install and missing files read
-        through Downloads)."""
+        through Downloads), and what bash's `[ a -nt b ]` compares (Aider's stats: the newest run.json,
+        aider-polyglot.sh 302)."""
         ...
 
     def read_text(self, path: Path) -> str:

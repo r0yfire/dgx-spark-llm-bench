@@ -10,8 +10,8 @@ and before the run reads state a start could replace (.active); every program it
 gets the lock's holder (`held_env`; through the run's Commands, app.LockedRunCommands, for a program given no
 environment of its own).
 
-`run` returns where its results are, as the same benchmark's `summarize` takes them: a run folder (Cybench), or the
-results' name, a prefix of each file it wrote (speed); None when it wrote none (a dry run).
+`run` returns where its results are, as the same benchmark's `summarize` takes them: a run folder (Cybench, Aider), or
+the results' name, a prefix of each file it wrote (speed); None when it wrote none (a dry run).
 
 Cleanup (Lifecycle.cleanup, `containers` and the levels above it) calls every benchmark's two hooks at the oracle's
 points (spark-llm.sh 1845-1847): `cleanup_containers` (its containers and networks) before any image is removed, and

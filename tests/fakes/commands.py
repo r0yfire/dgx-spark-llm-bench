@@ -1,5 +1,6 @@
 """FakeCommands: the Commands port with answers scripted per exact argv."""
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,7 @@ class RunCall:
     check: bool
     input_file: Path | None = None
     stdout_to_stderr: bool = False
+    show_matching: re.Pattern[bytes] | None = None
 
 
 @dataclass(frozen=True)
@@ -106,7 +108,8 @@ class FakeCommands:
     with `console` (the FakeConsole of the test), handed to it raw (`program_output`: "out" or "err", no newline
     added), so a test sees it in order with the run's other lines; without a console it goes nowhere. A run without a
     log hands it its scripted stdout ("out", or "err" with `stdout_to_stderr`), then its scripted stderr ("err"), less
-    what its `quiet` drops."""
+    what its `quiet` drops; a run with `show_matching` hands it, as one "out", the lines of its scripted stdout then
+    stderr (as one stream) that the pattern finds a match in, each with its newline."""
 
     def __init__(
         self,
@@ -244,12 +247,17 @@ class FakeCommands:
         quiet: Quiet = Quiet.NONE,
         stdout_to_stderr: bool = False,
         check: bool = True,
+        show_matching: re.Pattern[bytes] | None = None,
     ) -> int:
         check_output_options(
-            log, append, quiet, stdout_to_stderr
+            log, append, quiet, stdout_to_stderr, show_matching
         )  # the adapter's own rules, before anything is recorded
+        if input is not None and show_matching is not None:
+            raise ValueError("a run whose lines are shown as they come takes no input text")
         stdin = _stdin(input, input_file)
-        self.calls.append(RunCall(list(argv), cwd, env, input, log, append, quiet, check, input_file, stdout_to_stderr))
+        self.calls.append(
+            RunCall(list(argv), cwd, env, input, log, append, quiet, check, input_file, stdout_to_stderr, show_matching)
+        )
         self._enter(cwd)
         before = self._open_log(log, append)
         result, effect = self._runs.take((tuple(argv), cwd, stdin)) or (CommandResult(0, "", ""), None)
@@ -257,6 +265,10 @@ class FakeCommands:
             effect()
         if self._files is not None and log is not None and result.stdout + result.stderr:
             self._files.write_text(log, before + result.stdout + result.stderr)
+        if show_matching is not None:  # 2>&1 | tee <log> | grep: the matching lines on the terminal
+            stream = (result.stdout + result.stderr).encode()
+            pieces = stream.removesuffix(b"\n").split(b"\n") if stream else []
+            self._show("out", b"".join(line + b"\n" for line in pieces if show_matching.search(line)).decode())
         if log is None:  # the terminal, less what quiet drops; `>&2` puts stdout on stderr
             self._show(
                 "err" if stdout_to_stderr else "out", "" if quiet in (Quiet.STDOUT, Quiet.ALL) else result.stdout

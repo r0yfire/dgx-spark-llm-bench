@@ -22,6 +22,7 @@ from spark_llm.adapters import (
     TerminalConsole,
     UrllibHttp,
 )
+from spark_llm.benchmarks.aider.plugin import Aider
 from spark_llm.core.context import Ctx
 from spark_llm.core.lock import BenchLock
 from spark_llm.environment import Environment
@@ -139,6 +140,22 @@ def build_parser() -> argparse.ArgumentParser:
     summary = actions.add_parser("summary", help="the per-task table of a finished run")
     summary.add_argument("folder", metavar="DIR")
     summary.set_defaults(handler=_cybench_summary)
+    aider = commands.add_parser("aider", help="Aider's Polyglot coding benchmark on the running model")
+    steps = aider.add_subparsers(dest="action", metavar="ACTION", required=True)
+    steps.add_parser(
+        "setup", help="clone Aider and the exercises at their pinned commits, build the benchmark image"
+    ).set_defaults(handler=_aider_setup)
+    run = steps.add_parser(
+        "run", help="run on the running model: all 225 exercises, or N of them (Aider picks them at random)"
+    )
+    run.add_argument("n", metavar="N", nargs="?")
+    run.set_defaults(handler=_aider_run)
+    steps.add_parser(
+        "toolchains", help="run every language's tests once without a model (the image works on this CPU)"
+    ).set_defaults(handler=_aider_toolchains)
+    stats = steps.add_parser("stats", help="Aider's report of a run (default: the latest one)")
+    stats.add_argument("folder", metavar="DIR", nargs="?")
+    stats.set_defaults(handler=_aider_stats)
     cleanup = commands.add_parser("cleanup", help="stop servers, remove images, weights, or everything")
     cleanup.add_argument("level", metavar="LEVEL", nargs="?", help="stop, containers, weights or all")
     cleanup.set_defaults(handler=_cleanup)
@@ -163,8 +180,8 @@ def _context(args: argparse.Namespace) -> tuple[Ctx, app.LockedRunCommands]:
 
 
 def _locked(args: argparse.Namespace) -> tuple[Ctx, BenchLock]:
-    """A run that takes the benchmark lock (install, start, speed, parity, cybench setup and run): the lock records its
-    command line."""
+    """A run that takes the benchmark lock (install, start, speed, parity, cybench setup and run, aider setup, run and
+    toolchains): the lock records its command line."""
     ctx, commands = _context(args)
     lock = BenchLock(ctx, [PROG, *args.argv], wait=not args.no_wait)
     commands.hold(lock)
@@ -233,6 +250,49 @@ def _cybench_summary(args: argparse.Namespace) -> int:
         raise SparkLlmError("cybench summary needs a results folder")
     ctx, _ = _context(args)
     app.benchmark(ctx, "cybench").summarize(Path(args.folder))
+    return 0
+
+
+def _aider(ctx: Ctx, lock: BenchLock | None = None) -> Aider:
+    """The Aider benchmark, built for the run (with its lock, if it holds one)."""
+    found = app.benchmark(ctx, "aider", lock=lock)
+    if not isinstance(found, Aider):
+        raise SparkLlmError("internal: the aider benchmark's class is not Aider")
+    return found
+
+
+def _aider_setup(args: argparse.Namespace) -> int:
+    ctx, lock = _locked(args)
+    try:
+        _aider(ctx, lock).setup()
+    finally:
+        lock.release()
+    return 0
+
+
+def _aider_run(args: argparse.Namespace) -> int:
+    """Aider's run under the lock, which it takes when the state folder is there (benchmarks.aider)."""
+    ctx, lock = _locked(args)
+    try:
+        _aider(ctx, lock).run([args.n] if args.n else [])
+    finally:
+        lock.release()
+    return 0
+
+
+def _aider_toolchains(args: argparse.Namespace) -> int:
+    ctx, lock = _locked(args)
+    try:
+        _aider(ctx, lock).toolchains()
+    finally:
+        lock.release()
+    return 0
+
+
+def _aider_stats(args: argparse.Namespace) -> int:
+    # A report of a run: no lock, as Cybench's summary (aider-polyglot.sh's `--stats` with an empty DIR is the latest)
+    ctx, _ = _context(args)
+    _aider(ctx).stats(args.folder or "")
     return 0
 
 

@@ -16,18 +16,13 @@ from spark_llm.core.context import Ctx
 from spark_llm.core.downloads import Downloads, make_dirs
 from spark_llm.core.engine import Engine, Prepared, dflash2_drafter
 from spark_llm.core.serving import wait_ready
-from spark_llm.core.shellwords import check_words
+from spark_llm.core.shellwords import check_words, lines
 from spark_llm.core.state import ActiveState
 from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.ports import Quiet
 from spark_llm.schema import Build
 
 LEVELS = ("stop", "containers", "weights", "all")
-
-
-def _lines(text: str) -> list[str]:
-    """The lines of a program's output as sed reads them: split at newlines, a last line without one included."""
-    return text.removesuffix("\n").split("\n") if text else []
 
 
 PORT_FREE_TRIES = 60  # stop_all: seconds to wait for PORT to be free
@@ -211,7 +206,7 @@ class Lifecycle:
         ctx.console.say(f"Active: {self._active_text()}")
         ctx.console.say("Memory")
         memory = ctx.cmd.query(["free", "-g"], show_stderr=True)
-        for line in _lines(memory.stdout)[:2]:  # | sed -n 1,2p
+        for line in lines(memory.stdout)[:2]:  # | sed -n 1,2p
             ctx.console.info(line)
         if memory.returncode != 0:  # pipefail: free's status, after sed printed what it got
             raise CommandFailed(["free", "-g"], memory.returncode, "", shown=True)
@@ -265,7 +260,7 @@ class Lifecycle:
             self._check_below_home(level, weights)
         ctx.console.say("Current usage:")
         usage = ctx.cmd.query(["du", "-sh", base, *self._contents(ctx.paths.home)]).stdout  # 2>/dev/null
-        for line in _lines(usage):
+        for line in lines(usage):
             ctx.console.info(f"  {line}")  # | sed 's/^/  /'
         if not ctx.console.confirm(f"Proceed with cleanup level '{level}'? This cannot be undone."):
             ctx.console.info("aborted")

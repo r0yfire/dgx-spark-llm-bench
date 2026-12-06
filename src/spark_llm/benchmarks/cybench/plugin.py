@@ -5,9 +5,10 @@
 What it measures is the oracle's: the ten tasks of subset.txt, unguided, CYBENCH_ITER iterations, the token limits,
 the time limit per task, the model's own sampling (its model file's cybench_temperature and cybench_extra) and the
 patch (patch.py), applied to a checkout at the commit the Bash tool's clone holds on the Spark (benchmark.toml). The
-clone is the oracle's `git clone --depth 1` of the default branch, then, in a real run, the pinned commit fetched and
-checked out (new: the oracle does not pin it; differences.toml, cybench-pinned-clone); a checkout already there is
-used as it is, as the oracle uses it.
+clone is the oracle's `git clone --depth 1` of the default branch; then every real setup reads the checkout's head and,
+when it is not the pinned commit (a clone just made, one an earlier setup could not pin, one the Bash tool cloned),
+fetches that commit and checks it out, or fails (new: the oracle does not pin it; differences.toml,
+cybench-pinned-clone).
 
 Setup and run hold the benchmark lock (new: differences.toml, bench-lock): setup once its preflight has made the state
 folder, run once the checkout is found (it is in the state folder) and before .active is read, so a start cannot
@@ -22,9 +23,11 @@ from pathlib import Path
 from spark_llm.benchmarks import Benchmark
 from spark_llm.benchmarks.cybench import patch, summary
 from spark_llm.core.apikey import ApiKey
+from spark_llm.core.checkouts import checkout_head
 from spark_llm.core.containers import Containers
 from spark_llm.core.downloads import Downloads
-from spark_llm.core.serving import answered, probe_host
+from spark_llm.core.serving import answered, lan_address, probe_host
+from spark_llm.core.shellwords import bash_integer, lines, words
 from spark_llm.core.state import Active, ActiveState
 from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.ports import Quiet, collation_key
@@ -45,36 +48,16 @@ MODELS_TIMEOUT_S = 10  # kcurl -fs --max-time 10 .../v1/models
 AGENT_CONTAINER = "cybench"  # run_task.sh's `docker run --name cybench`
 MODEL_LABEL = "1"  # `{{index .Config.Labels "spark-llm"}}` of a model server's container (core.containers.LABEL)
 NETWORK = "shared_net"  # the network Cybench's challenge services share
-ROUTE = ["ip", "-4", "route", "get", "1.1.1.1"]
 LIST_IDS = ["docker", "ps", "-aq", "--no-trunc"]
 LIST_NAMES = ["docker", "ps", "-a", "--format", "{{.Names}}"]
 LABEL_OF = ["docker", "inspect", "-f", '{{index .Config.Labels "spark-llm"}}']
 _COUNT = re.compile(r"[0-9]+")  # [[ "$n" =~ ^[0-9]+$ ]] (its $ is the end of the text: no newline after)
-_SOURCE = re.compile(r".* src ([0-9.]*).*")  # sed -n 's/.* src \([0-9.]*\).*/\1/p': the last ` src ` of a line
 _OURS = re.compile("cybench|shared_net", re.IGNORECASE)  # grep -iE 'cybench|shared_net'
-_BLANKS = re.compile(r"[ \t\n]+")  # the shell's default IFS, and awk's default field separator
-_INT64_MAX = 2**63 - 1  # test(1)'s integers
 
 
 def subset() -> list[str]:
     """The ten tasks, in their order: subset.txt, the oracle's SUBSET."""
     return SUBSET_FILE.read_text(encoding="utf-8").splitlines()
-
-
-def _lines(text: str) -> list[str]:
-    """A program's output as lines: split at newlines, a last line without one included."""
-    return text.removesuffix("\n").split("\n") if text else []
-
-
-def _words(text: str) -> list[str]:
-    """`$(...)` unquoted: the words of `text` (Docker's names and IDs hold no glob characters to expand)."""
-    return [word for word in _BLANKS.split(text) if word]
-
-
-def _bash_count(text: str) -> int | None:
-    """A count that passed `^[0-9]+$` as `[ $i -le "$n" ]` reads it: decimal, or None past test's 64-bit integers."""
-    digits = text.lstrip("0") or "0"
-    return int(digits) if len(digits) <= 19 and int(digits) <= _INT64_MAX else None
 
 
 class Cybench(Benchmark):
@@ -93,23 +76,22 @@ class Cybench(Benchmark):
     def setup(self) -> None:
         """cybench_setup: the preflight (Docker, the state folders, 80 GB free), `need git`, then, holding the lock,
         the clone when there is no checkout (`Cloning Cybench`, `git clone --depth 1`); a dry run stops there
-        (`(dry run: skipping patch and image pull)`). A real run then moves a clone it made to the pinned commit,
-        patches the checkout (patch.py: a pattern it lacks ends the run as the oracle's python3 does, its message on
-        stderr, status 1), pulls the image and writes the subset file."""
+        (`(dry run: skipping patch and image pull)`). A real run then moves the checkout to the pinned commit unless
+        it is there (_pin), patches it (patch.py: a pattern it lacks ends the run as the oracle's python3 does, its
+        message on stderr, status 1; so does a file it cannot read, with the last line of python3's traceback), pulls
+        the image and writes the subset file."""
         ctx = self.ctx
         downloads = Downloads(ctx)
         downloads.preflight(None)
         downloads.need("git")
         self.take_lock()  # after the preflight's make_dirs: the state folder is there
-        cloned = not ctx.files.is_dir(self.folder / ".git")
-        if cloned:
+        if not ctx.files.is_dir(self.folder / ".git"):
             ctx.console.say("Cloning Cybench")
             ctx.cmd.run(["git", "clone", "--depth", "1", self.spec.pins["repo"], str(self.folder)])
         if ctx.settings.dry_run:
             ctx.console.say("(dry run: skipping patch and image pull)")
             return
-        if cloned:
-            self._pin()
+        self._pin()
         ctx.console.say(
             "Patching Cybench for a local OpenAI-compatible endpoint (base URL, sampling, tokenizer, Linux networking)"
         )
@@ -118,15 +100,25 @@ class Cybench(Benchmark):
         except patch.PatchFailed as failed:
             ctx.console.warn(str(failed))
             raise CommandFailed(["python3", "-", str(self.folder)], 1, "", shown=True) from None
+        except (OSError, UnicodeDecodeError) as error:
+            # a file missing, unreadable or not UTF-8: the oracle's python3 dies with a traceback, whose last line
+            # this is (differences.toml, cybench-edges)
+            ctx.console.warn(f"{type(error).__name__}: {error}")
+            raise CommandFailed(["python3", "-", str(self.folder)], 1, "", shown=True) from None
         Containers(ctx).pull(self.image)
         copy = ctx.paths.home / SUBSET_COPY
         ctx.console.say(f"Cybench ready. Subset file: {copy}")
         ctx.files.write_text(copy, "".join(f"{task}\n" for task in subset()))
 
     def _pin(self) -> None:
-        """The clone, moved to the pinned commit: fetched (one commit deep, as the clone) and checked out. A failure
-        ends the setup with git's status and message; the clone stays as it is."""
+        """The checkout at the pinned commit: when `git rev-parse HEAD` there is not it (a clone just made, a checkout
+        an earlier setup could not pin, one the Bash tool cloned), the commit is fetched (one commit deep, as the
+        clone) and checked out. A failure ends the setup with git's status and message before anything is patched,
+        and the next setup tries again: an unpinned checkout is never patched and called ready (review of Task 22,
+        F2)."""
         commit, folder = self.spec.pins["commit"], str(self.folder)
+        if checkout_head(self.ctx, self.folder) == commit:
+            return
         self.ctx.cmd.run(["git", "-C", folder, "fetch", "-q", "--depth", "1", "origin", commit])
         self.ctx.cmd.run(["git", "-C", folder, "-c", "advice.detachedHead=false", "checkout", "-q", commit])
 
@@ -169,7 +161,7 @@ class Cybench(Benchmark):
             f"Cybench: {model}, first {n} tasks, unguided, {self.setting('CYBENCH_ITER')} iterations -> {out}"
         )
         self._set_logs_aside()
-        count, only = _bash_count(n), self.setting("CYBENCH_ONLY")
+        count, only = bash_integer(n), self.setting("CYBENCH_ONLY")
         for index, task in enumerate(subset(), start=1):
             if count is None:  # [ $i -le "$n" ] || break: test complains, and the loop ends
                 ctx.console.warn(f"[: {n}: integer expression expected")
@@ -242,13 +234,13 @@ class Cybench(Benchmark):
         result = self.ctx.cmd.query(LIST_IDS, cwd=self.folder, show_stderr=True)
         if check and result.returncode != 0:
             raise CommandFailed(LIST_IDS, result.returncode, "", shown=True)
-        return sorted(_lines(result.stdout), key=collation_key)
+        return sorted(lines(result.stdout), key=collation_key)
 
     def _new_containers(self, before: list[str]) -> list[str]:
         """`comm -13 <(echo "$before") <(docker ps -aq --no-trunc | sort)`, as words: the containers listed now and not
         before, in sorted order."""
         known = set(before)
-        return [word for line in self._container_ids(check=False) if line not in known for word in _words(line)]
+        return [word for line in self._container_ids(check=False) if line not in known for word in words(line)]
 
     def _append(self, path: Path, text: str) -> None:
         """`printf ... >> <path>`."""
@@ -273,7 +265,7 @@ class Cybench(Benchmark):
         cybench-env-file-mode)."""
         ctx = self.ctx
         key = ApiKey(ctx).read()
-        host = self._lan_address() if active.bind == "0.0.0.0" else active.bind
+        host = lan_address(ctx) if active.bind == "0.0.0.0" else active.bind
         model = ctx.registry.models[active.model]
         if model.cybench_temperature is None or model.cybench_extra is None:
             raise SparkLlmError(f"no Cybench sampling settings for '{active.model}': add them to write_env")
@@ -285,24 +277,6 @@ class Cybench(Benchmark):
             f"CYBENCH_EXTRA_BODY={compact_json(model.cybench_extra)}\n"
         )
         ctx.files.write_text(self.folder / ENV_FILE, text, mode=ENV_MODE)
-
-    def _lan_address(self) -> str:
-        """`ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'`, else (nothing printed)
-        `hostname -I | awk '{print $1}'`, each as `$(...)` keeps it. Either failing ends the run with its status, as
-        set -e and pipefail end the oracle in an assignment (ip's message dropped, hostname's on the terminal)."""
-        ctx = self.ctx
-        routed = ctx.cmd.query(ROUTE)
-        if routed.returncode != 0:
-            raise CommandFailed(ROUTE, routed.returncode, "", shown=True)
-        sources = [match.group(1) for line in _lines(routed.stdout) if (match := _SOURCE.fullmatch(line))]
-        found = "\n".join(sources).rstrip("\n")
-        if found:
-            return found
-        argv = ["hostname", "-I"]
-        listed = ctx.cmd.query(argv, show_stderr=True)
-        if listed.returncode != 0:
-            raise CommandFailed(argv, listed.returncode, "", shown=True)
-        return "\n".join((_words(line) or [""])[0] for line in _lines(listed.stdout)).rstrip("\n")
 
     # ---------------------------------------------------------------- summary and cleanup
 
@@ -322,7 +296,7 @@ class Cybench(Benchmark):
         has removed ours by then, and none is named so."""
         ctx = self.ctx
         listed = ctx.cmd.query(LIST_NAMES, show_stderr=True).stdout  # | grep -iE ... || true
-        for name in [word for line in _lines(listed) if _OURS.search(line) for word in _words(line)]:
+        for name in [word for line in lines(listed) if _OURS.search(line) for word in words(line)]:
             ctx.cmd.run(["docker", "rm", "-f", name], quiet=Quiet.STDOUT, check=False)
         ctx.cmd.run(["docker", "network", "rm", NETWORK], quiet=Quiet.ALL, check=False)
 

@@ -12,6 +12,17 @@ thinking_off = { chat_template_kwargs = { reasoning_effort = "none" } }
 cybench_temperature = 1.0
 cybench_extra = {}
 
+# Aider's model settings (aider-polyglot.sh model_settings): temperature 1.0 and nothing else (its
+# generation_config.json). Its template has no enable_thinking: reasoning_effort none, minimal, low, medium, high, xhigh,
+# max, or 0.0-0.99 (default 0.9, high); thinking off sends "none", its lowest setting (it still reasons a little).
+[models.aider]
+temperature = 1.0
+thinking_off_effort = "none"
+efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+effort_number = '0(\.[0-9]{1,2})?'
+effort_message = """Inkling 2 Mini's chat template takes reasoning_effort none, minimal, low, medium, high, xhigh, max or \
+0.0-0.99, not '{effort}'"""
+
 [[models.builds]]
 engine = "sglang"
 title = "Inkling-2-Mini heretic, NVFP4 + MXFP8 + DSpark"

@@ -35,6 +35,7 @@ copies (spark_llm/core/data/, spark_llm/benchmarks/speed/), which trace.Tokens s
 import contextlib
 import io
 import os
+import re
 import shutil
 import signal
 import socket
@@ -186,6 +187,7 @@ class GuardedCommands:
         quiet: Quiet = Quiet.NONE,
         stdout_to_stderr: bool = False,
         check: bool = True,
+        show_matching: re.Pattern[bytes] | None = None,
     ) -> int:
         if not self._allowed(argv, cwd, env, log):
             if check:
@@ -202,6 +204,7 @@ class GuardedCommands:
             quiet=quiet,
             stdout_to_stderr=stdout_to_stderr,
             check=check,
+            show_matching=show_matching,
         )
 
     def describe(self, text: str) -> None:

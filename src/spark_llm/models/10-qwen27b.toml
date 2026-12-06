@@ -17,6 +17,16 @@ thinking_off = { chat_template_kwargs = { enable_thinking = false } }
 cybench_temperature = 0.6
 cybench_extra = { top_k = 20, top_p = 0.95 }
 
+# Aider's model settings (aider-polyglot.sh model_settings): the sampling above, and Qwen3.8's chat template, which
+# takes enable_thinking and reasoning_effort low, medium or xhigh (its default xhigh).
+[models.aider]
+temperature = 0.6
+top_p = 0.95
+extra_body = { top_k = 20 }
+enable_thinking = true
+efforts = ["low", "medium", "xhigh"]
+effort_message = "Qwen3.8's chat template takes reasoning_effort low, medium or xhigh (default xhigh), not '{effort}'"
+
 [[models.builds]]
 engine = "tensorfold"
 title = "Qwen3.8-27B Uncensored, MLX 4-bit + DFlash2"
@@ -46,6 +56,16 @@ id = "qwen27b"
 thinking_off = { chat_template_kwargs = { enable_thinking = false } }
 cybench_temperature = 0.6
 cybench_extra = { top_k = 20, top_p = 0.95 }
+
+# Aider's model settings (aider-polyglot.sh model_settings): the sampling above, and Qwen3.8's chat template, which
+# takes enable_thinking and reasoning_effort low, medium or xhigh (its default xhigh).
+[models.aider]
+temperature = 0.6
+top_p = 0.95
+extra_body = { top_k = 20 }
+enable_thinking = true
+efforts = ["low", "medium", "xhigh"]
+effort_message = "Qwen3.8's chat template takes reasoning_effort low, medium or xhigh (default xhigh), not '{effort}'"
 
 [[models.builds]]
 engine = "tensorfold"

@@ -12,12 +12,12 @@ from pathlib import Path
 import pytest
 
 from spark_llm.core import serving
-from spark_llm.core.serving import auth_check, probe_host, public_host, wait_ready
-from spark_llm.errors import EngineExited, SparkLlmError
+from spark_llm.core.serving import ROUTE, auth_check, lan_address, probe_host, public_host, wait_ready
+from spark_llm.errors import CommandFailed, EngineExited, SparkLlmError
 from tests.fakes import ConsoleLine
 from tests.fakes.http import HiddenKey
 from tests.unit.machine import HOME, Machine, machine, registry
-from tests.unit.oracle_shell import oracle_calls, oracle_engines
+from tests.unit.oracle_shell import oracle_calls, oracle_engines, run_bash
 
 WRONG = "spark-llm-probe-wrong-key"
 SERVED = "Qwen3.8-Flash-Next-Uncensored"
@@ -130,6 +130,44 @@ def test_public_host_leaves_hostnames_stderr_on_the_terminal() -> None:
     assert public_host(m.ctx) == "192.0.2.10"
     assert m.commands.queries[0].show_stderr
     assert m.console.lines == [ConsoleLine("err", "hostname: warning\n")]
+
+
+# The LAN address a benchmark's container reaches the server by (spark-llm.sh write_env 1735, aider-polyglot.sh host_ip
+# 165): one helper for both callers, run here against the two lines both scripts hold, word for word.
+LAN_LINES = """set -euo pipefail
+ip(){ printf '%s' "$ROUTED"; return "$RRC"; }
+hostname(){ printf '%s' "$HOSTS"; return "$HRC"; }
+b=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')
+b=${b:-$(hostname -I | awk '{print $1}')}
+printf '%s' "$b"
+"""
+ROUTED = "1.1.1.1 via 192.0.2.1 dev enP7s7 src 192.0.2.10 uid 1000 \n    cache \n"
+
+
+@pytest.mark.parametrize(
+    ("routed", "route_status", "hosts", "hosts_status"),
+    [
+        (ROUTED, 0, "", 0),
+        ("1.1.1.1 dev lo\n", 0, "192.0.2.11 10.0.0.2\n192.0.2.12\n", 0),  # no src: hostname -I's first words
+        ("1.1.1.1 src 10.1.1.1 src 10.2.2.2 x\nsrc 9.9.9.9\n", 0, "", 0),  # sed's last ` src ` of each line
+        ("", 2, "192.0.2.11\n", 0),  # ip fails: set -e and pipefail end the run with its status
+        ("1.1.1.1 dev lo\n", 0, "", 4),  # hostname fails: the same
+        ("1.1.1.1 dev lo\n", 0, "\n", 0),  # nothing at all
+    ],
+)
+def test_lan_address_is_the_oracles(routed: str, route_status: int, hosts: str, hosts_status: int) -> None:
+    oracle = run_bash(LAN_LINES, {"ROUTED": routed, "RRC": str(route_status), "HOSTS": hosts, "HRC": str(hosts_status)})
+    m = machine()
+    m.commands.answer(ROUTE, routed, returncode=route_status)
+    m.commands.answer(["hostname", "-I"], hosts, returncode=hosts_status)
+
+    if oracle.returncode != 0:
+        with pytest.raises(CommandFailed) as failed:
+            lan_address(m.ctx)
+        assert (failed.value.returncode, failed.value.shown) == (oracle.returncode, True)
+        return
+    assert lan_address(m.ctx) == oracle.stdout
+    assert [q.show_stderr for q in m.commands.queries] == [False, True][: len(m.commands.queries)]
 
 
 def test_public_host_of_one_address_is_that_address() -> None:

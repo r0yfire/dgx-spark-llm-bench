@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -185,6 +186,57 @@ def test_run_streams_to_log_and_appends(tmp_path: Path) -> None:
     assert log.read_text() == "first\nwarn\nlast\nagain\noops\n"
     commands.run(["echo", "fresh"], log=log)
     assert log.read_text() == "fresh\n"
+
+
+# aider-polyglot.sh 252: `bench ... 2>&1 | tee -a "$d/benchmark.log" | grep -a -E '^(  pass_rate|...)'`
+SHOWN = re.compile(rb"^(  pass_rate|  percent_cases|  completed_tests|fnames:|Copying)")
+
+
+def test_run_with_show_matching_tees_into_the_log_and_shows_the_matching_lines_as_they_come(
+    capfdbinary: pytest.CaptureFixture[bytes], tmp_path: Path
+) -> None:
+    commands = SubprocessCommands(PATH_ONLY)
+    log, release = tmp_path / "benchmark.log", tmp_path / "release"
+    log.write_bytes(b"an earlier session\n")
+    script = (
+        "import os, sys, time\n"
+        "sys.stdout.buffer.write(b'fnames: /x/clock\\nnoise\\n'); sys.stdout.flush()\n"
+        "sys.stderr.write('Copying x\\n'); sys.stderr.flush()\n"
+        "while not os.path.exists(sys.argv[1]): time.sleep(0.05)\n"
+        "sys.stdout.buffer.write(b'  pass_rate_1: 5\\xff\\n  x pass_rate\\n  completed_tests: 2')\n"
+        "sys.exit(3)\n"
+    )
+    statuses: list[int] = []
+    worker = threading.Thread(
+        target=lambda: statuses.append(
+            commands.run([PYTHON, "-c", script, str(release)], log=log, append=True, check=False, show_matching=SHOWN)
+        )
+    )
+    shown = bytearray()
+
+    worker.start()
+    try:  # both there while the program still runs
+        assert wait_for(lambda: log.read_bytes() == b"an earlier session\nfnames: /x/clock\nnoise\nCopying x\n")
+        assert wait_for(
+            lambda: bool(shown.extend(capfdbinary.readouterr().out)) or shown == b"fnames: /x/clock\nCopying x\n"
+        )
+    finally:
+        release.write_text("")
+        worker.join(30)
+    shown += capfdbinary.readouterr().out
+    assert statuses == [3]  # the program's status, as PIPESTATUS[0] reads it
+    assert log.read_bytes().endswith(b"Copying x\n  pass_rate_1: 5\xff\n  x pass_rate\n  completed_tests: 2")
+    # grep: each matching line as it is, bytes and all, and a newline after a last line without one
+    assert bytes(shown) == b"fnames: /x/clock\nCopying x\n  pass_rate_1: 5\xff\n  completed_tests: 2\n"
+
+
+def test_run_with_show_matching_needs_a_log_and_no_input(tmp_path: Path) -> None:
+    commands = SubprocessCommands(PATH_ONLY)
+
+    with pytest.raises(ValueError, match="a log"):
+        commands.run(["true"], show_matching=SHOWN)
+    with pytest.raises(ValueError, match="input"):
+        commands.run(["cat"], log=tmp_path / "x.log", input="x", show_matching=SHOWN)
 
 
 def test_run_status_and_check() -> None:
