@@ -1,7 +1,9 @@
 """tools/check_links.py: every link in the repository's Markdown files that points inside the repository leads to a
 file or folder that exists there, and every anchor (`#name`) to a heading or an `id` of the Markdown file it names, as
-GitHub makes them. Links to other sites are counted and never fetched. Each test writes a small tree of its own."""
+GitHub makes them. Links to other sites are counted and never fetched. Each test writes a small tree of its own, or
+adds a link to a copy of the repository's tracked files."""
 
+import shutil
 import socket
 import subprocess
 import sys
@@ -349,3 +351,107 @@ def test_a_link_wrapped_onto_an_ordered_marker_but_1_is_one_link(tmp_path: Path)
 
     assert done.returncode == 1, done.stdout
     assert "README.md:3: docs/nothere.md: no such file or folder" in done.stderr
+
+
+# The re-review's inputs of round 3 (re-review of Task 28 fix round 3, NB-C): only a blockquote's start ends a
+# paragraph (a line of up to three spaces, then `>`, after a paragraph that is not quoted). A plain line after a quoted
+# one is the quoted paragraph's lazy continuation, and a line indented four spaces that starts `>` is no quote. An
+# empty quote line (`>` alone) ends a quoted paragraph, as a blank line does.
+LAZY = {  # the text after `# Top` and a blank line, and the line of the broken link (None: no link, status 0)
+    "L1-link-wrapped-onto-a-lazy-line": ("> See [the results of\nthe run](docs/nothere.md) here.\n", 3),
+    "L2-code-span-across-a-lazy-line": ("> stray ` here\nlazy [broken](docs/nothere.md) and `y`\n", None),
+    "L5-link-wrapped-onto-an-indented-quote-mark": ("See [the results of\n    > the run](docs/nothere.md) here.\n", 3),
+    "empty-quote-line-ends-the-paragraph": ("> one stray ` here\n>\n> [broken](docs/nothere.md) and `y`\n", 5),
+}
+
+
+@pytest.mark.parametrize("case", list(LAZY))
+def test_a_quoted_paragraph_runs_through_its_lazy_lines_to_a_blank_or_empty_quote_line(
+    tmp_path: Path, case: str
+) -> None:
+    text, line = LAZY[case]
+    repo = tree(tmp_path, {"README.md": "# Top\n\n" + text, "docs/a.md": "# A\n"})
+
+    done = check(repo)
+
+    assert done.returncode == (0 if line is None else 1), done.stdout + done.stderr
+    if line is not None:
+        assert f"README.md:{line}: docs/nothere.md: no such file or folder" in done.stderr
+
+
+# The other inputs of the four reviews that ran on small trees: the first review's (F2, one README), and the third
+# re-review's one-dash setext underline and sibling ordered item.
+def test_the_first_reviews_links_github_cannot_follow_fail(tmp_path: Path) -> None:
+    repo = tree(
+        tmp_path,
+        {
+            "docs/results.md": "# Results\n\n## Agent loop\n\n## _Quality_ table\n",
+            "README.md": "1. [case](docs/Results.md#agent-loop)\n2. [multi\nline](docs/nothere.md)\n"
+            "3. [emph](docs/results.md#_quality_-table)\n",
+        },
+    )
+
+    done = check(repo)
+
+    assert done.returncode == 1
+    assert "README.md:1: docs/Results.md#agent-loop: no such file or folder (the case of a name differs)" in done.stderr
+    assert "README.md:2: docs/nothere.md: no such file or folder" in done.stderr
+    assert "README.md:4: docs/results.md#_quality_-table: docs/results.md has no heading or id" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A ` heading\n-\nText with [broken](docs/nothere.md) and `y`.\n",
+        "1. one stray ` here\n2. [broken](docs/nothere.md) and `y`\n",
+    ],
+    ids=["setext-one-dash", "ordered-sibling-item"],
+)
+def test_a_stray_backtick_before_a_one_dash_underline_or_a_sibling_item_hides_no_link(
+    tmp_path: Path, text: str
+) -> None:
+    repo = tree(tmp_path, {"README.md": "# Top\n\n" + text, "docs/a.md": "# A\n"})
+
+    done = check(repo)
+
+    assert done.returncode == 1, done.stdout
+    assert "docs/nothere.md: no such file or folder" in done.stderr
+
+
+# The first re-review's inputs (re-review of Task 28 fix round 1, F2), each on a copy of the repository's tracked files.
+@pytest.fixture(scope="module")
+def tracked(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=False)
+    if listed.returncode != 0:
+        pytest.skip("not a git checkout: the repository's files cannot be listed")
+    base = tmp_path_factory.mktemp("tracked")
+    for name in filter(None, listed.stdout.decode().split("\0")):
+        source = ROOT / name
+        if source.is_file() or source.is_symlink():
+            (base / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, base / name, follow_symlinks=False)
+    return base
+
+
+REAL_TREE = {
+    "unedited": ("README.md", "", 0),
+    "a-missing-anchor": ("README.md", "\nSee [the loop](docs/results.md#agent-loops).\n", 1),
+    "a-file-name-in-another-case": ("README.md", "\nSee [the results](docs/Results.md).\n", 1),
+    "a-folder-name-in-another-case": ("README.md", "\nSee [the results](Docs/results.md).\n", 1),
+    "the-readme-in-another-case": ("docs/results.md", "\nBack to [the README](../readme.md).\n", 1),
+    "an-anchor-in-another-case": ("README.md", "\nSee [the loop](docs/results.md#Agent-Loop).\n", 1),
+    "a-wrapped-link-to-a-missing-file": ("README.md", "\nSee [agent\nloop](docs/result.md#agent-loop).\n", 1),
+}
+
+
+@pytest.mark.parametrize("probe", list(REAL_TREE))
+def test_a_link_added_to_the_real_tree_gives_its_status(tracked: Path, tmp_path: Path, probe: str) -> None:
+    name, text, status = REAL_TREE[probe]
+    repo = tmp_path / "repo"
+    shutil.copytree(tracked, repo, symlinks=True)
+    with (repo / name).open("a") as file:
+        file.write(text)
+
+    done = check(repo)
+
+    assert done.returncode == status, done.stderr

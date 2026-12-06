@@ -1,13 +1,17 @@
-"""tools/readme_numbers.py: every table row of the README at the commit tests/oracle/ORACLE_COMMIT names (the Bash
-tool's last README, with the owner's results) is a row of the checkout's README or docs/, cell by cell, and no row
-there keyed like an old one differs from it; every sentence of it that holds numbers is on one line with each number's
-neighbors; and every line with a number in the results (README's `## Results`, docs/results.md) is an old results
-line. Prose may point a link inside the repository elsewhere once its text moves; a row keeps its links as they were."""
+"""tools/readme_numbers.py: the results of the README at the commit tests/oracle/ORACLE_COMMIT names (the Bash tool's
+last README, with the owner's measured results) are in the checkout's README and docs/results.md line for line, in
+their order, their tables whole in docs/results.md and the README's summary the rows the tool pins under each caption;
+every table row of it is a row of the README or docs/, cell by cell, and no row elsewhere that names what an old row
+names differs from it; and every sentence of it that holds numbers is on one line with each number's neighbors. Prose
+may point a link inside the repository elsewhere once its text moves; a row keeps its links as they were."""
 
+import importlib.util
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -70,10 +74,11 @@ def test_every_row_and_number_moved_whole_passes(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith("readme_numbers: the README in ")
     assert done.stdout.endswith(
-        ": its results line for line in README.md and docs/results.md (and up to 9 lines of their own, none with "
-        "a number), their 0 tables whole in docs/results.md and a selection in README.md; 3 table rows, each a row of "
-        "README.md or docs/ cell by cell, and no copy of an old table with a changed row; 7 numbers in 3 sentences, "
-        "each on one line with its neighbors (2 files)\n"
+        ": its results line for line and in order in README.md and docs/results.md, with the 9 lines of their own the "
+        "tool names (none with a number); its 0 results tables whole in docs/results.md, and the README's summary the "
+        "2 tables the tool pins; 3 table rows, each a row of README.md or docs/ cell by cell, and no row elsewhere "
+        "that names what an old row names but differs from it; 7 numbers in 3 sentences, each on one line with its "
+        "neighbors (2 files)\n"
     )
 
 
@@ -99,7 +104,8 @@ def test_a_value_changed_in_a_row_fails_naming_the_row(tmp_path: Path) -> None:
     assert f"readme_numbers: the table row at line 5 of the old README is missing: {ROWS[2]}" in done.stderr
     changed = ROWS[2].replace("59.1", "59.2")
     keyed = "a row with an old row's first cell ('Qwen3.8-27B Uncensored') is none of them"
-    assert f"readme_numbers: docs/tables.md:5: {keyed}: {changed}" in done.stderr
+    assert f"readme_numbers: docs/tables.md:5: {keyed}" in done.stderr
+    assert done.stderr.count(changed) == 1
 
 
 def test_each_sentence_needs_its_numbers_with_their_neighbors_not_just_the_numbers(tmp_path: Path) -> None:
@@ -200,6 +206,27 @@ def test_an_oracle_commit_it_cannot_read_is_status_2(repo: Path, text: str) -> N
     assert done.stderr.startswith("readme_numbers: cannot read the README at ORACLE_COMMIT")
 
 
+# A small old README with a Results section, run in this process: its summary is pinned by its own old lines (the tool's
+# SUMMARY names the real README's), with the captions, the lines of the new text's own, given here.
+@pytest.fixture(scope="module")
+def tool() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("readme_numbers_under_test", TOOL)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def problems(
+    tool: ModuleType, old: str, files: dict[str, str], summary: dict[str, tuple[int, ...]], own: dict[str, str]
+) -> list[str]:
+    """The tool's problems with `files` against `old`, with `summary` as its SUMMARY and `own` (the README's lines of
+    its own there: the captions) as its NEW_RESULTS_LINES."""
+    check = tool.Check(old, files, own={("README.md", line): why for line, why in own.items()}, summary=summary)
+    check.run()
+    return list(check.problems)
+
+
 # The review's failing inputs (review of Task 28, F1): results that sit in the README's summary and in docs/results.md,
 # so that each number has a surplus, then one copy edited. Every edit must fail.
 RESULTS_OLD = (
@@ -224,12 +251,16 @@ RESULTS_OLD = (
     + "\n"
 )
 RESULTS_LINES = RESULTS_OLD.splitlines()
+CAPTION = "Both builds:"
+RESULTS_SUMMARY = {CAPTION: (5, 7, 8)}  # the old table's header, then both of its rows
+RESULTS_OWN = {CAPTION: "the summary's caption"}
 
 
 def summarized() -> dict[str, str]:
-    """The README holds a summary (both rows and the first bullet), docs/results.md every row and the second bullet."""
+    """The README holds a summary (both rows, under its caption, and the first bullet), docs/results.md every row and
+    the second bullet."""
     return {
-        "README.md": "\n".join([*RESULTS_LINES[:8], "", RESULTS_LINES[9]]) + "\n",
+        "README.md": "\n".join([*RESULTS_LINES[:4], CAPTION, "", *RESULTS_LINES[4:8], "", RESULTS_LINES[9]]) + "\n",
         "docs/results.md": "\n".join(["# Results", "", *RESULTS_LINES[4:8], "", RESULTS_LINES[10]]) + "\n",
     }
 
@@ -241,10 +272,8 @@ def edited(path: str, old: str, new: str) -> dict[str, str]:
     return files
 
 
-def test_the_summary_as_written_passes(tmp_path: Path) -> None:
-    done = with_old(tmp_path, summarized(), old=RESULTS_OLD)
-
-    assert done.returncode == 0, done.stderr
+def test_the_summary_as_written_passes(tool: ModuleType) -> None:
+    assert problems(tool, RESULTS_OLD, summarized(), RESULTS_SUMMARY, RESULTS_OWN) == []
 
 
 @pytest.mark.parametrize(
@@ -257,10 +286,44 @@ def test_the_summary_as_written_passes(tmp_path: Path) -> None:
     ],
     ids=["summary-row-decode", "summary-row-cybench", "prose-number", "prose-swap"],
 )
-def test_a_result_edited_where_a_copy_of_it_survives_fails(tmp_path: Path, path: str, old: str, new: str) -> None:
-    done = with_old(tmp_path, edited(path, old, new), old=RESULTS_OLD)
+def test_a_result_edited_where_a_copy_of_it_survives_fails(tool: ModuleType, path: str, old: str, new: str) -> None:
+    assert problems(tool, RESULTS_OLD, edited(path, old, new), RESULTS_SUMMARY, RESULTS_OWN)
 
-    assert done.returncode == 1, done.stdout
+
+def test_the_summary_is_the_rows_its_pin_names_under_its_caption(tool: ModuleType) -> None:
+    # A selection that drops a row, a caption missing, a table under no caption: each fails
+    dropped = edited("README.md", RESULTS_LINES[7] + "\n", "")
+    uncaptioned = edited("README.md", CAPTION + "\n\n", "")
+    elsewhere = edited("README.md", RESULTS_LINES[9], f"{RESULTS_LINES[9]}\n\n{RESULTS_LINES[4]}\n{RESULTS_LINES[5]}")
+
+    assert any("the table is not the one SUMMARY names" in text for text in problems(
+        tool, RESULTS_OLD, dropped, RESULTS_SUMMARY, RESULTS_OWN))  # fmt: skip
+    found = problems(tool, RESULTS_OLD, uncaptioned, RESULTS_SUMMARY, RESULTS_OWN)
+    assert any("a line of its own the results need is not in its results: 'Both builds:'" in text for text in found)
+    assert any("a table in the README's results under no caption of SUMMARY" in text for text in found)
+    assert any("a table in the README's results under no caption of SUMMARY" in text for text in problems(
+        tool, RESULTS_OLD, elsewhere, RESULTS_SUMMARY, RESULTS_OWN))  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [(5, 8, 7), (5, 7, 7), (6, 7), (7, 8), (5, 7, 99)],
+    ids=["out-of-order", "twice", "separator-as-header", "a-row-as-header", "no-such-line"],
+)
+def test_a_pin_that_names_no_header_then_rows_of_one_old_results_table_fails(
+    tool: ModuleType, pin: tuple[int, ...]
+) -> None:
+    found = problems(tool, RESULTS_OLD, summarized(), {CAPTION: pin}, RESULTS_OWN)
+
+    assert any(text.startswith(f"SUMMARY's table under {CAPTION!r}") for text in found), found
+
+
+def test_the_tools_own_pin_is_the_real_readmes_and_fails_another(tool: ModuleType) -> None:
+    # The tool's SUMMARY names lines of the README at ORACLE_COMMIT; read against another old README, it fails loudly
+    check = tool.Check(RESULTS_OLD, summarized())
+    check.run()
+
+    assert any(text.startswith("SUMMARY's table under") for text in check.problems)
 
 
 # The re-review's failing inputs (re-review of Task 28 fix round 1, F1): the README's summary tables copy rows of the
@@ -302,15 +365,18 @@ T = TABLES_OLD.splitlines()
 PINNED_VLLM = (
     "| `VLLM_IMAGE` | `ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:" + "a" * 64 + "` | vLLM image built for the Spark |"
 )
+QUALITY = "Quality, as the summary gives it:"
+TABLES_SUMMARY = {QUALITY: (14, 16, 18)}  # the quality table's header, hibrid48's row and CyberTiel's
+TABLES_OWN = {QUALITY: "the summary's caption"}
 
 
 def with_summary() -> dict[str, str]:
-    """README: a summary (the quality table's header and two of its rows, in order) and the settings with the image
-    default pinned; docs/results.md: the results section whole; docs/from-the-bash-tool.md: the old settings row;
-    docs/benchmarks/cybench.md: a copy of a settings row the README also holds."""
+    """README: a summary (the quality table's header and two of its rows, in order, under its caption) and the settings
+    with the image default pinned; docs/results.md: the results section whole; docs/from-the-bash-tool.md: the old
+    settings row; docs/benchmarks/cybench.md: a copy of a settings row the README also holds."""
     return {
         "README.md": "\n".join(
-            ["# dgx-spark-llm-bench", "", "## Results", "", *T[13:16], T[17], "", *T[19:25]]
+            ["# dgx-spark-llm-bench", "", "## Results", "", QUALITY, "", *T[13:16], T[17], "", *T[19:25]]
         ).replace(T[23], PINNED_VLLM)
         + "\n",
         "docs/results.md": "\n".join(["# Results", "", *T[4:18]]) + "\n",
@@ -329,10 +395,8 @@ def changed(path: str, old: str, new: str) -> dict[str, str]:
     return files
 
 
-def test_the_tables_as_summarized_pass(tmp_path: Path) -> None:
-    done = with_old(tmp_path, with_summary(), old=TABLES_OLD)
-
-    assert done.returncode == 0, done.stderr
+def test_the_tables_as_summarized_pass(tool: ModuleType) -> None:
+    assert problems(tool, TABLES_OLD, with_summary(), TABLES_SUMMARY, TABLES_OWN) == []
 
 
 BOLD = (
@@ -358,10 +422,8 @@ COLUMN = (f"{T[13]}\n{T[14]}\n{T[15]}\n{T[17]}", f"{T[13][:-1]}| Notes |\n{T[14]
     ],
     ids=["trailing-empty-cell", "bold-first-cell", "rows-swapped", "row-replaced", "row-dropped", "column-added"],
 )
-def test_a_results_table_changed_in_any_way_fails(tmp_path: Path, path: str, old: str, new: str) -> None:
-    done = with_old(tmp_path, changed(path, old, new), old=TABLES_OLD)
-
-    assert done.returncode == 1, done.stdout
+def test_a_results_table_changed_in_any_way_fails(tool: ModuleType, path: str, old: str, new: str) -> None:
+    assert problems(tool, TABLES_OLD, changed(path, old, new), TABLES_SUMMARY, TABLES_OWN)
 
 
 @pytest.mark.parametrize(
@@ -372,18 +434,20 @@ def test_a_results_table_changed_in_any_way_fails(tmp_path: Path, path: str, old
             "| vLLM image built for the Spark |",
             "| vLLM image of the Spark |",
         ),  # the purpose, not the default
-        ("docs/benchmarks/cybench.md", T[24], f"{T[24]}\n{PINNED_VLLM}"),  # in another copy of the settings table
+        ("docs/from-the-bash-tool.md", T[23], PINNED_VLLM),  # the exception is the README's row only
     ],
     ids=["readme-purpose", "another-file"],
 )
 def test_the_image_default_exception_is_the_readmes_default_cell_only(
-    tmp_path: Path, path: str, old: str, new: str
+    tool: ModuleType, path: str, old: str, new: str
 ) -> None:
-    files = changed(path, old, new)  # the old row stays in docs/from-the-bash-tool.md
+    files = changed(path, old, new)
+    if path != "README.md":
+        files["docs/from-the-bash-tool.md"] += f"\n{T[23]}\n"  # the old row is still somewhere
 
-    done = with_old(tmp_path, files, old=TABLES_OLD)
+    found = problems(tool, TABLES_OLD, files, TABLES_SUMMARY, TABLES_OWN)
 
-    assert done.returncode == 1, done.stdout
+    assert any(f"{path}:" in text and "('VLLM_IMAGE') is none of them" in text for text in found), found
 
 
 @pytest.mark.parametrize(
@@ -392,20 +456,33 @@ def test_the_image_default_exception_is_the_readmes_default_cell_only(
         "| **`CYBENCH_ITER`** | `16` | Agent iterations per task |",  # the first cell bolded
         "| CYBENCH_ITER | `16` | Agent iterations per task |",  # its code marks dropped
         "| `CYBENCH_ITER` | `16` | Agent iterations per task | |",  # a hidden empty cell
+        "| `CYBENCH_ITER` | `16` | Agent iterations per task | hidden |",  # past the header's cells: GitHub hides it
     ],
-    ids=["bold", "plain", "trailing-cell"],
+    ids=["bold", "plain", "trailing-cell", "hidden-cell"],
 )
-def test_a_copy_of_a_row_elsewhere_changed_behind_a_formatting_change_fails(tmp_path: Path, new: str) -> None:
-    # The README keeps the old row, so the copy's change is found by its first cell alone, formatting aside
-    done = with_old(tmp_path, changed("docs/benchmarks/cybench.md", T[24], new), old=TABLES_OLD)
+def test_a_copy_of_a_row_elsewhere_changed_behind_a_formatting_change_fails(tool: ModuleType, new: str) -> None:
+    # The README keeps the old row, so the copy's change is found by its first cell and width, formatting aside
+    found = problems(tool, TABLES_OLD, changed("docs/benchmarks/cybench.md", T[24], new), TABLES_SUMMARY, TABLES_OWN)
 
-    assert done.returncode == 1, done.stdout
-    assert "docs/benchmarks/cybench.md:5: a row with an old row's first cell ('CYBENCH_ITER')" in done.stderr
+    assert any(
+        text.startswith("docs/benchmarks/cybench.md:5: a row with an old row's first cell ('CYBENCH_ITER')")
+        for text in found
+    ), found
 
 
-# The re-review's probes of round 2 (re-review of Task 28 fix round 2), on copies of the real README.md and docs/
-# against the README at ORACLE_COMMIT: a result's wording changed (gap 1), the results' scope escaped by a heading
-# (NB1), and results written in fenced code (O1). Each must fail.
+def test_a_readme_without_its_results_heading_fails(tool: ModuleType) -> None:
+    files = with_summary()
+    files["README.md"] = files["README.md"].replace("## Results\n", "## Outcomes\n")
+
+    found = problems(tool, TABLES_OLD, files, TABLES_SUMMARY, TABLES_OWN)
+
+    assert "README.md has no Results heading: the results' summary starts there" in found
+
+
+# Every probe of the four reviews of Task 28 (review-28-f4c66ec, rereview-28-fix1-f66faf1, rereview-28-fix2-5f9fb4b,
+# rereview-28-fix3-ccead54), and a few of this round's, each on a copy of the real README.md and docs/, against the
+# README at ORACLE_COMMIT: the status each must give. Left out, as agreed: the re-reviews' gap 2 (P3b, two numbers with
+# the same neighbors swapped between sentences of one line outside the results), which does not reach a result.
 def real_old_readme() -> str:
     commit = (ROOT / "tests" / "oracle" / "ORACLE_COMMIT").read_text().strip()
     found = subprocess.run(["git", "-C", str(ROOT), "cat-file", "blob", f"{commit}:README.md"], capture_output=True)
@@ -431,63 +508,236 @@ def test_the_real_docs_pass(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
 
 
-HIBRID48_QUALITY = "| Qwen3.8-Flash-Next Uncensored hibrid48 | vLLM 0.32 (myllmbox's kit) | **8 / 10**"
-HIBRID48_AGENT = "| Qwen3.8-Flash-Next Uncensored hibrid48 | vLLM 0.32 (myllmbox's kit) | 27,"
+type Probe = Callable[[dict[str, str]], None]
+
+
+def sub(path: str, old: str, new: str) -> Probe:
+    """`old` (once in the file) made `new`."""
+
+    def edit(files: dict[str, str]) -> None:
+        assert files[path].count(old) == 1, (path, old)
+        files[path] = files[path].replace(old, new)
+
+    return edit
+
+
+def swap(path: str, one: str, other: str) -> Probe:
+    def edit(files: dict[str, str]) -> None:
+        assert files[path].count(one) == files[path].count(other) == 1, (path, one, other)
+        files[path] = files[path].replace(one, "\0").replace(other, one).replace("\0", other)
+
+    return edit
+
+
+def add(path: str, text: str) -> Probe:
+    """`text` added at the end of the file (a new file when there is none)."""
+
+    def edit(files: dict[str, str]) -> None:
+        files[path] = files.get(path, "# New\n") + text
+
+    return edit
+
+
+def row_of(path: str, start: str, change: Callable[[str], str]) -> Probe:
+    """The one line of the file that starts with `start`, changed."""
+
+    def edit(files: dict[str, str]) -> None:
+        line = line_of(files[path], start)
+        assert files[path].count(line) == 1, line
+        files[path] = files[path].replace(line, change(line))
+
+    return edit
+
+
+def copy_row(path: str, start: str, into: str, after: str) -> Probe:
+    """The line of `path` that starts with `start` copied into `into`, on a line of its own after `after`."""
+
+    def edit(files: dict[str, str]) -> None:
+        sub(into, after, f"{after}\n{line_of(files[path], start)}")(files)
+
+    return edit
+
+
+README = "README.md"
+RESULTS = "docs/results.md"
+POLYSTRATA = "docs/engines/polystrata.md"
+VLLM = "docs/engines/vllm.md"
+FROM_BASH = "docs/from-the-bash-tool.md"
+CYBENCH = "docs/benchmarks/cybench.md"
+FASTEST = "The build with the fastest decode for each model, and the recommended one:"
+QUALITY_CAPTION = "Quality, on the Cybench and Aider Polyglot subsets:"
+SP_HEADER = (
+    "| Model | Engine | Decode tok/s (4k / 16k / 32k case) | Prefill tok/s (4k / 16k / 32k case) | ~208K needle |"
+)
+Q_HEADER = (
+    "| Model, build | Engine | Cybench solved | Cybench time | Aider pass rate, first / second try | Well-formed edits "
+    "| Aider time |"
+)
+QWEN27_TF = (
+    "| Qwen3.8-27B Uncensored | **TensorFold**, MLX 4-bit + DFlash2 | **59.1 / 58.4 / 54.2** | 1,414 / 1,349 / 1,316 "
+    "| found, **253 s** |"
+)
+QWEN27_VLLM = (
+    "| Qwen3.8-27B Uncensored | vLLM, NVFP4, MTP 2 drafts (previous default) | 18.9 / 18.0 / 16.9 | 1,887 / 1,971 / "
+    "1,808 | found, first token after 259 s |"
+)
+CYBERTIEL = (
+    "| CyberTiel 35B-A3B Q4_K_XL | **PolyStrata**, MTP | **97.2 / 87.6 / 85.9** | **3,648 / 3,583 / 3,491** | found, "
+    "**100 s** |"
+)
+CYBERTIEL_79 = CYBERTIEL.replace("97.2", "79.2")
+HIBRID48_SP = (
+    "| Qwen3.8-Flash-Next Uncensored hibrid48 | vLLM 0.32 (myllmbox's kit), MTP up to 9 drafts | 60.3 / 57.1 / 59.2 | "
+    "2,322 / 2,521 / 2,479 | found, 88.7 s |"
+)
+HIBRID48_AL = (
+    "| Qwen3.8-Flash-Next Uncensored hibrid48 | vLLM 0.32 (myllmbox's kit) | 27, 123,260 | 64 s | 2.41 / 2.97 s | 30 "
+    "| 81 s |"
+)
+HIBRID48_Q = (
+    "| Qwen3.8-Flash-Next Uncensored hibrid48 | vLLM 0.32 (myllmbox's kit) | **8 / 10** | 127 min | **46.7% / 86.7%** "
+    "(52 of 60) | 98.3% | 74 min |"
+)
+VLLM_OLD = "| `VLLM_IMAGE` | `ghcr.io/aeon-7/aeon-vllm-ultimate:latest` | vLLM image built for the Spark |"
 FASTER = "PolyStrata is the faster engine for both"
-FENCED_RESULT = "```text\nCyberTiel 35B-A3B Q4_K_XL on PolyStrata: 79.2 tok/s decode\n```\n"
-FENCED_ROW = "```\n| CyberTiel 35B-A3B Q4_K_XL | PolyStrata | 79.2 |\n```\n"
-DECORATED = '## Results <a id="numbers"></a>\n'
-PROBES = {
-    "W1-twice-as-slow": [("README.md", "almost twice as fast as veloGB10", "almost twice as slow as veloGB10")],
-    "W2-solved-by-every-build": [("docs/results.md", "Only LockTalk was failed by", "Only LockTalk was solved by")],
-    "W3-the-faster-engine": [("docs/results.md", FASTER, FASTER.replace("PolyStrata", "llama.cpp"))],
-    "W4b-another-engine": [
-        ("README.md", "hibrid48 on `vllm-myllmbox`**", "hibrid48 on `vllm-flash`**"),
-        ("README.md", "--start flashnext-abl --engine vllm-myllmbox", "--start flashnext-abl --engine vllm-flash"),
-    ],
-    "W5-slowest-decode": [("README.md", "The build with the fastest decode", "The build with the slowest decode")],
-    "B1a-summary-promoted": [("README.md", "### Summary", "## Summary"), ("README.md", HIBRID48_QUALITY, None)],
-    "B1e-results-heading-decorated": [("README.md", "## Results\n", DECORATED), ("README.md", HIBRID48_QUALITY, None)],
-    "O1a-fenced-result-in-the-readme": [("README.md", "### Summary\n", f"### Summary\n\n{FENCED_RESULT}")],
-    "O1b-fenced-row-in-the-results": [("docs/results.md", "## Agent loop\n", f"## Agent loop\n\n{FENCED_ROW}")],
-}
+P2B = sub(README, HIBRID48_Q, HIBRID48_AL)  # the README's quality row for hibrid48 replaced by its agent-loop row
+SUMMARY_PROMOTED = sub(README, "### Summary", "## Summary")
+DECODE_79 = sub(README, "**97.2 / 87.6 / 85.9**", "**79.2 / 87.6 / 85.9**")
+SUMMARY_RENAMED = sub(README, "### Summary", "### At a glance")
+HEADER_TIGHTENED = sub(README, "| Decode tok/s (4k / 16k / 32k case) |", "| Decode tok/s (4k/16k/32k) |")
+N4_HEADER = "| Model | Engine | Decode tok/s | Prefill tok/s | Needle |\n|---|---|---|---|---|\n"
+
+PROBES: dict[str, tuple[int, list[Probe]]] = {
+    # review-28-f4c66ec, F1
+    "F1-prose-number": (1, [sub(RESULTS, "99 of its 127 minutes", "99 of its 172 minutes")]),
+    "F1-prose-swap": (1, [sub(README, "after 88.7 s, against 162 s", "after 162 s, against 88.7 s")]),
+    "F1-summary-decode": (1, [DECODE_79]),
+    "F1-summary-cybench": (1, [sub(README, HIBRID48_Q, HIBRID48_Q.replace("**8 / 10**", "**9 / 10**"))]),
+    # rereview-28-fix1-f66faf1, F1
+    "P1a-trailing-empty-cell": (1, [sub(README, CYBERTIEL, CYBERTIEL_79 + "|")]),
+    "P1b-bold-first-cell": (1, [sub(README, CYBERTIEL, CYBERTIEL_79.replace("| CyberTiel 35B-A3B Q4_K_XL |",
+                                                                            "| **CyberTiel 35B-A3B Q4_K_XL** |"))]),
+    "P1c-trailing-empty-cell": (1, [sub(README, HIBRID48_Q, HIBRID48_Q.replace("**8 / 10**", "**9 / 10**") + " |")]),
+    "P2a-rows-swapped": (1, [swap(RESULTS, HIBRID48_AL, HIBRID48_Q)]),
+    "P2b-another-tables-row": (1, [P2B]),
+    "P4-row-dropped": (1, [sub(RESULTS, CYBERTIEL + "\n", "")]),
+    "neighbors-swapped": (1, [sub("docs/benchmarks/speed.md", "in 25-30 turns", "in 30-25 turns")]),
+    "numbers-swapped-across-sentences": (1, [sub(RESULTS, "99 of its 127 minutes", "99 of its 264 minutes"),
+                                             sub(RESULTS, "220 of its 264 minutes", "220 of its 127 minutes")]),
+    # rereview-28-fix2-5f9fb4b
+    "B3-row-without-its-leading-pipe": (1, [sub(README, CYBERTIEL, CYBERTIEL_79[2:])]),
+    "row-in-a-blockquote": (1, [sub(RESULTS, "## Agent loop\n", f"## Agent loop\n\n> {CYBERTIEL_79}\n")]),
+    "html-table": (1, [sub(README, "### Summary\n", "### Summary\n\n<table><tr><td>CyberTiel 35B-A3B Q4_K_XL</td>"
+                                                   "<td>79.2</td></tr></table>\n")]),
+    "E1-readme-purpose": (1, [sub(README, "| vLLM image built for the Spark |", "| vLLM image of the Spark |")]),
+    "E2-another-files-default": (1, [sub(FROM_BASH, VLLM_OLD, VLLM_OLD.replace(":latest", ":v9")),
+                                     add(VLLM, f"\n{VLLM_OLD}\n")]),
+    "E3-readme-default": (0, [row_of(README, "| `VLLM_IMAGE` |", lambda line: "| `VLLM_IMAGE` | "
+                                     "`ghcr.io/aeon-7/aeon-vllm-ultimate:v9` | vLLM image built for the Spark |")]),
+    "E4-trailing-empty-cell": (1, [row_of(README, "| `VLLM_IMAGE` |", lambda line: line + " |")]),
+    "E5-bold-first-cell": (1, [sub(README, "| `VLLM_IMAGE` |", "| **`VLLM_IMAGE`** |")]),
+    "E6-pinned-row-copied": (1, [copy_row(README, "| `VLLM_IMAGE` |", FROM_BASH, VLLM_OLD)]),
+    "B1a-summary-promoted": (1, [SUMMARY_PROMOTED, P2B]),
+    "B1b-summary-promoted-bold": (1, [SUMMARY_PROMOTED, sub(README, CYBERTIEL, CYBERTIEL_79.replace(
+        "| CyberTiel 35B-A3B Q4_K_XL |", "| **CyberTiel 35B-A3B Q4_K_XL** |"))]),
+    "B1c-summary-promoted-footnote": (1, [SUMMARY_PROMOTED, sub(README, CYBERTIEL, CYBERTIEL_79.replace(
+        "| CyberTiel 35B-A3B Q4_K_XL |", "| CyberTiel 35B-A3B Q4_K_XL<sup>1</sup> |"))]),
+    "B1d-summary-promoted-recommended": (1, [SUMMARY_PROMOTED, sub(README, CYBERTIEL, CYBERTIEL_79.replace(
+        "| CyberTiel 35B-A3B Q4_K_XL |", "| CyberTiel 35B-A3B Q4_K_XL (recommended) |"))]),
+    "B1e-results-heading-decorated": (1, [sub(README, "## Results\n", '## Results <a id="numbers"></a>\n'), P2B]),
+    "K1-a-variable-table": (0, [add(VLLM, "\n| Variable | Meaning |\n|---|---|\n| `X_REPO` | a repo |\n")]),
+    "K3-a-model-table": (0, [add(VLLM, "\n| Model | Revision |\n|---|---|\n| qwen27b | abc |\n")]),
+    "W1-twice-as-slow": (1, [sub(README, "almost twice as fast as veloGB10", "almost twice as slow as veloGB10")]),
+    "W2-solved-by-every-build": (1, [sub(RESULTS, "Only LockTalk was failed by", "Only LockTalk was solved by")]),
+    "W3-the-faster-engine": (1, [sub(RESULTS, FASTER, FASTER.replace("PolyStrata", "llama.cpp"))]),
+    "W4b-another-engine": (1, [
+        sub(README, "hibrid48 on `vllm-myllmbox`**", "hibrid48 on `vllm-flash`**"),
+        sub(README, "--start flashnext-abl --engine vllm-myllmbox", "--start flashnext-abl --engine vllm-flash"),
+    ]),
+    "W5-slowest-decode": (1, [sub(README, FASTEST, FASTEST.replace("fastest", "slowest"))]),
+    "B7-swap-row": (1, [sub(README, QWEN27_TF, QWEN27_VLLM)]),
+    "gap2-disk-space-swapped": (1, [sub(README, "About 80 GB", "About 262 GB"), sub(README, "about 262 GB",
+                                                                                    "about 80 GB")]),
+    "O1a-fenced-result-in-the-readme": (1, [sub(README, "### Summary\n", "### Summary\n\n```text\nCyberTiel 35B-A3B "
+                                                "Q4_K_XL on PolyStrata: 79.2 tok/s decode\n```\n")]),
+    "O1b-fenced-row-in-the-results": (1, [sub(RESULTS, "## Agent loop\n", "## Agent loop\n\n```\n| CyberTiel "
+                                              "35B-A3B Q4_K_XL | PolyStrata | 79.2 |\n```\n")]),
+    # rereview-28-fix3-ccead54
+    "N11-heading-under-results": (1, [sub(README, "## Results\n\n", "## Results\n\n### Highlights\n\n")]),
+    "N1-summary-renamed-slowest": (1, [SUMMARY_RENAMED, sub(README, FASTEST, FASTEST.replace("fastest", "slowest"))]),
+    "N2-heading-above-the-caption": (1, [sub(README, FASTEST, "### Fastest builds\n\n" + FASTEST.replace(
+        "fastest", "slowest"))]),
+    "N10-summary-renamed-lead-changed": (1, [SUMMARY_RENAMED, sub(
+        README, "Measured on one DGX Spark with the Bash tool, which ran", "Measured on four DGX Sparks with the "
+        "package, which ran")]),
+    "B7-drop-recommended": (1, [sub(README, HIBRID48_SP + "\n", "")]),
+    "B7-swap-captions": (1, [swap(README, FASTEST, QUALITY_CAPTION)]),
+    "N3d-summary-renamed-header-tightened": (1, [SUMMARY_RENAMED, HEADER_TIGHTENED, DECODE_79]),
+    "N3c-heading-inserted-header-tightened": (1, [sub(README, FASTEST, "### Fastest builds\n\n" + FASTEST),
+                                                  HEADER_TIGHTENED, DECODE_79]),
+    "N4-a-table-of-its-own-elsewhere": (1, [add(POLYSTRATA, f"\n{N4_HEADER}{CYBERTIEL_79}\n")]),
+    "N4c-the-row-alone-after-a-paragraph": (1, [add(POLYSTRATA, f"\nMeasured:\n{CYBERTIEL_79}\n")]),
+    "S1-settings-header-renamed": (1, [sub(CYBENCH, "| Variable | Default | Purpose |", "| Setting | Default | "
+                                           "Purpose |"), sub(CYBENCH, "| `CYBENCH_ITER` | `15` |",
+                                                             "| `CYBENCH_ITER` | `16` |")]),
+    "S3-readme-settings-header-renamed": (1, [sub(README, "| Variable | Default | Purpose |", "| Variable | Default "
+                                                  "| What it sets |"), sub(README, "| vLLM image built for the "
+                                                                           "Spark |", "| vLLM image of the Spark |")]),
+    "E2-defaults-header-of-its-own": (1, [sub(FROM_BASH, VLLM_OLD, VLLM_OLD.replace(":latest", ":v9")),
+                                          add(FROM_BASH, f"\n{VLLM_OLD}\n")]),
+    "N5-new-results-in-the-old-format": (0, [add("docs/results-2027.md", f"\n{SP_HEADER}\n|---|---|---|---|---|\n"
+                                                 "| NewModel 9B | **PolyStrata**, MTP | 120.0 / 110.0 / 100.0 | "
+                                                 "3,000 / 2,900 / 2,800 | found, 90 s |\n")]),
+    "P2b-elsewhere": (1, [add(VLLM, f"\n{Q_HEADER}\n|---|---|---|---|---|---|---|\n{HIBRID48_AL}\n")]),
+    # this round's own: a results row copied elsewhere with a column added or dropped, a cell GitHub hides, no outer
+    # pipe, or under another header
+    "N4-a-column-added": (1, [add(POLYSTRATA, f"\n{N4_HEADER[:-1]}| Notes |\n|---|---|---|---|---|---|\n"
+                                              f"{CYBERTIEL_79} rerun |\n")]),
+    "N4-columns-dropped": (1, [add(POLYSTRATA, "\n| Model | Decode tok/s |\n|---|---|\n| CyberTiel 35B-A3B Q4_K_XL "
+                                               "| **79.2 / 87.6 / 85.9** |\n")]),
+    "N4-a-hidden-cell": (1, [add(POLYSTRATA, f"\n{N4_HEADER}{CYBERTIEL_79} x |\n")]),
+    "N4-no-outer-pipes": (1, [add(POLYSTRATA, f"\n{N4_HEADER}{CYBERTIEL_79[2:-2]}\n")]),
+    "N4-a-header-of-results": (1, [add(POLYSTRATA, f"\n{CYBERTIEL_79}\n|---|---|---|---|---|\n")]),
+    "N4-labels-swapped": (1, [add(POLYSTRATA, "\n| Model | Engine | Prefill tok/s (4k / 16k / 32k case) | Decode "
+                                              "tok/s (4k / 16k / 32k case) | ~208K needle |\n|---|---|---|---|---|\n"
+                                              f"{CYBERTIEL}\n")]),
+    "S4-settings-hidden-cell": (1, [sub(CYBENCH, "| `CYBENCH_ITER` | `15` | Agent iterations per task |",
+                                        "| `CYBENCH_ITER` | `16` | Agent iterations per task | x |")]),
+    "N5-a-copy-of-a-results-row-as-it-was": (0, [add(POLYSTRATA, f"\n{SP_HEADER}\n|---|---|---|---|---|\n"
+                                                                 f"{CYBERTIEL}\n")]),
+    # the re-review's order probes (rereview-28-fix3-ccead54, out of scope there)
+    "N6-sections-swapped": (1, [swap(RESULTS, "## Single prompts\n", "## Agent loop\n"),
+                                swap(RESULTS, "- [Single prompts](#single-prompts)", "- [Agent loop](#agent-loop)")]),
+    "N7-method-paragraphs-swapped": (1, [lambda files: files.__setitem__(RESULTS, swapped_lines(files[RESULTS],
+                                                                                               "Measured on one DGX "
+                                                                                               "Spark (November",
+                                                                                               "`--speed agentic`"))]),
+    "N8-a-bullet-moved": (1, [lambda files: files.__setitem__(RESULTS, moved_line(files[RESULTS], "- Only LockTalk",
+                                                                                  "- Every engine reused"))]),
+    "N9-commands-swapped": (1, [lambda files: files.__setitem__(README, swapped_lines(
+        files[README], "./spark-llm.sh --install flashnext-abl", "./spark-llm.sh --start flashnext-abl"))]),
+}  # fmt: skip
+
+
+def swapped_lines(text: str, one: str, other: str) -> str:
+    """`text` with its lines that start with `one` and `other` swapped."""
+    first, second = line_of(text, one), line_of(text, other)
+    return text.replace(first, "\0").replace(second, first).replace("\0", second)
+
+
+def moved_line(text: str, start: str, before: str) -> str:
+    """`text` with its line that starts with `start` moved to just before the one that starts with `before`."""
+    line, there = line_of(text, start), line_of(text, before)
+    return text.replace(line + "\n", "").replace(there, f"{line}\n{there}")
 
 
 @pytest.mark.parametrize("probe", list(PROBES))
-def test_a_result_reworded_scoped_out_or_fenced_fails(tmp_path: Path, probe: str) -> None:
+def test_each_probe_of_the_reviews_gives_its_status_on_the_real_docs(tmp_path: Path, probe: str) -> None:
+    status, edits = PROBES[probe]
     files = real_docs()
-    for path, old, new in PROBES[probe]:
-        if new is None:  # the README's quality row replaced by hibrid48's agent-loop row (P2b)
-            old, new = line_of(files[path], old), line_of(files["docs/results.md"], HIBRID48_AGENT)
-        assert files[path].count(old) == 1, old
-        files[path] = files[path].replace(old, new)
+    for edit in edits:
+        edit(files)
 
     done = with_old(tmp_path, files, old=real_old_readme())
 
-    assert done.returncode == 1, done.stdout
-
-
-def test_a_readme_without_its_results_heading_fails(tmp_path: Path) -> None:
-    files = with_summary()
-    files["README.md"] = files["README.md"].replace("## Results\n", "## Outcomes\n")
-
-    done = with_old(tmp_path, files, old=TABLES_OLD)
-
-    assert done.returncode == 1, done.stdout
-    assert "README.md has no Results heading" in done.stderr
-
-
-# NB2: a new table that is no copy of an old one (its header is none of the old tables') is not held to old rows
-@pytest.mark.parametrize(
-    "table",
-    ["| Variable | Meaning |\n|---|---|\n| `X_REPO` | a repo |", "| Model | Revision |\n|---|---|\n| qwen27b | abc |"],
-    ids=["variable", "model"],
-)
-def test_a_new_table_unrelated_to_the_old_ones_passes(tmp_path: Path, table: str) -> None:
-    # The old README's tables have `| Model |` and `| Variable |` rows (the model table's, the settings' headers)
-    files = real_docs()
-    files["docs/engines/vllm.md"] += f"\n{table}\n"
-
-    done = with_old(tmp_path, files, old=real_old_readme())
-
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == status, done.stderr or done.stdout
