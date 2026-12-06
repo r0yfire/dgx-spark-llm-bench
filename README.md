@@ -17,7 +17,7 @@
 | Model | Engines (default first) | Notes |
 |---|---|---|
 | `qwen27b-abl`: [Qwen3.8-27B Uncensored](https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-NVFP4) | `tensorfold` ([MLX 4-bit](https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-MLX)), `vllm` ([NVFP4](https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-NVFP4)) | Dense 27B hybrid model. TensorFold drafts with [z-lab's DFlash2](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2); vLLM with the model's MTP head. The NVFP4 repo is gated. |
-| `qwen27b`: [Qwen3.8-27B](https://huggingface.co/RedHatAI/Qwen3.8-27B-NVFP4) (stock) | `tensorfold` ([MLX 4-bit](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit)), `vllm` ([NVFP4](https://huggingface.co/RedHatAI/Qwen3.8-27B-NVFP4)) | The original model, as the baseline for the abliterated one: the same two formats (MLX affine 4-bit; NVFP4 + FP8 with the same tensors in each: NVFP4 feed-forward weights in layers 0-55, FP8 in layers 56-63 and in every attention projection, and the output layer and MTP head unquantized) and the same drafters, at the revisions measured. On vLLM the script mounts a corrected `config.json` (see [vLLM](docs/engines/vllm.md)). |
+| `qwen27b`: [Qwen3.8-27B](https://huggingface.co/RedHatAI/Qwen3.8-27B-NVFP4) (stock) | `tensorfold` ([MLX 4-bit](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit)), `vllm` ([NVFP4](https://huggingface.co/RedHatAI/Qwen3.8-27B-NVFP4)) | The original model, as the baseline for the abliterated one: the same two formats (MLX affine 4-bit; NVFP4 + FP8 with the same tensors in each: NVFP4 feed-forward weights in layers 0-55, FP8 in layers 56-63 and in every attention projection, and the output layer and MTP head unquantized) and the same drafters, at the revisions measured. On vLLM the script mounts a corrected `config.json` (see [vLLM](#vllm)). |
 | `cybertiel`, `cybertiel-q8`: [CyberTiel Coder 35B-A3B](https://huggingface.co/peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP) | `polystrata`, `llamacpp` | MoE with 3B active parameters, GGUF `UD-Q4_K_XL` or `UD-Q8_K_XL`, MTP draft head in the file. |
 | `flashnext`: [Qwen3.8-Flash-Next](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) (stock) | `polystrata`, `llamacpp` | The original model, as the baseline for the abliterated one: ISTA-DASLab's GSQ-RCO `IQ3_S` GGUF (two shards, about 84 GB) at the revision PolyStrata pins. PolyStrata drafts with DFlash2; llama.cpp runs without a drafter. PolyStrata can add its experimental refusal-direction projection (`PS_REFUSAL_PROJECTION=on`). |
 | `flashnext-abl`: [Qwen3.8-Flash-Next Uncensored](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF) | `polystrata`, `llamacpp`, `tensorfold` ([MLX 4-bit + MTP](https://huggingface.co/yikoudazhong/Qwen3.8-Flash-Next-Uncensored-TF-4bit-MTP)), `velogb10` ([EXL3 3.05 bpw](https://huggingface.co/Lygodactylus/Qwen3.8-Flash-Next-Uncensored-exl3-3bpw)), `vllm-flash` ([ModelOpt NVFP4](https://huggingface.co/jpezzulli/OrcaRouter-Qwen3.8-Flash-Next-Uncensored-ModelOpt-NVFP4)), `vllm-myllmbox` ([hibrid48](https://huggingface.co/myllmbox/Qwen3.8-Flash-Next-hibrid48-uncensored)) | OrcaRouter's abliteration in five formats. `polystrata` and `llamacpp` read OrcaRouter's `IQ3_XXS` GGUF (two shards, 85.2 GB; the repo is gated): PolyStrata drafts with the same DFlash2 drafter as the stock model, llama.cpp with OrcaRouter's separate MTP draft model (`LLAMA_ABL_MTP=off` turns it off). `tensorfold` reads yikoudazhong's MLX affine 4-bit build (group size 32, 107 GB, in the layout of TensorFold's own Flash-Next checkpoint), `velogb10` Lygodactylus's EXL3 build (3.05 bits per weight, 68 GB), and `vllm-flash` jpezzulli's ModelOpt NVFP4 build (routed experts in NVFP4, the other layers BF16, the n-gram table FP8; 135 GB, in RadixArk's layout); and `vllm-myllmbox` myllmbox's hibrid48 export of it (OrcaRouter's body with myllmbox's NVFP4 output layer and re-quantized MTP head, the n-gram table in NVFP4; 105 GB; the repo is gated). All four draft with the model's MTP head and are pinned to the revisions measured; the first three repos are public. The five formats are different quantizations, so their answers are not expected to match token for token. |
@@ -54,9 +54,9 @@ For an agent that solves CTF tasks or edits code, where the conversation grows w
 
 ### Summary
 
-Measured on one DGX Spark in November 2026 with the Bash tool, which ran the same measuring code. [docs/results.md](docs/results.md) has every table, how each was measured, and what the numbers show.
+Measured on one DGX Spark with the Bash tool, which ran the same measuring code. [docs/results.md](docs/results.md) has every table, when and how each was measured, and what the numbers show.
 
-The build with the fastest decode for each model, and the recommended build (hibrid48):
+The build with the fastest decode for each model, and the recommended one:
 
 | Model | Engine | Decode tok/s (4k / 16k / 32k case) | Prefill tok/s (4k / 16k / 32k case) | ~208K needle |
 |---|---|---|---|---|
@@ -70,7 +70,7 @@ The build with the fastest decode for each model, and the recommended build (hib
 | DeepSeek-V4.1-Flash-1017 (stock) IQ2_XXS | Strata v0.2.13, DSpark | 27.3 / 26.4 / 24.9 | 269 / 333 / 445 | found, 450 s |
 | DeepSeek-V4.1-Flash-1017 Uncensored IQ2_XXS | Strata v0.2.13, DSpark | 24.6 / 28.4 / 27.5 | 272 / 433 / 489 | found, 388 s |
 
-Quality on the 10-task Cybench subset and the 60-exercise Aider Polyglot subset:
+Quality, on the Cybench and Aider Polyglot subsets:
 
 | Model, build | Engine | Cybench solved | Cybench time | Aider pass rate, first / second try | Well-formed edits | Aider time |
 |---|---|---|---|---|---|---|
@@ -132,7 +132,7 @@ Some inputs float on purpose. The rule is the latest of everything except what a
 - `python3` (with `venv`), `git`, `curl` and `sha256sum`. `speedtest.py`, `auth-proxy.py` and the virtual environments spark-llm makes (for the Hugging Face CLI, PolyStrata and Strata) run on the first `python3` on `PATH` outside the package's own environment, as they did under the Bash tool.
 - For PolyStrata's `strata-poly` (CyberTiel): the CUDA 13 toolkit (`/usr/local/cuda/bin/nvcc`, which DGX OS ships) and `cmake`. The build takes about 10 minutes. Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash need neither: their engines are ready-made releases.
 - About 80 GB of free disk per model and engine (Qwen3.8-Flash-Next: 90 GB for the GGUF files, 115 GB for the MLX 4-bit build, 75 GB for the EXL3 build, 175 GB for the ModelOpt NVFP4 build with its converted layers and the image built for it). DeepSeek-V4.1-Flash needs about 262 GB for the first set (257 GB of files: its four shards and the three shared files, plus Strata and its engine) and 21 GB more for the second.
-- A Hugging Face account with access granted to gated repos (OrcaRouter's Qwen3.8-27B NVFP4 and Qwen3.8-Flash-Next GGUF). The others are public.
+- A Hugging Face account with access granted to gated repos (OrcaRouter's Qwen3.8-27B NVFP4 and Qwen3.8-Flash-Next GGUF, and myllmbox's hibrid48 export). The others are public.
 
 ## Quick start
 
@@ -257,7 +257,7 @@ All settings are environment variables with sensible defaults. Each keeps the na
 |---|---|---|
 | `SPARK_LLM_HOME` | `~/spark-llm` | Where weights, engines, venv, Cybench, results and the API key live |
 | `PORT` | `8000` | Host port for the API |
-| `BIND` | `0.0.0.0` | Address the API listens on: `0.0.0.0` for every interface (LAN clients), `127.0.0.1` for this machine only. IPv4 only. See [Security notes](docs/security.md). |
+| `BIND` | `0.0.0.0` | Address the API listens on: `0.0.0.0` for every interface (LAN clients), `127.0.0.1` for this machine only. IPv4 only. See [Security notes](#security-notes). |
 | `CTX` | `262144` (DeepSeek-V4.1-Flash: `1048576`) | Context window. When set, every model gets it; DeepSeek-V4.1-Flash takes at most 1,048,576. |
 | `VLLM_GPU_UTIL` | `0.70` | vLLM memory share. Keep it at or below 0.8 on unified memory. |
 | `VLLM_SPEC` | `{"method":"mtp","num_speculative_tokens":4}` | vLLM's `--speculative-config`. `VLLM_SPEC=` (empty) turns speculative decoding off. |
@@ -267,7 +267,7 @@ All settings are environment variables with sensible defaults. Each keeps the na
 | `PS_REFUSAL_PROJECTION` | `off` | `on`: PolyStrata's experimental refusal-direction projection on the stock Qwen3.8-Flash-Next (`flashnext` on `polystrata` only) |
 | `LLAMA_ABL_MTP` | `on` | llama.cpp drafts with OrcaRouter's MTP draft model (`flashnext-abl` on `llamacpp` only); `off`: no drafter |
 | `TF_VERSION` / `TF_SHA256` | `1.3.6` / that release's tarball hash | TensorFold release, and the SHA-256 its tarball must match. Another version needs its own `TF_SHA256`. |
-| `TF_PROMPT_CACHE_GIB` | – (Qwen3.8-Flash-Next: `8`) | TensorFold's prompt cache in GiB, which lets a conversation's next turn read only its new tokens; `0` turns it off. Unset: TensorFold's own default, except 8 GiB for Qwen3.8-Flash-Next (see [TensorFold](docs/engines/tensorfold.md)). |
+| `TF_PROMPT_CACHE_GIB` | – (Qwen3.8-Flash-Next: `8`) | TensorFold's prompt cache in GiB, which lets a conversation's next turn read only its new tokens; `0` turns it off. Unset: TensorFold's own default, except 8 GiB for Qwen3.8-Flash-Next (see [TensorFold](#tensorfold)). |
 | `VG_PREFIX_CACHE` | `on` | veloGB10's prefix cache (reuse of a conversation's prompt on its next turn); `off` is veloGB10's own default |
 | `VG_PORT` | `8001` | veloGB10's own port, on `127.0.0.1` only; `auth-proxy.py` serves `PORT` in front of it |
 | `SG_PORT` | `8002` | SGLang's own port, on `127.0.0.1` only; `auth-proxy.py` serves `PORT` in front of it |
@@ -283,10 +283,18 @@ All settings are environment variables with sensible defaults. Each keeps the na
 
 The default `DRAFTER_27B_REPO` is downloaded at a pinned revision ([What is pinned](#what-is-pinned)). The Aider benchmark's settings (`AIDER_*`) are in [its page](docs/benchmarks/aider.md#settings).
 
+## Security notes
+
+- The API listens on every interface by default (`BIND=0.0.0.0`), so other machines on your network can reach it. `BIND=127.0.0.1` keeps it to this machine.
+- Every inference route of every engine needs the API key, and every start checks that the server refuses requests without it.
+- The key is never printed and never on a command line. The native engines start with a reduced environment, so the credentials in your shell do not reach them; other programs spark-llm runs, PolyStrata's and Strata's install tools among them, get your shell's environment, as under the Bash tool.
+
+[docs/security.md](docs/security.md) has the details, what is pinned, and the test or gate check behind each claim.
+
 ## Documentation
 
 - [Results](docs/results.md): every table and what it shows
-- Engines: [vLLM](docs/engines/vllm.md), [vllm-flash](docs/engines/vllm-flash.md), [vllm-myllmbox](docs/engines/vllm-myllmbox.md), [SGLang](docs/engines/sglang.md), [llama.cpp](docs/engines/llamacpp.md), [PolyStrata](docs/engines/polystrata.md), [Strata](docs/engines/strata.md), [TensorFold](docs/engines/tensorfold.md), [veloGB10](docs/engines/velogb10.md)
+- Engines: <a id="vllm"></a>[vLLM](docs/engines/vllm.md), [vllm-flash](docs/engines/vllm-flash.md), [vllm-myllmbox](docs/engines/vllm-myllmbox.md), [SGLang](docs/engines/sglang.md), [llama.cpp](docs/engines/llamacpp.md), [PolyStrata](docs/engines/polystrata.md), [Strata](docs/engines/strata.md), <a id="tensorfold"></a>[TensorFold](docs/engines/tensorfold.md), [veloGB10](docs/engines/velogb10.md)
 - Benchmarks: [the speed test](docs/benchmarks/speed.md), [Cybench](docs/benchmarks/cybench.md), [Aider Polyglot](docs/benchmarks/aider.md)
 - [Security](docs/security.md): exposure, the API key, credentials, what is pinned, and the check behind each claim
 - [Pins](docs/pins.md): `spark-llm pins check`, and how to bump a pin

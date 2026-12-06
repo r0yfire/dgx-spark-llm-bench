@@ -3,23 +3,26 @@
     uv run python tools/check_links.py [--repo PATH] [FILE ...]
 
 With no FILE it reads every Markdown file (`*.md`) under the repository, outside folders whose name starts with a dot
-(.git, .venv, .pytest_cache). For each inline link or image (`[text](target)`, `![alt](target)`) and each reference
-definition (`[name]: target`) outside code (fenced blocks and inline code spans):
+(.git, .venv, .pytest_cache). For each inline link or image (`[text](target)`, `![alt](target)`, its text wrapped over
+lines of one paragraph or not) and each reference definition (`[name]: target`) outside code (fenced blocks and inline
+code spans):
 
 - a target with a scheme (`https:`, `mailto:`) is a link to another site: counted, never fetched;
 - any other target is a path relative to the file (an absolute path is refused) that must name a file or folder
-  inside the repository; with an anchor (`path#name`, or `#name` for the file itself) the file must be Markdown and
-  hold a heading whose GitHub anchor is `name`, or an HTML element with `id="name"` or `name="name"`.
+  inside the repository, each name in the case it has there (GitHub's names are case-sensitive, a Mac's file system is
+  not); with an anchor (`path#name`, or `#name` for the file itself) the file must be Markdown and hold a heading whose
+  GitHub anchor is `name`, or an HTML element with `id="name"` or `name="name"` outside code.
 
-GitHub's heading anchor: the heading's text (inline code, emphasis and links as their text), lower case, every
-character but letters, digits, `-`, `_` and space dropped, each space made `-`; a repeated anchor gets `-1`, `-2`, ...
-Only ATX headings (`#` to `######`) are read.
+GitHub's heading anchor: the heading's rendered text (links as their text, emphasis without its `*` and `_`; inline
+code as it is), lower case, every character but letters, digits, `-`, `_` and space dropped, each space made `-`; a
+repeated anchor gets `-1`, `-2`, ... Only ATX headings (`#` to `######`) are read.
 
 Exit status 0 when every link inside the repository leads where it says, 1 naming each one that does not (file, line,
 target, why), 2 for a FILE that is not there.
 """
 
 import argparse
+import os
 import re
 import sys
 from collections.abc import Iterator
@@ -33,8 +36,10 @@ INLINE_LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*(<[^>]*>|[^\s)]+)
 DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)")
 HTML_ID = re.compile(r"""<[a-zA-Z][^>]*?\s(?:id|name)\s*=\s*["']([^"']+)["']""")
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-CODE_SPAN = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
+CODE_SPAN = re.compile(r"(`+)([\s\S]+?)(?<!`)\1(?!`)")
 MARKUP_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+# An underscore run that opens or closes emphasis: not between two letters or digits (`snake_case` keeps its own)
+UNDERSCORE_EMPHASIS = re.compile(r"(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
 
 
 @dataclass(frozen=True)
@@ -44,24 +49,41 @@ class Link:
     target: str
 
 
-def prose_lines(text: str) -> Iterator[tuple[int, str]]:
-    """Each line outside fenced code blocks, with its number, its inline code spans blanked out."""
+def blank_code(text: str) -> str:
+    """`text` with each inline code span made spaces (its line breaks kept, so line numbers still count)."""
+    return CODE_SPAN.sub(lambda span: re.sub(r"[^\n]", " ", span.group(0)), text)
+
+
+def paragraphs(text: str) -> Iterator[tuple[int, str]]:
+    """Each paragraph outside fenced code blocks (its lines up to a blank one; a table row is one of its own), with the
+    number of its first line, its inline code spans blanked out."""
     fence: str | None = None
-    for number, line in enumerate(text.splitlines(), start=1):
+    lines: list[str] = []
+    first = 0
+    for number, line in enumerate([*text.splitlines(), ""], start=1):
         opened = FENCE.match(line)
         if fence is not None:
             if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence):
                 fence = None
             continue
+        ends = not line.strip() or opened is not None or line.lstrip().startswith("|")
+        if ends and lines:
+            yield first, blank_code("\n".join(lines))
+            lines = []
         if opened:
             fence = opened.group(1)
-            continue
-        yield number, CODE_SPAN.sub(lambda span: " " * len(span.group(0)), line)
+        elif line.lstrip().startswith("|"):
+            yield number, blank_code(line)
+        elif line.strip():
+            first = first if lines else number
+            lines.append(line)
 
 
 def slug(heading: str) -> str:
-    """GitHub's anchor for a heading's text (before the -1, -2 of a repeated one)."""
+    """GitHub's anchor for a heading's text (before the -1, -2 of a repeated one): its rendered text, slugged."""
     text = MARKUP_LINK.sub(r"\1", heading)
+    parts = re.split(r"(`+[^`]*`+)", text)  # inline code renders as it is, its underscores too
+    text = "".join(part if part.startswith("`") else UNDERSCORE_EMPHASIS.sub("", part) for part in parts)
     text = re.sub(r"[^\w\- ]", "", text.lower())
     return text.replace(" ", "-")
 
@@ -86,18 +108,18 @@ def anchors(text: str) -> set[str]:
             count = seen.get(base, 0)
             seen[base] = count + 1
             found.add(base if count == 0 else f"{base}-{count}")
-        found.update(HTML_ID.findall(line))
+        found.update(HTML_ID.findall(blank_code(line)))
     return found
 
 
 def links(path: Path, text: str) -> Iterator[Link]:
-    for number, line in prose_lines(text):
-        definition = DEFINITION.match(line)
-        if definition:
-            yield Link(path, number, definition.group(1).strip("<>"))
-            continue
-        for found in INLINE_LINK.finditer(line):
-            yield Link(path, number, found.group(1).strip("<>"))
+    for first, paragraph in paragraphs(text):
+        for offset, line in enumerate(paragraph.split("\n")):
+            definition = DEFINITION.match(line)
+            if definition:
+                yield Link(path, first + offset, definition.group(1).strip("<>"))
+        for found in INLINE_LINK.finditer(paragraph):
+            yield Link(path, first + paragraph.count("\n", 0, found.start()), found.group(1).strip("<>"))
 
 
 def markdown_files(repo: Path) -> list[Path]:
@@ -120,6 +142,11 @@ def problem(repo: Path, link: Link, texts: dict[Path, str]) -> str | None:
         return "leads out of the repository"
     if not target.exists():
         return "no such file or folder"
+    folder = repo.resolve()
+    for name in target.relative_to(folder).parts:
+        if name not in os.listdir(folder):
+            return "no such file or folder (the case of a name differs)"
+        folder = folder / name
     if not anchor:
         return None
     if target.suffix != ".md" or not target.is_file():

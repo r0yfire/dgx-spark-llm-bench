@@ -6,7 +6,7 @@ Everything spark-llm downloads, writes and runs from lives in one folder, `SPARK
 ~/spark-llm/
 ├── .api_key            # random bearer key (mode 600)
 ├── .active             # which model and engine are running, and the address it listens on
-├── .active.json        # the running engine's configuration (recorded in --speed results)
+├── .active.json        # the running engine's configuration (recorded in spark-llm speed results)
 ├── models/             # downloaded weights, one folder per model and format (DeepSeek: deepseek41/<set>/ with its pack, and shared/)
 ├── polystrata/         # PolyStrata checkout, its strata-poly build and the Strata engine (terminal/engine-feed)
 ├── polystrata-data/    # packs, run configs and the DFlash2 drafter (dflash2/)
@@ -15,14 +15,14 @@ Everything spark-llm downloads, writes and runs from lives in one folder, `SPARK
 ├── velogb10/           # veloGB10 release
 ├── blazux/             # blazux's qwen3.8-Flash-DGX recipe (vllm-flash), at its pinned commit
 ├── blazux-hf/          # the Hugging Face cache layout its serve.sh reads, with the fp8 side layers
-├── myllmbox/           # myllmbox's kit (recipe/, at its pinned commit), the recipe copy the script writes, models/ (links), cache/
+├── myllmbox/           # myllmbox's kit (recipe/, at its pinned commit), the recipe copy spark-llm writes, models/ (links), cache/
 ├── vllm-auth/          # the key-checking middleware mounted into the vLLM container
 ├── vllm-config/        # corrected config.json copies mounted over a checkpoint's own, where one is needed
 ├── venv/               # Hugging Face CLI
 ├── speed/              # speed and parity results (JSON)
 ├── logs/               # native engines' server logs (veloGB10: velogb10-<model>.log and velogb10-proxy.log)
 ├── cybench/            # patched Cybench checkout (.env holds the key, mode 600)
-├── aider-bench/        # pinned Aider checkout and the Polyglot exercises (aider-polyglot.sh)
+├── aider-bench/        # pinned Aider checkout and the Polyglot exercises (spark-llm aider)
 └── results/            # per-run Cybench logs and tasks.tsv; Aider Polyglot runs (aider-<model>-<engine>-<timestamp>/)
 ```
 

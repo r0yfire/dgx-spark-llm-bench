@@ -2,7 +2,7 @@
 
 One page per engine, in the order `spark-llm status`, `stop` and `cleanup` go through them. Each engine is a folder under `src/spark_llm/engines/` (its `engine.toml` and `engine.py`); [Adding an engine](../adding.md#an-engine) says what goes in one.
 
-| Engine | Runs | Requires the API key through |
+| `--engine` | Runs | Requires the API key through |
 |---|---|---|
 | [`polystrata`](polystrata.md) | natively | its own server's key option (`STRATA_API_KEY`) |
 | [`strata`](strata.md) | natively | its own server's key option (`STRATA_API_KEY`) |

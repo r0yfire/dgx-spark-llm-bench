@@ -5,8 +5,8 @@
 #
 # The Mac half: uv sync --locked (fails on a stale uv.lock), ruff check, ruff format --check, mypy, the unit
 # tests with coverage, the secret scan, the docs (tools/check_links.py: links inside the repository lead somewhere;
-# tools/readme_numbers.py: every table row and number of the README at ORACLE_COMMIT is in README.md or docs/; no em
-# dash in README.md, docs, CONTRIBUTING.md or CHANGELOG.md), the oracle drift check (tests/oracle/ is the Bash tools at the commit
+# tools/readme_numbers.py: every table row and number of the README at ORACLE_COMMIT is in README.md or docs/,
+# unchanged, each number in its own sentence; no em dash in README.md, docs, CONTRIBUTING.md or CHANGELOG.md), the oracle drift check (tests/oracle/ is the Bash tools at the commit
 # ORACLE_COMMIT names, and origin/main holds the same Bash tools; never fetched).
 # The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, holding the benchmark lock
 # ~/spark-llm/.bench.lock, installs the locked environment on a uv-managed CPython (the version in .python-version;
@@ -214,7 +214,8 @@ mac_half() {
     "${run[@]}" python -I tools/no_xfail.py tests "$report" 0 --ran-only
   step "secret scan" "${run[@]}" python tools/secret_scan.py --literals-file "$GATE_LITERALS"
   # The docs: every link inside the repository leads somewhere, every table row and number of the README at
-  # ORACLE_COMMIT (the Bash tool's results) is in README.md or docs/, and no doc holds an em dash.
+  # ORACLE_COMMIT (the Bash tool's results) is in README.md or docs/, unchanged and in its sentence, and no doc holds
+  # an em dash.
   step "links (tools/check_links.py)" "${run[@]}" python -I tools/check_links.py
   step "README numbers (tools/readme_numbers.py)" "${run[@]}" python -I tools/readme_numbers.py
   step "no em dash in README.md, docs, CONTRIBUTING.md and CHANGELOG.md" no_em_dash

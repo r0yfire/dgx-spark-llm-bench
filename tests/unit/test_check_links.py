@@ -226,3 +226,53 @@ def test_a_named_file_that_does_not_exist_is_a_usage_error(tmp_path: Path) -> No
 
     assert done.returncode == 2
     assert "check_links: no such Markdown file: CHANGELOG.md" in done.stderr
+
+
+# The review's failing inputs (review of Task 28, F2): links GitHub cannot follow that passed.
+
+
+def test_a_file_name_must_match_in_case(tmp_path: Path) -> None:
+    # GitHub's names are case-sensitive; the Mac's file system is not
+    repo = tree(tmp_path, {"README.md": "# Top\n\n[case](docs/Results.md#agent-loop)\n", "docs/results.md": DOC})
+
+    done = check(repo)
+
+    assert done.returncode == 1
+    assert "README.md:3: docs/Results.md#agent-loop: no such file or folder (the case of a name differs)" in done.stderr
+
+
+def test_a_link_whose_text_wraps_to_the_next_line_is_checked(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {"README.md": "# Top\n\n1. [multi\nline](docs/nothere.md) and [ok](README.md)\n"})
+
+    done = check(repo)
+
+    assert done.returncode == 1
+    assert "README.md:3: docs/nothere.md: no such file or folder" in done.stderr
+    assert "of 2 inside the repository" in done.stderr
+
+
+def test_the_anchor_of_a_heading_with_emphasis_is_its_rendered_text(tmp_path: Path) -> None:
+    doc = "# Results\n\n## _Quality_ table\n\n## *Speed* and __more__\n\n## `VLLM_IMAGE` and snake_case_name\n"
+    good = tree(
+        tmp_path / "good",
+        {
+            "docs/results.md": doc,
+            "README.md": "[a](docs/results.md#quality-table) [b](docs/results.md#speed-and-more) "
+            "[c](docs/results.md#vllm_image-and-snake_case_name)\n",
+        },
+    )
+    bad = tree(tmp_path / "bad", {"docs/results.md": doc, "README.md": "[a](docs/results.md#_quality_-table)\n"})
+
+    assert check(good).returncode == 0, check(good).stderr
+    done = check(bad)
+    assert done.returncode == 1
+    assert "docs/results.md has no heading or id '_quality_-table'" in done.stderr
+
+
+def test_an_id_inside_inline_code_is_no_anchor(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {"README.md": '# Top\n\nUse `<a id="setup">` to mark it.\n\n[go](#setup)\n'})
+
+    done = check(repo)
+
+    assert done.returncode == 1
+    assert "README.md:5: #setup: README.md has no heading or id 'setup'" in done.stderr

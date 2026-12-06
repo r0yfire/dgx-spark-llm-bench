@@ -1,6 +1,6 @@
 # Results
 
-Measured on one DGX Spark in November 2026 with the Bash tool this package replaces: `spark-llm.sh` and `aider-polyglot.sh` as of commit `4c52fb6` on `main`, version 1.0.0. On this page, "the script" is that tool, and `--speed`, `--cybench-run` and the other flags are its options (each maps to a `spark-llm` command: see the [README](../README.md#commands)). The package runs the same measuring code (`speedtest.py`, the Cybench subset and its patches, the Aider subset and its settings), so new runs compare with these. The recommendation drawn from them is in the [README](../README.md#recommendation-for-ctf-and-coding-agents).
+Measured on one DGX Spark with the Bash tool this package replaces ([Moving from the Bash tool](from-the-bash-tool.md)). On this page, "the script" is that tool, and `--speed`, `--cybench-run` and the other flags are its options (each maps to a `spark-llm` command: see the [README](../README.md#commands)). The package runs the same measuring code (`speedtest.py`, the Cybench subset and its patches, the Aider subset and its settings), so new runs compare with these. The recommendation drawn from them is in the [README](../README.md#recommendation-for-ctf-and-coding-agents).
 
 - [Single prompts](#single-prompts)
 - [Agent loop](#agent-loop)

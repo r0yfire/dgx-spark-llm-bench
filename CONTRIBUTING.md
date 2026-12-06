@@ -52,7 +52,7 @@ The Mac half runs `uv sync --locked`, ruff, ruff's format check, mypy, the unit 
 The README says what the tool is, its results and how to start; everything else is under `docs/`. Write in US English, in short, plain sentences, with no em dashes. The gate checks three things:
 
 - `tools/check_links.py`: every link inside the repository leads to a file, folder or heading that exists.
-- `tools/readme_numbers.py`: every table row and every number of the README at `tests/oracle/ORACLE_COMMIT` (the Bash tool's results) still appears, as often, in `README.md` or `docs/`. Measured results are never recomputed or edited; new results go beside them, with how they were measured.
+- `tools/readme_numbers.py`, on the README at `tests/oracle/ORACLE_COMMIT` (the Bash tool's results): each of its table rows is a row of `README.md` or `docs/`, cell by cell, and no row there with the same first cell differs from it; each of its sentences that holds a number is on one line, with every number and the words on each side of it; and each line with a number in the results (the README's Results section, `docs/results.md`) is one of its results lines. Measured results are never recomputed or edited; new results go beside them, with how they were measured. A row or sentence changed on purpose is listed in the tool, with the reason.
 - `grep -rn` finds no em dash in `README.md`, `docs`, `CONTRIBUTING.md` or `CHANGELOG.md`.
 
 Each claim in [docs/security.md](docs/security.md) names the test or gate check that proves it. A change to what it describes changes that page and its test together.

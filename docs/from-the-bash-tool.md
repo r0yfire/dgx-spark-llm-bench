@@ -14,12 +14,20 @@ Version 1.0.0 of this repository was two Bash scripts, `spark-llm.sh` and `aider
 
 The two images the Bash tool pulled by tag are pinned by digest now, to the image each tag was on the Spark:
 
-| Variable | Default in the Bash tool | Purpose |
+| Setting | Default in the Bash tool | Purpose |
 |---|---|---|
 | `VLLM_IMAGE` | `ghcr.io/aeon-7/aeon-vllm-ultimate:latest` | vLLM image built for the Spark |
 | `LLAMA_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-cuda13` | llama.cpp server image |
 
 [Settings](../README.md#settings) has the package's defaults. Setting either variable runs that image as given, as before. The other downloads the Bash tool left floating are pinned too ([What is pinned](../README.md#what-is-pinned)).
+
+## What the Bash tool pinned
+
+Its README said:
+
+> What is pinned: PolyStrata's source (a commit of our fork, `PS_REF`); the Strata engine (the signed package of that release's update feed: PolyStrata's updater checks the signature, and every start checks each file against the package's manifest); the DFlash2 drafter (PolyStrata's pinned size and SHA-256; a start refuses a file that does not match); the stock Qwen3.8-Flash-Next files (the Hugging Face revision PolyStrata pins); the stock Qwen3.8-27B files (the revisions measured); Strata v0.2.13 (its commit), its DeepSeek engine package (the SHA-256 recorded in the script, then the package's signed manifest; every start checks each file against the manifest); every DeepSeek file (its SHA-256: Strata's pins, and the Hub's at the pinned revision for AtomicChat's shard 4); TensorFold's release tarball (its SHA-256, `TF_SHA256`, recorded in the script; another `TF_VERSION` needs its own `TF_SHA256`); veloGB10's release tarball (its SHA-256, recorded in the script); blazux's recipe for `vllm-flash` (its commit, and through it the base image's digest and the checksum of every file its Dockerfile adds; the image is built here); myllmbox's kit for `vllm-myllmbox` (its commit, and the image by digest); SGLang's Inkling image (by digest); Inkling-2-Mini heretic and hibrid48-uncensored (the revisions measured); and the MLX 4-bit, EXL3 and ModelOpt NVFP4 builds of Qwen3.8-Flash-Next Uncensored (the revisions measured). What is not: the container images are pulled by tag (set `VLLM_IMAGE` / `LLAMA_IMAGE` to `image@sha256:<digest>` to pin them; `docker image inspect --format '{{index .RepoDigests 0}}' <image>` prints the digest you have), the Hugging Face CLI and `ninja` come from PyPI unpinned, PolyStrata's and Strata's Python requirements and the CUDA wheels by version but without hashes, OrcaRouter's Qwen3.8-Flash-Next files at the repo's current revision, and vLLM runs with `--trust-remote-code` on the model repo.
+
+The package pins all that this says is not pinned, but for two things. PolyStrata's and Strata's Python requirements still resolve at install time (the CUDA wheels by version, without hashes: [What floats and why](security.md#what-floats-and-why)). And vLLM still runs with `--trust-remote-code` on the model repo, now at its pinned revision. [What is pinned](security.md#what-is-pinned) lists the package's pins.
 
 ## What is new
 
