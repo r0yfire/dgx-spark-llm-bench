@@ -276,3 +276,44 @@ def test_an_id_inside_inline_code_is_no_anchor(tmp_path: Path) -> None:
 
     assert done.returncode == 1
     assert "README.md:5: #setup: README.md has no heading or id 'setup'" in done.stderr
+
+
+# The re-review's failing inputs (re-review of Task 28 fix round 1, N1 and N2).
+
+
+def test_a_stray_backtick_in_a_list_item_or_heading_hides_no_link_after_it(tmp_path: Path) -> None:
+    # A code span cannot cross a list item or a heading: the link after one is a link
+    item = tree(
+        tmp_path / "item",
+        {"README.md": "# Top\n\n- one stray ` backtick here\n- [broken](docs/nothere.md) and `code`\n"},
+    )
+    heading = tree(
+        tmp_path / "heading", {"README.md": "# Top\n\n## A ` heading\nText with [broken](docs/nothere.md) and `y`.\n"}
+    )
+
+    for repo in (item, heading):
+        done = check(repo)
+        assert done.returncode == 1, done.stdout
+        assert "README.md:4: docs/nothere.md: no such file or folder" in done.stderr
+
+
+def test_a_lone_underscore_in_a_heading_stays_in_its_anchor(tmp_path: Path) -> None:
+    # `_` is emphasis only as a pair (an opener at a word's start, a closer at a word's end); a lone one is a character
+    doc = "# A\n\n## The PS_ prefix\n\n## VLLM_* settings\n\n## _Quality_ table\n"
+    wrong = tree(
+        tmp_path / "wrong",
+        {"docs/a.md": doc, "README.md": "[a](docs/a.md#the-ps-prefix) [b](docs/a.md#vllm-settings)\n"},
+    )
+    right = tree(
+        tmp_path / "right",
+        {
+            "docs/a.md": doc,
+            "README.md": "[a](docs/a.md#the-ps_-prefix) [b](docs/a.md#vllm_-settings) [c](docs/a.md#quality-table)\n",
+        },
+    )
+
+    done = check(wrong)
+    assert done.returncode == 1
+    assert "docs/a.md has no heading or id 'the-ps-prefix'" in done.stderr
+    assert "docs/a.md has no heading or id 'vllm-settings'" in done.stderr
+    assert check(right).returncode == 0, check(right).stderr

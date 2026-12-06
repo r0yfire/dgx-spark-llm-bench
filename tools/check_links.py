@@ -13,9 +13,9 @@ code spans):
   not); with an anchor (`path#name`, or `#name` for the file itself) the file must be Markdown and hold a heading whose
   GitHub anchor is `name`, or an HTML element with `id="name"` or `name="name"` outside code.
 
-GitHub's heading anchor: the heading's rendered text (links as their text, emphasis without its `*` and `_`; inline
-code as it is), lower case, every character but letters, digits, `-`, `_` and space dropped, each space made `-`; a
-repeated anchor gets `-1`, `-2`, ... Only ATX headings (`#` to `######`) are read.
+GitHub's heading anchor: the heading's rendered text (links as their text, emphasis without its `*` and its paired
+`_`; a lone `_` and inline code as they are), lower case, every character but letters, digits, `-`, `_` and space
+dropped, each space made `-`; a repeated anchor gets `-1`, `-2`, ... Only ATX headings (`#` to `######`) are read.
 
 Exit status 0 when every link inside the repository leads where it says, 1 naming each one that does not (file, line,
 target, why), 2 for a FILE that is not there.
@@ -38,8 +38,10 @@ HTML_ID = re.compile(r"""<[a-zA-Z][^>]*?\s(?:id|name)\s*=\s*["']([^"']+)["']""")
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 CODE_SPAN = re.compile(r"(`+)([\s\S]+?)(?<!`)\1(?!`)")
 MARKUP_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
-# An underscore run that opens or closes emphasis: not between two letters or digits (`snake_case` keeps its own)
-UNDERSCORE_EMPHASIS = re.compile(r"(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
+# Underscore emphasis: a run that opens at a word's start, closed by the same run at a word's end (`_x_`, `__x__`). A
+# lone `_` (`PS_`, `VLLM_*`) or one inside a word (`snake_case`) is a character, which GitHub keeps in the anchor.
+UNDERSCORE_EMPHASIS = re.compile(r"(?<![A-Za-z0-9])(_+)(?=\S)(.+?)(?<=\S)\1(?![A-Za-z0-9])")
+LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
 
 @dataclass(frozen=True)
@@ -55,8 +57,9 @@ def blank_code(text: str) -> str:
 
 
 def paragraphs(text: str) -> Iterator[tuple[int, str]]:
-    """Each paragraph outside fenced code blocks (its lines up to a blank one; a table row is one of its own), with the
-    number of its first line, its inline code spans blanked out."""
+    """Each paragraph outside fenced code blocks (its lines up to a blank one, a heading or the next list item; a table
+    row and a heading are each one of their own), with the number of its first line, its inline code spans blanked out.
+    A code span never crosses from one to the next, as in CommonMark."""
     fence: str | None = None
     lines: list[str] = []
     first = 0
@@ -66,13 +69,14 @@ def paragraphs(text: str) -> Iterator[tuple[int, str]]:
             if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence):
                 fence = None
             continue
-        ends = not line.strip() or opened is not None or line.lstrip().startswith("|")
+        alone = line.lstrip().startswith("|") or HEADING.match(line) is not None
+        ends = not line.strip() or opened is not None or alone or LIST_ITEM.match(line) is not None
         if ends and lines:
             yield first, blank_code("\n".join(lines))
             lines = []
         if opened:
             fence = opened.group(1)
-        elif line.lstrip().startswith("|"):
+        elif alone:
             yield number, blank_code(line)
         elif line.strip():
             first = first if lines else number
@@ -83,7 +87,7 @@ def slug(heading: str) -> str:
     """GitHub's anchor for a heading's text (before the -1, -2 of a repeated one): its rendered text, slugged."""
     text = MARKUP_LINK.sub(r"\1", heading)
     parts = re.split(r"(`+[^`]*`+)", text)  # inline code renders as it is, its underscores too
-    text = "".join(part if part.startswith("`") else UNDERSCORE_EMPHASIS.sub("", part) for part in parts)
+    text = "".join(part if part.startswith("`") else UNDERSCORE_EMPHASIS.sub(r"\2", part) for part in parts)
     text = re.sub(r"[^\w\- ]", "", text.lower())
     return text.replace(" ", "-")
 

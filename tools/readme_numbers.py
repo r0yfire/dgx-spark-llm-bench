@@ -8,9 +8,13 @@ the owner's measured results), or FILE. The new text is the checkout's README.md
 - Rows. Every table row of the old README (a line outside fenced code that starts with `|`, but for the `|---|` rows
   that only separate a header) is a row of the new text, cell by cell, with only white space normalized, at least as
   many times as before.
-- Rows, the other way. Every table row of the new text keyed like an old row (the same first cell, as many cells) is
-  one of the old rows with that key, so a copy of a result cannot change while another copy stays. CHANGED_ROWS names
-  the rows changed on purpose, with the reason.
+- Results tables. Every table of the old `## Results` section is in docs/results.md whole: its header and its rows,
+  in order, cell by cell. Every table there is one of them, whole, and every table under README.md's `## Results` is a
+  selection of one: its header, then some of its rows, in order. So a result there cannot change in any way (a cell,
+  its formatting, a cell or column added, a row swapped, replaced or dropped) while a copy of it stays elsewhere.
+- Rows, the other way. Every other table row of the new text whose first cell is an old row's, formatting aside
+  (`**`, `_`, backticks, links), is one of the old rows with that first cell, cell by cell. CHANGED_ROWS names the rows
+  changed on purpose, by file and first cell, with the one cell that may differ and the reason.
 - Numbers. Every sentence of the old README (outside its table rows, code included) that holds a number (a run of
   digits, with `,ddd` groups and a `.d` fraction: `1,048,576`, `88.7`, the `27` of `Qwen3.8-27B`) is on one line of
   the new text: each of its numbers, in order, with the word or number on each side of it (at the sentence's own ends,
@@ -43,16 +47,14 @@ SENTENCE_END = re.compile(r"[.!?;:]\s+(?=[A-Z`\[(*~])")
 RESULTS = "## Results"
 RESULTS_FILE = "docs/results.md"
 
-# Rows of the new text keyed like an old row that are not one, on purpose: (first cell, cells) and why.
+# Rows changed on purpose: (file, first cell) -> (the index of the one cell that differs from the old row, and why).
+PINNED_DEFAULT = "its default is pinned by digest (review of Task 24, F7); docs/from-the-bash-tool.md keeps the old row"
 CHANGED_ROWS = {
-    (
-        "`VLLM_IMAGE`",
-        3,
-    ): "its default is pinned by digest now (review of Task 24, F7); docs/from-the-bash-tool.md keeps "
-    "the Bash tool's row",
-    ("`LLAMA_IMAGE`", 3): "its default is pinned by digest now (review of Task 24, F7); docs/from-the-bash-tool.md "
-    "keeps the Bash tool's row",
+    ("README.md", "`VLLM_IMAGE`"): (1, PINNED_DEFAULT),
+    ("README.md", "`LLAMA_IMAGE`"): (1, PINNED_DEFAULT),
 }
+# A first cell's formatting: a link's target, an HTML tag, `*`, backticks, brackets, and `_` but inside a word
+MARKUP = re.compile(r"\]\([^)]*\)|<[^>]*>|[*`\[\]]|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
 # Old lines (outside table rows) whose numbers are left out on purpose: the line, stripped, and why.
 UNCHANGED_EXCEPT = {
     "3) CyberTiel 35B-A3B UD-Q4_K_XL                     polystrata": "the menu example's third line was wrong: the "
@@ -93,12 +95,39 @@ def cells(line: str) -> tuple[str, ...]:
     return tuple(" ".join(cell.split()) for cell in row.split("|"))
 
 
-def rows(text: str) -> Iterator[tuple[int, tuple[str, ...]]]:
-    """Each table row outside fenced code, with its line number (separator rows left out)."""
+def key(row: tuple[str, ...]) -> str:
+    """A row's first cell without its formatting: a bold, code or linked name is still the same row's."""
+    return " ".join(MARKUP.sub("", row[0]).split())
+
+
+def tables(text: str, lines: set[int] | None = None) -> list[list[tuple[int, tuple[str, ...]]]]:
+    """Each table outside fenced code (its consecutive rows, the separator left out) that starts in `lines` (all when
+    None), as its rows with their line numbers."""
+    found: list[list[tuple[int, tuple[str, ...]]]] = []
+    last = -1
+    for number, row in rows(text, separators=True):
+        if number != last + 1:
+            found.append([])
+        last = number
+        if not all(SEPARATOR_CELL.fullmatch(cell) for cell in row):
+            found[-1].append((number, row))
+    return [table for table in found if table and (lines is None or table[0][0] in lines)]
+
+
+def selection(table: list[tuple[str, ...]], whole: list[tuple[str, ...]]) -> bool:
+    """Whether `table` is `whole`'s header and some of its rows, in order, none twice."""
+    if not table or table[0] != whole[0]:
+        return False
+    rest = iter(whole[1:])
+    return all(any(row == other for other in rest) for row in table[1:])
+
+
+def rows(text: str, *, separators: bool = False) -> Iterator[tuple[int, tuple[str, ...]]]:
+    """Each table row outside fenced code, with its line number (separator rows left out, unless `separators`)."""
     for number, line in outside_fences(text):
         if line.lstrip().startswith("|"):
             found = cells(line)
-            if not all(SEPARATOR_CELL.fullmatch(cell) for cell in found):
+            if separators or not all(SEPARATOR_CELL.fullmatch(cell) for cell in found):
                 yield number, found
 
 
@@ -169,6 +198,14 @@ def results_lines(text: str) -> set[int]:
     return found
 
 
+def shown_row(row: tuple[str, ...]) -> str:
+    return "| " + " | ".join(row) + " |"
+
+
+def differs_only_at(row: tuple[str, ...], old: tuple[str, ...], index: int) -> bool:
+    return len(row) == len(old) and all(a == b for i, (a, b) in enumerate(zip(row, old, strict=True)) if i != index)
+
+
 def plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
@@ -191,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     new_rows: list[tuple[str, int, tuple[str, ...]]] = []
     new_lines: list[tuple[str, int, list[Window]]] = []
     new_results: list[tuple[str, int, str]] = []  # the lines of the results, table rows aside
+    new_tables: dict[str, list[list[tuple[int, tuple[str, ...]]]]] = {}  # the results' tables, by file
     for path in new_files:
         text = path.read_text(encoding="utf-8")
         name = path.relative_to(repo).as_posix()
@@ -201,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
             range(1, len(lines) + 1) if name == RESULTS_FILE else results_lines(text) if name == "README.md" else ()
         )
         new_results += [(name, n, lines[n - 1]) for n in sorted(places) if not lines[n - 1].lstrip().startswith("|")]
+        if places:
+            new_tables[name] = tables(text, set(places))
 
     problems: list[str] = []
     old_lines = old.splitlines()
@@ -213,20 +253,45 @@ def main(argv: list[str] | None = None) -> int:
                 f"the table row at line {number} of the old README is missing: {old_lines[number - 1].strip()}"
             )
             wanted_rows[row] = 0  # said once
-    keyed = {(row[0], len(row)) for _, row in old_rows}
+    in_results = results_lines(old)
+    old_tables = [[row for _, row in table] for table in tables(old, in_results)]
+    whole = [[row for _, row in table] for table in new_tables.get(RESULTS_FILE, [])]
+    for table in tables(old, in_results):
+        if [row for _, row in table] not in whole:
+            problems.append(f"the table at line {table[0][0]} of the old README is not whole in {RESULTS_FILE}")
+    for name, found in new_tables.items():
+        for table in found:
+            written = [row for _, row in table]
+            if written in old_tables if name == RESULTS_FILE else any(selection(written, o) for o in old_tables):
+                continue
+            how = (
+                "whole"
+                if name == RESULTS_FILE
+                else "or a selection of one (its header, then some of its rows, in order)"
+            )
+            problems.append(
+                f"{name}:{table[0][0]}: a table of the results that is no table of the old README's results, {how}"
+            )
+            problems += [
+                f"{name}:{number}: not an old row: {shown_row(row)}" for number, row in table if row not in wanted_rows
+            ]
+
+    old_by_key: dict[str, list[tuple[str, ...]]] = defaultdict(list)
+    for _, row in old_rows:
+        old_by_key[key(row)].append(row)
+    in_results_tables = {(name, number) for name, found in new_tables.items() for table in found for number, _ in table}
     changed_on_purpose = set()
     for name, number, row in new_rows:
-        key = (row[0], len(row))
-        if key in keyed and row not in wanted_rows:
-            if key in CHANGED_ROWS:
-                changed_on_purpose.add(key)
-            else:
-                shown_row = "| " + " | ".join(row) + " |"
-                problems.append(
-                    f"{name}:{number}: a row keyed like the old README's ('{row[0]}') is none of them: {shown_row}"
-                )
+        if (name, number) in in_results_tables or key(row) not in old_by_key or row in old_by_key[key(row)]:
+            continue
+        allowed = CHANGED_ROWS.get((name, row[0]))
+        if allowed and any(differs_only_at(row, old_row, allowed[0]) for old_row in old_by_key[key(row)]):
+            changed_on_purpose.add((name, row[0]))
+        else:
+            problems.append(
+                f"{name}:{number}: a row with an old row's first cell ('{key(row)}') is none of them: {shown_row(row)}"
+            )
 
-    in_results = results_lines(old)
     table_lines = {number for number, _ in old_rows}
     old_results = {
         tuple(line_windows(old_lines[n - 1])) for n in in_results if not old_lines[n - 1].lstrip().startswith("|")
@@ -270,8 +335,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(
         f"readme_numbers: the README {named}: {plural(len(old_rows), 'table row')}, each a row of README.md or docs/ "
-        f"cell by cell, and no row there keyed like one changed ({len(changed_on_purpose)} on purpose); "
-        f"{plural(numbers, 'number')} in {plural(count, 'sentence')}, each on one line with its neighbors; every "
+        f"cell by cell; its {plural(len(old_tables), 'results table')} whole in {RESULTS_FILE}, and the README's a "
+        f"selection of them; no other row with an old row's first cell changed"
+        + (
+            f" (on purpose: {', '.join(f'{f} {c}' for f, c in sorted(changed_on_purpose))})"
+            if changed_on_purpose
+            else ""
+        )
+        + f"; {plural(numbers, 'number')} in {plural(count, 'sentence')}, each on one line with its neighbors; every "
         f"line with a number in the results an old one ({plural(len(new_files), 'file')})"
         + (f"; left out on purpose: {', '.join(left_out)}" if left_out else "")
     )

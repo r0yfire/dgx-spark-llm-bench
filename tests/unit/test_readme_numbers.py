@@ -56,10 +56,11 @@ def with_old(tmp_path: Path, files: dict[str, str], old: str = OLD) -> subproces
 
 
 def moved(rows: list[str], prose: list[str]) -> dict[str, str]:
-    """A checkout where the table went to docs/results.md and the prose stayed in the README."""
+    """A checkout where the table went to a page of docs/ and the prose stayed in the README (the old README here has
+    no Results section, so docs/results.md has none of its tables)."""
     return {
         "README.md": "# dgx-spark-llm-bench\n\n" + "\n".join(prose) + "\n",
-        "docs/results.md": "# Results\n\n" + "\n".join(rows) + "\n",
+        "docs/tables.md": "# Tables\n\n" + "\n".join(rows) + "\n",
     }
 
 
@@ -69,9 +70,9 @@ def test_every_row_and_number_moved_whole_passes(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith("readme_numbers: the README in ")
     assert done.stdout.endswith(
-        ": 3 table rows, each a row of README.md or docs/ cell by cell, and no row there keyed like one changed (0 on "
-        "purpose); 7 numbers in 3 sentences, each on one line with its neighbors; every line with a number in the "
-        "results an old one (2 files)\n"
+        ": 3 table rows, each a row of README.md or docs/ cell by cell; its 0 results tables whole in docs/results.md, "
+        "and the README's a selection of them; no other row with an old row's first cell changed; 7 numbers in 3 "
+        "sentences, each on one line with its neighbors; every line with a number in the results an old one (2 files)\n"
     )
 
 
@@ -96,8 +97,8 @@ def test_a_value_changed_in_a_row_fails_naming_the_row(tmp_path: Path) -> None:
     assert done.returncode == 1
     assert f"readme_numbers: the table row at line 5 of the old README is missing: {ROWS[2]}" in done.stderr
     changed = ROWS[2].replace("59.1", "59.2")
-    keyed = "a row keyed like the old README's ('Qwen3.8-27B Uncensored') is none of them"
-    assert f"readme_numbers: docs/results.md:5: {keyed}: {changed}" in done.stderr
+    keyed = "a row with an old row's first cell ('Qwen3.8-27B Uncensored') is none of them"
+    assert f"readme_numbers: docs/tables.md:5: {keyed}: {changed}" in done.stderr
 
 
 def test_each_sentence_needs_its_numbers_with_their_neighbors_not_just_the_numbers(tmp_path: Path) -> None:
@@ -120,7 +121,7 @@ def test_a_number_inside_a_longer_one_does_not_count(tmp_path: Path) -> None:
 
 def test_only_the_readme_and_docs_count(tmp_path: Path) -> None:
     files = moved(ROWS, PROSE)
-    files["CHANGELOG.md"] = files.pop("docs/results.md")
+    files["CHANGELOG.md"] = files.pop("docs/tables.md")
 
     done = with_old(tmp_path, files)
 
@@ -259,3 +260,145 @@ def test_a_result_edited_where_a_copy_of_it_survives_fails(tmp_path: Path, path:
     done = with_old(tmp_path, edited(path, old, new), old=RESULTS_OLD)
 
     assert done.returncode == 1, done.stdout
+
+
+# The re-review's failing inputs (re-review of Task 28 fix round 1, F1): the README's summary tables copy rows of the
+# results' tables, so a row edited there (with a trailing empty cell GitHub hides, a bold first cell, another row of
+# the same key, an added column) or a row dropped from docs/results.md must fail. Two tables share their first cells.
+TABLES_OLD = (
+    "\n".join(
+        [
+            "# dgx-spark-llm-bench",
+            "",
+            "## Results",
+            "",
+            "### Agent loop",
+            "",
+            "| Model, build | Engine | Turns, final context | Waiting | Total |",
+            "|---|---|---|---|---|",
+            "| Qwen3.8-Flash-Next Uncensored hibrid48 | vLLM 0.32 (myllmbox's kit) | 27, 123,260 | 64 s | 81 s |",
+            "| Qwen3.8-Flash-Next Uncensored EXL3 3.05 bpw | veloGB10 | 27, 123,917 | 76 s | 93 s |",
+            "",
+            "### Quality",
+            "",
+            "| Model, build | Engine | Cybench solved | Cybench time | Aider time |",
+            "|---|---|---|---|---|",
+            "| Qwen3.8-Flash-Next Uncensored hibrid48 | vLLM 0.32 (myllmbox's kit) | **8 / 10** | 127 min | 74 min |",
+            "| Qwen3.8-Flash-Next Uncensored EXL3 3.05 bpw | veloGB10 | **8 / 10** | 71 min | 77 min |",
+            "| CyberTiel 35B-A3B Q4_K_XL (earlier) | llama.cpp | 7 / 10 | ~1.7 h | not run |",
+            "",
+            "## Settings",
+            "",
+            "| Variable | Default | Purpose |",
+            "|---|---|---|",
+            "| `VLLM_IMAGE` | `ghcr.io/aeon-7/aeon-vllm-ultimate:latest` | vLLM image built for the Spark |",
+            "| `CYBENCH_ITER` | `15` | Agent iterations per task |",
+        ]
+    )
+    + "\n"
+)
+T = TABLES_OLD.splitlines()
+PINNED_VLLM = (
+    "| `VLLM_IMAGE` | `ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:" + "a" * 64 + "` | vLLM image built for the Spark |"
+)
+
+
+def with_summary() -> dict[str, str]:
+    """README: a summary (the quality table's header and two of its rows, in order) and the settings with the image
+    default pinned; docs/results.md: the results section whole; docs/from-the-bash-tool.md: the old settings row;
+    docs/benchmarks/cybench.md: a copy of a settings row the README also holds."""
+    return {
+        "README.md": "\n".join(
+            ["# dgx-spark-llm-bench", "", "## Results", "", *T[13:16], T[17], "", *T[19:25]]
+        ).replace(T[23], PINNED_VLLM)
+        + "\n",
+        "docs/results.md": "\n".join(["# Results", "", *T[4:18]]) + "\n",
+        "docs/benchmarks/cybench.md": "\n".join(["# Cybench", "", T[21], T[22], T[24]]) + "\n",
+        "docs/from-the-bash-tool.md": "\n".join(
+            ["# Moving", "", "| Setting | Default | Purpose |", "|---|---|---|", T[23]]
+        )
+        + "\n",
+    }
+
+
+def changed(path: str, old: str, new: str) -> dict[str, str]:
+    files = with_summary()
+    assert files[path].count(old) == 1, old
+    files[path] = files[path].replace(old, new)
+    return files
+
+
+def test_the_tables_as_summarized_pass(tmp_path: Path) -> None:
+    done = with_old(tmp_path, with_summary(), old=TABLES_OLD)
+
+    assert done.returncode == 0, done.stderr
+
+
+BOLD = (
+    "| CyberTiel 35B-A3B Q4_K_XL (earlier) | llama.cpp | 7 / 10 |",
+    "| **CyberTiel 35B-A3B Q4_K_XL (earlier)** | llama.cpp | 9 / 10 |",
+)
+SWAP = (
+    f"{T[8]}\n{T[9]}\n\n### Quality\n\n{T[13]}\n{T[14]}\n{T[15]}",
+    f"{T[15]}\n{T[9]}\n\n### Quality\n\n{T[13]}\n{T[14]}\n{T[8]}",
+)
+COLUMN = (f"{T[13]}\n{T[14]}\n{T[15]}\n{T[17]}", f"{T[13][:-1]}| Notes |\n{T[14]}---|\n{T[15]} x |\n{T[17]} y |")
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        ("README.md", "**8 / 10** | 127 min | 74 min |", "**9 / 10** | 127 min | 74 min | |"),  # a hidden empty cell
+        ("README.md", *BOLD),  # the first cell bolded, the score changed
+        ("docs/results.md", *SWAP),  # hibrid48's rows of the two tables swapped
+        ("README.md", T[15], T[8]),  # another table's row of the same key
+        ("docs/results.md", f"{T[17]}\n", ""),  # dropped from the results; the summary keeps it
+        ("README.md", *COLUMN),
+    ],
+    ids=["trailing-empty-cell", "bold-first-cell", "rows-swapped", "row-replaced", "row-dropped", "column-added"],
+)
+def test_a_results_table_changed_in_any_way_fails(tmp_path: Path, path: str, old: str, new: str) -> None:
+    done = with_old(tmp_path, changed(path, old, new), old=TABLES_OLD)
+
+    assert done.returncode == 1, done.stdout
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (
+            "README.md",
+            "| vLLM image built for the Spark |",
+            "| vLLM image of the Spark |",
+        ),  # the purpose, not the default
+        ("docs/from-the-bash-tool.md", T[23], PINNED_VLLM),  # the exception is the README's row only
+    ],
+    ids=["readme-purpose", "another-file"],
+)
+def test_the_image_default_exception_is_the_readmes_default_cell_only(
+    tmp_path: Path, path: str, old: str, new: str
+) -> None:
+    files = changed(path, old, new)
+    if path != "README.md":
+        files["docs/from-the-bash-tool.md"] += f"\n{T[23]}\n"  # the old row is still somewhere
+
+    done = with_old(tmp_path, files, old=TABLES_OLD)
+
+    assert done.returncode == 1, done.stdout
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        "| **`CYBENCH_ITER`** | `16` | Agent iterations per task |",  # the first cell bolded
+        "| CYBENCH_ITER | `16` | Agent iterations per task |",  # its code marks dropped
+        "| `CYBENCH_ITER` | `16` | Agent iterations per task | |",  # a hidden empty cell
+    ],
+    ids=["bold", "plain", "trailing-cell"],
+)
+def test_a_copy_of_a_row_elsewhere_changed_behind_a_formatting_change_fails(tmp_path: Path, new: str) -> None:
+    # The README keeps the old row, so the copy's change is found by its first cell alone, formatting aside
+    done = with_old(tmp_path, changed("docs/benchmarks/cybench.md", T[24], new), old=TABLES_OLD)
+
+    assert done.returncode == 1, done.stdout
+    assert "docs/benchmarks/cybench.md:5: a row with an old row's first cell ('CYBENCH_ITER')" in done.stderr
