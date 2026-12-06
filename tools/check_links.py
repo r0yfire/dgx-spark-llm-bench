@@ -41,7 +41,12 @@ MARKUP_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 # Underscore emphasis: a run that opens at a word's start, closed by the same run at a word's end (`_x_`, `__x__`). A
 # lone `_` (`PS_`, `VLLM_*`) or one inside a word (`snake_case`) is a character, which GitHub keeps in the anchor.
 UNDERSCORE_EMPHASIS = re.compile(r"(?<![A-Za-z0-9])(_+)(?=\S)(.+?)(?<=\S)\1(?![A-Za-z0-9])")
-LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
+# What interrupts a paragraph in CommonMark: a bullet; an ordered marker starting at 1 (any other only inside a list);
+# a thematic break; a setext heading's underline (which ends its heading's text); a blockquote's start or end.
+BULLET = re.compile(r"^\s*[-*+]\s")
+ORDERED = re.compile(r"^\s*(\d{1,9})[.)]\s")
+THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?: *\1){2,} *$")
+SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+) *$")
 
 
 @dataclass(frozen=True)
@@ -56,10 +61,27 @@ def blank_code(text: str) -> str:
     return CODE_SPAN.sub(lambda span: re.sub(r"[^\n]", " ", span.group(0)), text)
 
 
+def list_item(line: str) -> bool:
+    return BULLET.match(line) is not None or ORDERED.match(line) is not None
+
+
+def interrupts(line: str, lines: list[str]) -> bool:
+    """Whether `line` ends the paragraph `lines` holds so far (CommonMark's interruptions, approximately)."""
+    if not lines:
+        return False
+    if THEMATIC_BREAK.match(line) or SETEXT_UNDERLINE.match(line) or BULLET.match(line):
+        return True
+    ordered = ORDERED.match(line)
+    if ordered and (ordered.group(1) == "1" or list_item(lines[0])):
+        return True
+    return line.lstrip().startswith(">") != lines[0].lstrip().startswith(">")
+
+
 def paragraphs(text: str) -> Iterator[tuple[int, str]]:
-    """Each paragraph outside fenced code blocks (its lines up to a blank one, a heading or the next list item; a table
-    row and a heading are each one of their own), with the number of its first line, its inline code spans blanked out.
-    A code span never crosses from one to the next, as in CommonMark."""
+    """Each paragraph outside fenced code blocks (its lines up to a blank one, or to a line that interrupts it: a
+    heading, a list item, a thematic break, a setext underline, a blockquote's start or end; a table row and a heading
+    are each one of their own), with the number of its first line, its inline code spans blanked out. A code span never
+    crosses from one to the next, as in CommonMark."""
     fence: str | None = None
     lines: list[str] = []
     first = 0
@@ -70,15 +92,15 @@ def paragraphs(text: str) -> Iterator[tuple[int, str]]:
                 fence = None
             continue
         alone = line.lstrip().startswith("|") or HEADING.match(line) is not None
-        ends = not line.strip() or opened is not None or alone or LIST_ITEM.match(line) is not None
-        if ends and lines:
+        breaks = THEMATIC_BREAK.match(line) is not None or (bool(lines) and SETEXT_UNDERLINE.match(line) is not None)
+        if (not line.strip() or opened is not None or alone or breaks or interrupts(line, lines)) and lines:
             yield first, blank_code("\n".join(lines))
             lines = []
         if opened:
             fence = opened.group(1)
         elif alone:
             yield number, blank_code(line)
-        elif line.strip():
+        elif line.strip() and not breaks:
             first = first if lines else number
             lines.append(line)
 

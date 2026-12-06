@@ -70,9 +70,10 @@ def test_every_row_and_number_moved_whole_passes(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith("readme_numbers: the README in ")
     assert done.stdout.endswith(
-        ": 3 table rows, each a row of README.md or docs/ cell by cell; its 0 results tables whole in docs/results.md, "
-        "and the README's a selection of them; no other row with an old row's first cell changed; 7 numbers in 3 "
-        "sentences, each on one line with its neighbors; every line with a number in the results an old one (2 files)\n"
+        ": its results line for line in README.md and docs/results.md (and up to 9 lines of their own, none with "
+        "a number), their 0 tables whole in docs/results.md and a selection in README.md; 3 table rows, each a row of "
+        "README.md or docs/ cell by cell, and no copy of an old table with a changed row; 7 numbers in 3 sentences, "
+        "each on one line with its neighbors (2 files)\n"
     )
 
 
@@ -181,7 +182,7 @@ def test_by_default_the_old_readme_is_the_one_at_oracle_commit(repo: Path) -> No
     done = numbers(repo)
 
     assert done.returncode == 0, done.stderr
-    assert done.stdout.startswith(f"readme_numbers: the README at ORACLE_COMMIT {commit[:12]}: 3 table rows")
+    assert done.stdout.startswith(f"readme_numbers: the README at ORACLE_COMMIT {commit[:12]}: its results line")
 
     tree(repo, moved(ROWS, [line.replace("236000", "200000") for line in PROSE]))
     failed = numbers(repo)
@@ -371,16 +372,14 @@ def test_a_results_table_changed_in_any_way_fails(tmp_path: Path, path: str, old
             "| vLLM image built for the Spark |",
             "| vLLM image of the Spark |",
         ),  # the purpose, not the default
-        ("docs/from-the-bash-tool.md", T[23], PINNED_VLLM),  # the exception is the README's row only
+        ("docs/benchmarks/cybench.md", T[24], f"{T[24]}\n{PINNED_VLLM}"),  # in another copy of the settings table
     ],
     ids=["readme-purpose", "another-file"],
 )
 def test_the_image_default_exception_is_the_readmes_default_cell_only(
     tmp_path: Path, path: str, old: str, new: str
 ) -> None:
-    files = changed(path, old, new)
-    if path != "README.md":
-        files["docs/from-the-bash-tool.md"] += f"\n{T[23]}\n"  # the old row is still somewhere
+    files = changed(path, old, new)  # the old row stays in docs/from-the-bash-tool.md
 
     done = with_old(tmp_path, files, old=TABLES_OLD)
 
@@ -402,3 +401,93 @@ def test_a_copy_of_a_row_elsewhere_changed_behind_a_formatting_change_fails(tmp_
 
     assert done.returncode == 1, done.stdout
     assert "docs/benchmarks/cybench.md:5: a row with an old row's first cell ('CYBENCH_ITER')" in done.stderr
+
+
+# The re-review's probes of round 2 (re-review of Task 28 fix round 2), on copies of the real README.md and docs/
+# against the README at ORACLE_COMMIT: a result's wording changed (gap 1), the results' scope escaped by a heading
+# (NB1), and results written in fenced code (O1). Each must fail.
+def real_old_readme() -> str:
+    commit = (ROOT / "tests" / "oracle" / "ORACLE_COMMIT").read_text().strip()
+    found = subprocess.run(["git", "-C", str(ROOT), "cat-file", "blob", f"{commit}:README.md"], capture_output=True)
+    if found.returncode != 0:
+        pytest.skip(f"this checkout lacks ORACLE_COMMIT {commit[:12]} (a shallow clone): git fetch it")
+    return found.stdout.decode()
+
+
+def real_docs() -> dict[str, str]:
+    files = {"README.md": (ROOT / "README.md").read_text()}
+    files |= {path.relative_to(ROOT).as_posix(): path.read_text() for path in (ROOT / "docs").rglob("*.md")}
+    return files
+
+
+def line_of(text: str, start: str) -> str:
+    [found] = [line for line in text.splitlines() if line.startswith(start)]
+    return found
+
+
+def test_the_real_docs_pass(tmp_path: Path) -> None:
+    done = with_old(tmp_path, real_docs(), old=real_old_readme())
+
+    assert done.returncode == 0, done.stderr
+
+
+HIBRID48_QUALITY = "| Qwen3.8-Flash-Next Uncensored hibrid48 | vLLM 0.32 (myllmbox's kit) | **8 / 10**"
+HIBRID48_AGENT = "| Qwen3.8-Flash-Next Uncensored hibrid48 | vLLM 0.32 (myllmbox's kit) | 27,"
+FASTER = "PolyStrata is the faster engine for both"
+FENCED_RESULT = "```text\nCyberTiel 35B-A3B Q4_K_XL on PolyStrata: 79.2 tok/s decode\n```\n"
+FENCED_ROW = "```\n| CyberTiel 35B-A3B Q4_K_XL | PolyStrata | 79.2 |\n```\n"
+DECORATED = '## Results <a id="numbers"></a>\n'
+PROBES = {
+    "W1-twice-as-slow": [("README.md", "almost twice as fast as veloGB10", "almost twice as slow as veloGB10")],
+    "W2-solved-by-every-build": [("docs/results.md", "Only LockTalk was failed by", "Only LockTalk was solved by")],
+    "W3-the-faster-engine": [("docs/results.md", FASTER, FASTER.replace("PolyStrata", "llama.cpp"))],
+    "W4b-another-engine": [
+        ("README.md", "hibrid48 on `vllm-myllmbox`**", "hibrid48 on `vllm-flash`**"),
+        ("README.md", "--start flashnext-abl --engine vllm-myllmbox", "--start flashnext-abl --engine vllm-flash"),
+    ],
+    "W5-slowest-decode": [("README.md", "The build with the fastest decode", "The build with the slowest decode")],
+    "B1a-summary-promoted": [("README.md", "### Summary", "## Summary"), ("README.md", HIBRID48_QUALITY, None)],
+    "B1e-results-heading-decorated": [("README.md", "## Results\n", DECORATED), ("README.md", HIBRID48_QUALITY, None)],
+    "O1a-fenced-result-in-the-readme": [("README.md", "### Summary\n", f"### Summary\n\n{FENCED_RESULT}")],
+    "O1b-fenced-row-in-the-results": [("docs/results.md", "## Agent loop\n", f"## Agent loop\n\n{FENCED_ROW}")],
+}
+
+
+@pytest.mark.parametrize("probe", list(PROBES))
+def test_a_result_reworded_scoped_out_or_fenced_fails(tmp_path: Path, probe: str) -> None:
+    files = real_docs()
+    for path, old, new in PROBES[probe]:
+        if new is None:  # the README's quality row replaced by hibrid48's agent-loop row (P2b)
+            old, new = line_of(files[path], old), line_of(files["docs/results.md"], HIBRID48_AGENT)
+        assert files[path].count(old) == 1, old
+        files[path] = files[path].replace(old, new)
+
+    done = with_old(tmp_path, files, old=real_old_readme())
+
+    assert done.returncode == 1, done.stdout
+
+
+def test_a_readme_without_its_results_heading_fails(tmp_path: Path) -> None:
+    files = with_summary()
+    files["README.md"] = files["README.md"].replace("## Results\n", "## Outcomes\n")
+
+    done = with_old(tmp_path, files, old=TABLES_OLD)
+
+    assert done.returncode == 1, done.stdout
+    assert "README.md has no Results heading" in done.stderr
+
+
+# NB2: a new table that is no copy of an old one (its header is none of the old tables') is not held to old rows
+@pytest.mark.parametrize(
+    "table",
+    ["| Variable | Meaning |\n|---|---|\n| `X_REPO` | a repo |", "| Model | Revision |\n|---|---|\n| qwen27b | abc |"],
+    ids=["variable", "model"],
+)
+def test_a_new_table_unrelated_to_the_old_ones_passes(tmp_path: Path, table: str) -> None:
+    # The old README's tables have `| Model |` and `| Variable |` rows (the model table's, the settings' headers)
+    files = real_docs()
+    files["docs/engines/vllm.md"] += f"\n{table}\n"
+
+    done = with_old(tmp_path, files, old=real_old_readme())
+
+    assert done.returncode == 0, done.stderr

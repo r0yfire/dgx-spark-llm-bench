@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "check_links.py"
 
@@ -317,3 +319,33 @@ def test_a_lone_underscore_in_a_heading_stays_in_its_anchor(tmp_path: Path) -> N
     assert "docs/a.md has no heading or id 'the-ps-prefix'" in done.stderr
     assert "docs/a.md has no heading or id 'vllm-settings'" in done.stderr
     assert check(right).returncode == 0, check(right).stderr
+
+
+# The re-review's failing inputs of round 2 (re-review of Task 28 fix round 2, NB3): a stray backtick before a block
+# that interrupts a paragraph in CommonMark (a blockquote, a setext heading's underline, a thematic break) hides no
+# link after it; and an ordered marker other than 1 does not interrupt a paragraph, so a link wrapped onto one is one.
+INTERRUPTED = {
+    "blockquote": "A paragraph with one stray ` backtick.\n> [broken](docs/nothere.md) and `code`\n",
+    "setext-equals": "A ` heading\n===\nText with [broken](docs/nothere.md) and `y`.\n",
+    "setext-dashes": "A ` heading\n---\nText with [broken](docs/nothere.md) and `y`.\n",
+    "thematic-break": "A paragraph with one stray ` backtick.\n***\n[broken](docs/nothere.md) and `y`.\n",
+}
+
+
+@pytest.mark.parametrize("block", list(INTERRUPTED))
+def test_a_stray_backtick_before_a_block_that_interrupts_a_paragraph_hides_no_link(tmp_path: Path, block: str) -> None:
+    repo = tree(tmp_path, {"README.md": "# Top\n\n" + INTERRUPTED[block], "docs/a.md": "# A\n"})
+
+    done = check(repo)
+
+    assert done.returncode == 1, done.stdout
+    assert "docs/nothere.md: no such file or folder" in done.stderr
+
+
+def test_a_link_wrapped_onto_an_ordered_marker_but_1_is_one_link(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {"README.md": "# Top\n\nSee [the results of\n2) the run](docs/nothere.md) here.\n"})
+
+    done = check(repo)
+
+    assert done.returncode == 1, done.stdout
+    assert "README.md:3: docs/nothere.md: no such file or folder" in done.stderr
