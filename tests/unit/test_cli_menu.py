@@ -1,7 +1,8 @@
 """`spark-llm` with no command opens the interactive menu (menu.py), and cli.py runs each action the menu picks as a run
 of the command line of its own, as the oracle's `self` runs the script again: with the global options passed on
 (--yes, --dry-run, and the package's --no-wait), its error shown and its status handed back to the menu, which goes
-on, whatever the action raised; only Ctrl-C ends the menu with it, as it ends the oracle's menu and its child."""
+on, whatever the action raised; only Ctrl-C ends the menu with it. The oracle's menu ends only when its child died of
+the SIGINT, which the package's in-process actions cannot tell (differences.toml, menu-interrupt)."""
 
 import pytest
 
@@ -77,8 +78,9 @@ def test_a_menu_action_that_raises_returns_to_the_menu(
 def test_ctrl_c_in_a_menu_action_ends_the_menu(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Ctrl-C reaches the oracle's menu and its child alike, and bash ends the menu once its child died of SIGINT: the
-    # package ends the whole run by SIGINT (recorded here, not sent: test_cli_commands), the menu not shown again
+    # Ctrl-C reaches the oracle's menu and its child alike, and bash ends the menu when its child died of SIGINT: the
+    # package ends the whole run by SIGINT whatever the action's programs did with it (recorded here, not sent:
+    # test_cli_commands), the menu not shown again (differences.toml, menu-interrupt)
     def stop(_args: object) -> int:
         raise KeyboardInterrupt
 
@@ -93,3 +95,16 @@ def test_ctrl_c_in_a_menu_action_ends_the_menu(
     assert fakes.console.texts("info").count(HEADER) == 1
     assert [line.text for line in fakes.console.unused()] == ["> "]
     assert capsys.readouterr() == ("", "")
+
+
+def test_the_menu_ending_on_any_ctrl_c_in_an_action_is_a_listed_difference() -> None:
+    # The oracle's menu goes on after a child that did not die of the SIGINT: one whose program handled it and exited,
+    # or a Cybench run whose task timeout(1) keeps out of the terminal's process group (cybench-interrupt), which
+    # carries on to its end. The package's actions run in the menu's process, where a KeyboardInterrupt cannot say how
+    # the oracle's child would have ended (review of Task 26, F2); no case interrupts a menu, so nothing is tolerated
+    from tests.parity import compare
+
+    listed = {item["id"]: item for item in compare.differences()}["menu-interrupt"]
+
+    assert not listed["tolerates"]
+    assert "cybench-interrupt" in listed["reason"]

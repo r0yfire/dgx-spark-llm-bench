@@ -261,3 +261,9 @@ Tolerated, on the package side, only in `install` cases: `pins {"requirement": "
 The menu reads a build's number as the decimal number typed. The oracle checks it with `[ "$c" -ge 1 ]` and `-le` (decimal) and then picks the build with `${MODELS[$((c-1))]}`, whose arithmetic reads a number with a leading zero as octal: `010` passes as 10 and starts the 8th build, and `08` or `09` passes and then fails as an octal number (`value too great for base`), which ends the menu. The package starts the 10th build for `010` and the 8th for `08` (menu.py; tests/unit/test_menu.py runs `010` on both). Nothing is tolerated: no case types a number with a leading zero.
 
 Tolerated: nothing (the cases avoid it).
+
+## menu-interrupt
+
+Ctrl-C during an action the menu runs. The oracle's menu runs each action as a child bash in the foreground (`self`, spark-llm.sh 1859-1862), with no job control and no trap: the terminal's SIGINT reaches both, and bash acts on it only once its child has ended, and only when the child died of it. A child whose program handled the SIGINT and exited, or a Cybench run, whose task timeout(1) keeps out of the terminal's process group so that the run carries on to its end (cybench-interrupt), ends normally: the menu prints its failure line (for a status other than 0) and shows itself again. The package runs each action in the menu's own process (cli._again), where a KeyboardInterrupt cannot say how the oracle's child would have ended, so Ctrl-C during any action ends the whole menu by SIGINT, as it ends any run (review of Task 26, F2). Nothing is tolerated: no case interrupts a menu.
+
+Tolerated: nothing (the cases avoid it).

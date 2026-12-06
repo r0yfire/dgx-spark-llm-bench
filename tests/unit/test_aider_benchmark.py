@@ -836,7 +836,8 @@ def test_the_image_tag_follows_aider_ref() -> None:
 
 def test_the_subset_file_is_the_oracles_byte_for_byte() -> None:
     # The name is kept (Aider records it, with its SHA-256, in each run's settings, and resumes only a run whose
-    # settings match): the package's copy and the checkout's beside the wrapper are the oracle's
+    # settings match): the package's copy is the oracle's (the checkout's root holds no copy beside the wrapper since
+    # Task 27: a bare AIDER_SUBSET=aider-subset-60.txt finds the package's)
     assert SUBSET.name == "aider-subset-60.txt"
     assert SUBSET.read_bytes() == (ORACLE_DIR / "aider-subset-60.txt").read_bytes()
     assert hashlib.sha256("".join(f"{e}\n" for e in oracle_subset()).encode()).hexdigest() == SUBSET_SHA

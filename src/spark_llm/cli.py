@@ -266,8 +266,10 @@ def _again(args: argparse.Namespace, arguments: list[str]) -> int:
     """A run of the command line `arguments` inside this one (a menu's action), on the same environment and adapters'
     factory: its errors shown and its exit status returned as main returns them. An exception it does not expect (a
     bug) ends that run as it would end a process of its own, its traceback on stderr and status 1, and the menu goes
-    on, as the oracle's menu goes on after a child that failed any way. Ctrl-C goes on up: it ends the menu too, as
-    bash ends a script whose child died of SIGINT."""
+    on, as the oracle's menu goes on after a child that failed any way. Ctrl-C goes on up: it ends the menu too,
+    whatever the action's programs did with it. The oracle's menu ends only when its child died of the SIGINT, and goes
+    on after one that handled it and exited (or whose program never got it, in a process group of its own), which an
+    action run in this process cannot tell apart (differences.toml, menu-interrupt)."""
     try:
         return _run(arguments, args.env, args.ports)
     except Exception:

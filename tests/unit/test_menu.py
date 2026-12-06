@@ -220,10 +220,11 @@ def test_menu_installs_only_what_is_missing(tmp_path: Path) -> None:
 
 def test_menu_answers_anything_else_with_a_question_mark(tmp_path: Path) -> None:
     # 0 and 20 are no build's number, `1a`, `-1`, `+1`, `1 2` and other digits (Arabic-Indic three, superscript two)
-    # no number; ` 3 ` is 3, read trims it
-    found = both("0\n20\nabc\n\n1a\n-1\n+1\n1 2\nS\n٣\n²\n 3 \nq\n", tmp_path)
+    # no number; ` 3 ` is 3, read trims it. A number of 4,301 digits is beyond bash's integers, so test refuses it, and
+    # beyond what Python's int() reads from a string (review of Task 26, F1)
+    found = both("0\n20\nabc\n\n1a\n-1\n+1\n1 2\nS\n٣\n²\n" + "1" * 4301 + "\n 3 \nq\n", tmp_path)
 
-    assert found.stdout.count("?\n") == 11
+    assert found.stdout.count("?\n") == 12
     assert found.runs == [["start", "qwen27b", "--engine", "tensorfold"]]
 
 
@@ -242,6 +243,10 @@ def test_menu_reads_a_number_as_the_decimal_number_typed(tmp_path: Path) -> None
     assert package_menu("010\n").runs == [["start", builds[9].model, "--engine", builds[9].engine]]
     assert oracle_menu("010\n", tmp_path).runs == [["start", builds[7].model, "--engine", builds[7].engine]]
     assert package_menu("08\n").runs == [["start", builds[7].model, "--engine", builds[7].engine]]  # octal 08: none
+    # leading zeros, however many, change neither reading of a number
+    (tmp_path / "zeros").mkdir()
+    zeros = both("0" * 4400 + "3\n", tmp_path / "zeros")
+    assert zeros.runs == [["start", builds[2].model, "--engine", builds[2].engine]]
 
 
 # ---------------------------------------------------------------- failures

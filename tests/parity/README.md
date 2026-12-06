@@ -32,7 +32,14 @@ A case (`cases.py`) is a scenario, a variant (environment), an action with its a
 Then `bash_runner.sh` runs the oracle function (or, for Aider, the whole script with its own arguments) with that
 environment and nothing else, and `package_runner.run` runs `spark-llm` in this process through `cli.main(argv,
 env=..., ports=...)`. Both sides' programs hit the same stubs, so one implementation answers both. `compare.py` then
-compares the two `trace.Result`s.
+compares the two `trace.Result`s. In a menu case, the oracle's menu runs each action as a new run of the script
+(`self`), which goes through `bash_runner.sh` too: SELF is the case folder's `oracle-self.sh` wrapper, which runs the
+oracle's argument parser there as `parity_cli`, after the same definitions and with the same overrides; the package's
+menu runs each action in its own `cli._run` inside the menu's process, on the same environment and adapters. Neither
+side runs the repository's root wrappers (`spark-llm.sh`, `aider-polyglot.sh`, which read the old flags and run
+`uv run --frozen ... spark-llm` with the package's command): `tests/unit/test_wrappers.py` and
+`tests/integration/test_wrappers_bash.py` check that they read the flags as the oracle's parsers do and run these
+command lines.
 
 The trace record kinds (`exec`, `launch`, `http`, `sleep`) and their fields are described in `trace.py`; the record
 files' format in `stubs/helpers.py`; the world's tables in `world.py`. The tree both sides are compared on is the

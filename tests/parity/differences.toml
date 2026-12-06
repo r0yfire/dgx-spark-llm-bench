@@ -596,3 +596,15 @@ octal number (`value too great for base`), which ends the menu. The package star
 8th for `08` (menu.py; tests/unit/test_menu.py runs `010` on both). Nothing is tolerated: no case types a number with a \
 leading zero."""
 [difference.tolerates]
+
+[[difference]]
+id = "menu-interrupt"
+reason = """Ctrl-C during an action the menu runs. The oracle's menu runs each action as a child bash in the \
+foreground (`self`, spark-llm.sh 1859-1862), with no job control and no trap: the terminal's SIGINT reaches both, \
+and bash acts on it only once its child has ended, and only when the child died of it. A child whose program handled \
+the SIGINT and exited, or a Cybench run, whose task timeout(1) keeps out of the terminal's process group so that the \
+run carries on to its end (cybench-interrupt), ends normally: the menu prints its failure line (for a status other \
+than 0) and shows itself again. The package runs each action in the menu's own process (cli._again), where a \
+KeyboardInterrupt cannot say how the oracle's child would have ended, so Ctrl-C during any action ends the whole \
+menu by SIGINT, as it ends any run (review of Task 26, F2). Nothing is tolerated: no case interrupts a menu."""
+[difference.tolerates]

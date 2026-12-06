@@ -1,4 +1,7 @@
-"""tools/oracle_drift.py: a change on main to one of the Bash tools fails the gate until tests/oracle/ follows."""
+"""tools/oracle_drift.py: tests/oracle/ is the Bash tools as they are at the commit ORACLE_COMMIT names, and the ref the
+gate compares with (origin/main) has not changed them since in a commit this checkout lacks; else the gate fails until
+the change is ported and tests/oracle/ follows. The repository's root holds only the wrappers now (Task 27), so the
+root's files are never what the oracle is compared with."""
 
 import os
 import subprocess
@@ -9,78 +12,149 @@ import pytest
 
 TOOL = Path(__file__).resolve().parents[2] / "tools" / "oracle_drift.py"
 FILES = ("spark-llm.sh", "aider-polyglot.sh", "auth-proxy.py", "speedtest.py", "aider-subset-60.txt")
+MOVED = ("auth-proxy.py", "speedtest.py", "aider-subset-60.txt")  # into the package: gone from the root
 # Git with no user or system configuration (no hooks, no signing), identical on every machine.
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
-def git(repo: Path, *args: str) -> None:
+def git(repo: Path, *args: str) -> str:
     command = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
-    subprocess.run(command, env=GIT_ENV, check=True, capture_output=True)
+    return subprocess.run(command, env=GIT_ENV, check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """A scratch repository whose committed tools match its tests/oracle/ copy."""
+    """A scratch repository as this one is: main holds the Bash tools at its root (its tip is the oracle's commit);
+    the branch `work`, checked out, has their copy in tests/oracle/ with ORACLE_COMMIT, then the wrappers at the root
+    and the other three removed."""
     repo = tmp_path / "repo"
-    (repo / "tests" / "oracle").mkdir(parents=True)
-    for name in FILES:
-        for path in (repo / name, repo / "tests" / "oracle" / name):
-            path.write_text(f"the {name} of the scratch repo\n")
+    repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
+    for name in FILES:
+        (repo / name).write_text(f"the {name} of the Bash tool\n")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "tools")
+    oracle_commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "-c", "work")
+    (repo / "tests" / "oracle").mkdir(parents=True)
+    for name in FILES:
+        (repo / "tests" / "oracle" / name).write_bytes((repo / name).read_bytes())
+    (repo / "tests" / "oracle" / "ORACLE_COMMIT").write_text(f"{oracle_commit}\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "the oracle")
+    for name in ("spark-llm.sh", "aider-polyglot.sh"):
+        (repo / name).write_text("exec uv run --frozen ...\n")
+    git(repo, "rm", "-q", *MOVED)
+    git(repo, "commit", "-q", "-am", "the wrappers")
     return repo
 
 
-def drift(repo: Path, ref: str) -> subprocess.CompletedProcess[str]:
+def drift(repo: Path, ref: str = "main") -> subprocess.CompletedProcess[str]:
     command = [sys.executable, str(TOOL), "--repo", str(repo), "--against", ref]
     return subprocess.run(command, env=GIT_ENV, capture_output=True, text=True, timeout=60)
 
 
-def test_no_drift_passes(repo: Path) -> None:
-    result = drift(repo, "main")
-
-    assert (result.returncode, result.stderr) == (0, "")
-    assert result.stdout == "oracle drift: tests/oracle/ matches main\n"
+def oracle_commit(repo: Path) -> str:
+    return (repo / "tests" / "oracle" / "ORACLE_COMMIT").read_text().strip()
 
 
-def test_oracle_drift_detects_change(repo: Path) -> None:
-    (repo / "spark-llm.sh").write_text("a fix on main\n")
-    (repo / "aider-subset-60.txt").write_text("another list\n")
+def fix_on_main(repo: Path, name: str = "spark-llm.sh") -> str:
+    """A later fix on main to one of the Bash tools: its commit."""
+    git(repo, "switch", "-q", "main")
+    (repo / name).write_text("a fix on main\n")
     git(repo, "commit", "-q", "-am", "a fix on main")
-
-    result = drift(repo, "main")
-
-    assert result.returncode == 1
-    assert result.stdout == ""
-    assert result.stderr == (
-        "oracle drift: spark-llm.sh at main differs from tests/oracle/spark-llm.sh\n"
-        "oracle drift: aider-subset-60.txt at main differs from tests/oracle/aider-subset-60.txt\n"
-        "oracle drift: port the change, then copy the files from main into tests/oracle/ "
-        "(git show main:<file>) and update tests/oracle/ORACLE_COMMIT\n"
-    )
-    assert drift(repo, "main~1").returncode == 0  # the commit before the fix still matches
+    fix = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", "work")
+    return fix
 
 
-def test_drift_in_the_copy_is_found_too(repo: Path) -> None:
-    (repo / "tests" / "oracle" / "speedtest.py").write_text("edited in place\n")
+def test_no_drift_passes_though_the_root_holds_the_wrappers(repo: Path) -> None:
+    result = drift(repo)
 
-    result = drift(repo, "main")
-
-    assert result.returncode == 1
-    assert "oracle drift: speedtest.py at main differs from tests/oracle/speedtest.py\n" in result.stderr
-
-
-def test_a_tool_no_longer_on_the_ref_is_skipped(repo: Path) -> None:
-    git(repo, "rm", "-q", "aider-polyglot.sh")
-    git(repo, "commit", "-q", "-m", "drop it")
-
-    result = drift(repo, "main")
-
+    commit = oracle_commit(repo)
     assert (result.returncode, result.stderr) == (0, "")
     assert result.stdout == (
-        "oracle drift: aider-polyglot.sh is not in main: not compared\noracle drift: tests/oracle/ matches main\n"
+        f"oracle drift: tests/oracle/ matches ORACLE_COMMIT {commit[:12]}, and main has not changed its files since\n"
     )
+
+
+def test_a_copy_edited_in_place_is_drift(repo: Path) -> None:
+    (repo / "tests" / "oracle" / "speedtest.py").write_text("edited in place\n")
+
+    result = drift(repo)
+
+    commit = oracle_commit(repo)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == (
+        f"oracle drift: tests/oracle/speedtest.py differs from speedtest.py at ORACLE_COMMIT {commit[:12]}\n"
+        "oracle drift: tests/oracle/ must hold the files as they are at the commit tests/oracle/ORACLE_COMMIT names "
+        "(git show <commit>:<file>)\n"
+    )
+
+
+def test_a_missing_copy_is_drift(repo: Path) -> None:
+    (repo / "tests" / "oracle" / "auth-proxy.py").unlink()
+
+    result = drift(repo)
+
+    assert result.returncode == 1
+    assert "oracle drift: tests/oracle/auth-proxy.py is missing\n" in result.stderr
+
+
+def test_a_file_the_oracles_commit_lacks_is_drift(repo: Path) -> None:
+    # ORACLE_COMMIT moved to a commit without the Bash tools (the wrappers' own): the copies are no longer its files
+    (repo / "tests" / "oracle" / "ORACLE_COMMIT").write_text(f"{git(repo, 'rev-parse', 'HEAD')}\n")
+
+    result = drift(repo)
+
+    commit = git(repo, "rev-parse", "HEAD")
+    assert result.returncode == 1
+    assert f"oracle drift: aider-subset-60.txt is not in ORACLE_COMMIT {commit[:12]}\n" in result.stderr
+    assert f"oracle drift: tests/oracle/spark-llm.sh differs from spark-llm.sh at ORACLE_COMMIT {commit[:12]}\n" in (
+        result.stderr
+    )
+
+
+def test_a_later_fix_on_main_is_drift_until_ported(repo: Path) -> None:
+    fix = fix_on_main(repo)
+
+    result = drift(repo)
+
+    commit = oracle_commit(repo)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == (
+        f"oracle drift: main changes spark-llm.sh after ORACLE_COMMIT {commit[:12]}, in a commit this checkout lacks: "
+        f"{fix[:12]}\n"
+        "oracle drift: port the change, then copy the files from main into tests/oracle/ (git show main:<file>) and "
+        "write main's commit into tests/oracle/ORACLE_COMMIT\n"
+    )
+
+    # ported: the copies are main's files and ORACLE_COMMIT names main's commit
+    for name in FILES:
+        (repo / "tests" / "oracle" / name).write_text(git(repo, "show", f"main:{name}") + "\n")
+    (repo / "tests" / "oracle" / "ORACLE_COMMIT").write_text(f"{fix}\n")
+    assert drift(repo).returncode == 0
+
+
+def test_main_once_it_holds_the_wrappers_is_no_drift(repo: Path) -> None:
+    # After the merge, main's root holds the wrappers and no longer the other three: its commits that changed them are
+    # this checkout's own
+    git(repo, "switch", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", "work")
+
+    result = drift(repo)
+
+    assert (result.returncode, result.stderr) == (0, "")
+
+
+def test_each_moved_file_is_watched_on_main_too(repo: Path) -> None:
+    fix = fix_on_main(repo, "aider-subset-60.txt")
+
+    result = drift(repo)
+
+    assert result.returncode == 1
+    assert f"main changes aider-subset-60.txt after ORACLE_COMMIT {oracle_commit(repo)[:12]}" in result.stderr
+    assert fix[:12] in result.stderr
 
 
 def test_an_unknown_ref_is_an_error(repo: Path) -> None:
@@ -90,10 +164,11 @@ def test_an_unknown_ref_is_an_error(repo: Path) -> None:
     assert result.stderr == "oracle drift: unknown ref 'origin/main' (the gate does not fetch: git fetch first)\n"
 
 
-def test_a_missing_copy_is_an_error(repo: Path) -> None:
-    (repo / "tests" / "oracle" / "auth-proxy.py").unlink()
+@pytest.mark.parametrize("text", ["", "not a commit\n", "0" * 40 + "\n"])
+def test_an_oracle_commit_this_checkout_cannot_read_is_an_error(repo: Path, text: str) -> None:
+    (repo / "tests" / "oracle" / "ORACLE_COMMIT").write_text(text)
 
-    result = drift(repo, "main")
+    result = drift(repo)
 
-    assert result.returncode == 1
-    assert "oracle drift: tests/oracle/auth-proxy.py is missing\n" in result.stderr
+    assert result.returncode == 2
+    assert result.stderr.startswith("oracle drift: tests/oracle/ORACLE_COMMIT ")
