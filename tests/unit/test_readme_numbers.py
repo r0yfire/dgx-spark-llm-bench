@@ -479,6 +479,44 @@ def test_a_readme_without_its_results_heading_fails(tool: ModuleType) -> None:
     assert "README.md has no Results heading: the results' summary starts there" in found
 
 
+# The round-4 re-review's NB4-1 and O1: a results row elsewhere is held as GitHub shows it, whatever escapes, entities
+# or invisible characters spell its first cell, and inside a blockquote, an alert or a nested quote too.
+HIBRID48 = "Qwen3.8-Flash-Next Uncensored hibrid48"
+ELSEWHERE = {  # (a line before the table, each table line's prefix, the first cell)
+    "escaped-hyphens": ("", "", HIBRID48.replace("-", "\\-")),
+    "nonbreaking-space-entity": ("", "", HIBRID48.replace(" ", "&nbsp;", 1)),
+    "numeric-entity": ("", "", HIBRID48.replace(" ", "&#32;", 1)),
+    "zero-width-space": ("", "", HIBRID48.replace(" ", "&#8203; ", 1)),
+    "quoted": ("", "> ", HIBRID48),
+    "in-an-alert": ("> [!NOTE]\n", "> ", HIBRID48),
+    "nested-quote": ("", "> > ", HIBRID48),
+}
+
+
+def page(before: str, prefix: str, row: str) -> str:
+    return "# Page\n\n" + before + quoted(prefix, "\n".join([T[13], T[14], row]))
+
+
+@pytest.mark.parametrize("case", list(ELSEWHERE))
+def test_a_results_row_elsewhere_is_held_as_github_shows_it(tool: ModuleType, case: str) -> None:
+    before, prefix, name = ELSEWHERE[case]
+    files = with_summary()
+    files["docs/engines/vllm.md"] = page(
+        before, prefix, T[15].replace(HIBRID48, name).replace("**8 / 10**", "**9 / 10**")
+    )
+
+    found = problems(tool, TABLES_OLD, files, TABLES_SUMMARY, TABLES_OWN)
+
+    assert any(text.startswith("docs/engines/vllm.md:") and "is none of their rows" in text for text in found), found
+
+
+def test_a_quoted_copy_of_a_results_row_as_it_was_passes(tool: ModuleType) -> None:
+    files = with_summary()
+    files["docs/engines/vllm.md"] = page("> [!NOTE]\n", "> ", T[15])
+
+    assert problems(tool, TABLES_OLD, files, TABLES_SUMMARY, TABLES_OWN) == []
+
+
 # Every probe of the four reviews of Task 28 (review-28-f4c66ec, rereview-28-fix1-f66faf1, rereview-28-fix2-5f9fb4b,
 # rereview-28-fix3-ccead54), and a few of this round's, each on a copy of the real README.md and docs/, against the
 # README at ORACLE_COMMIT: the status each must give. Left out, as agreed: the re-reviews' gap 2 (P3b, two numbers with
@@ -606,6 +644,22 @@ DECODE_79 = sub(README, "**97.2 / 87.6 / 85.9**", "**79.2 / 87.6 / 85.9**")
 SUMMARY_RENAMED = sub(README, "### Summary", "### At a glance")
 HEADER_TIGHTENED = sub(README, "| Decode tok/s (4k / 16k / 32k case) |", "| Decode tok/s (4k/16k/32k) |")
 N4_HEADER = "| Model | Engine | Decode tok/s | Prefill tok/s | Needle |\n|---|---|---|---|---|\n"
+SP_TABLE = f"{SP_HEADER}\n|---|---|---|---|---|\n"
+
+
+SP_79 = SP_TABLE + CYBERTIEL_79  # the single-prompts header, then CyberTiel's PolyStrata row at 79.2 tok/s
+ITER_16 = "| Variable | Default | Purpose |\n|---|---|---|\n| `CYBENCH_ITER` | `16` | Agent iterations per task |"
+
+
+def renamed(name: str) -> str:
+    """CyberTiel's PolyStrata row at 79.2 tok/s, its first cell written as `name`."""
+    return CYBERTIEL_79.replace("CyberTiel 35B-A3B Q4_K_XL", name, 1)
+
+
+def quoted(prefix: str, text: str) -> str:
+    """`text` with each of its lines after `prefix` (blockquote marks)."""
+    return "".join(f"{prefix}{line}\n" for line in text.splitlines())
+
 
 PROBES: dict[str, tuple[int, list[Probe]]] = {
     # review-28-f4c66ec, F1
@@ -716,6 +770,23 @@ PROBES: dict[str, tuple[int, list[Probe]]] = {
                                                                                   "- Every engine reused"))]),
     "N9-commands-swapped": (1, [lambda files: files.__setitem__(README, swapped_lines(
         files[README], "./spark-llm.sh --install flashnext-abl", "./spark-llm.sh --start flashnext-abl"))]),
+    # rereview-28-fix4-b155797, NB4-1: under the old results header elsewhere, a first cell written otherwise that
+    # GitHub shows as the old build's name (an escape, an entity, an invisible character)
+    "NB4-1-escaped-underscores": (1, [add(POLYSTRATA, f"\n{SP_TABLE}{renamed('CyberTiel 35B-A3B Q4\\_K\\_XL')}\n")]),
+    "NB4-1-nonbreaking-space-entity": (1, [add(POLYSTRATA, f"\n{SP_TABLE}{renamed('CyberTiel&nbsp;35B-A3B Q4_K_XL')}"
+                                                           "\n")]),
+    "NB4-1-numeric-entity": (1, [add(POLYSTRATA, f"\n{SP_TABLE}{renamed('CyberTiel&#32;35B-A3B Q4_K_XL')}\n")]),
+    "NB4-1-escaped-hyphen": (1, [add(POLYSTRATA, f"\n{SP_TABLE}{renamed('CyberTiel 35B\\-A3B Q4_K_XL')}\n")]),
+    "NB4-1-zero-width-space": (1, [add(POLYSTRATA, f"\n{SP_TABLE}{renamed('CyberTiel&#8203; 35B-A3B Q4_K_XL')}\n")]),
+    "NB4-1-escaped-under-a-header-of-its-own": (1, [add(POLYSTRATA, f"\n{N4_HEADER}"
+                                                                    f"{renamed('CyberTiel 35B-A3B Q4\\_K\\_XL')}\n")]),
+    # rereview-28-fix4-b155797, O1: a table inside a blockquote, an alert, or a nested quote, which GitHub shows
+    "O1-a-quoted-table": (1, [add(POLYSTRATA, "\n" + quoted("> ", SP_79))]),
+    "O1-in-a-note-alert": (1, [add(POLYSTRATA, "\n> [!NOTE]\n" + quoted("> ", SP_79))]),
+    "O1-under-a-quoted-line": (1, [add(POLYSTRATA, "\n> Measured on the Spark:\n" + quoted("> ", SP_79))]),
+    "O1-nested-quote": (1, [add(POLYSTRATA, "\n" + quoted("> > ", SP_79))]),
+    "O1-a-quoted-settings-row": (1, [add(CYBENCH, "\n" + quoted("> ", ITER_16))]),
+    "O1-a-quoted-copy-as-it-was": (0, [add(POLYSTRATA, "\n> [!NOTE]\n" + quoted("> ", SP_TABLE + CYBERTIEL))]),
 }  # fmt: skip
 
 

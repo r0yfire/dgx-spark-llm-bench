@@ -6,8 +6,10 @@ The old README is README.md at the commit tests/oracle/ORACLE_COMMIT names (the 
 the owner's measured results), or FILE. The new text is the checkout's README.md and every Markdown file under docs/.
 
 A table is read as GitHub reads one: a header row, a `|---|` row with as many cells, then rows (their outer pipes
-optional) to a blank line, a heading, fenced code or a quote. Lines that start with `|` outside a table are read as
-rows too (GitHub shows them as text). Cells are compared after white space normalization; a `|---|` row holds nothing.
+optional) to a blank line, a heading or fenced code. Inside a blockquote or an alert (`> [!NOTE]`), at any depth, it
+is read the same: it ends where the depth changes, and its `|---|` row is at its header's depth. Lines that start with
+`|` outside a table are read as rows too (GitHub shows them as text). Cells are compared after white space
+normalization; a `|---|` row holds nothing.
 
 The results (the old README's `## Results` section) are in two places of the new text: docs/results.md, and README.md
 from its `Results` heading on, through every heading the old section has (at any level) and the README's own
@@ -28,8 +30,10 @@ from its `Results` heading on, through every heading the old section has (at any
 Elsewhere (the rest of README.md and docs/):
 
 - Rows. Every table row of the old README is a row of the new text, cell by cell, at least as many times as before.
-- Rows like old ones. A row that names what an old row names is that row. A row whose first cell, formatting aside
-  (`**`, `_`, backticks, links, HTML tags), is the first cell of a row of the old results (a build, a task) is one of
+- Rows like old ones. A row that names what an old row names is that row. A first cell is read as GitHub shows it
+  (backslash escapes and HTML entities decoded, invisible characters dropped, any space a space) and without its
+  formatting (`**`, `_`, backticks, links, HTML tags). A row whose first cell is that of a row of the old results (a
+  build, a task) is one of
   their rows with it, cell by cell, and in a table it sits under that row's table's header (formatting aside). Any
   other row whose first cell and width are an old row's is one of the old rows with them: its width as GitHub shows
   it, formatting aside, its cells past the header's (which GitHub hides) and its trailing empty ones dropped. Under an
@@ -46,9 +50,11 @@ README cannot be read. Reads only what the repository already has: it never fetc
 """
 
 import argparse
+import html
 import re
 import subprocess
 import sys
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -59,7 +65,9 @@ INTERNAL_TARGET = re.compile(r"\]\((?![a-zA-Z][a-zA-Z0-9+.-]*:)[^)]*\)")
 SEPARATOR_CELL = re.compile(r":?-+:?")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
-QUOTE = re.compile(r"^ {0,3}>")
+QUOTE_MARK = re.compile(r" {0,3}> ?")
+# What GitHub shows as one character: a backslash before ASCII punctuation, or an HTML entity (`&nbsp;`, `&#32;`)
+SHOWN_AS = re.compile(r"\\([!-/:-@\[-`{-~])|&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 SENTENCE_END = re.compile(r"[.!?;:]\s+(?=[A-Z`\[(*~])")
 README = "README.md"
 RESULTS_FILE = "docs/results.md"
@@ -156,8 +164,20 @@ def is_separator(row: Row) -> bool:
 
 
 def plain(cell: str) -> str:
-    """A cell without its formatting: a bold, code or linked name is still the same name."""
-    return " ".join(MARKUP.sub("", cell).split())
+    """A cell as GitHub shows it, without its formatting: backslash escapes and HTML entities decoded, invisible
+    characters (zero-width ones, the soft hyphen) dropped, any space a space; a bold, code or linked name is still the
+    same name."""
+    text = SHOWN_AS.sub(lambda found: found.group(1) or html.unescape(found.group(0)), cell)
+    text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    return " ".join(MARKUP.sub("", text).split())
+
+
+def unquoted(line: str) -> tuple[int, str]:
+    """A line's blockquote depth (each `>` after up to three spaces) and its text inside the quotes."""
+    depth = 0
+    while (mark := QUOTE_MARK.match(line)) is not None:
+        depth, line = depth + 1, line[mark.end() :]
+    return depth, line
 
 
 def plain_row(row: Row) -> Row:
@@ -171,32 +191,35 @@ def plain_row(row: Row) -> Row:
 def blocks(text: str) -> list[tuple[Table, bool]]:
     """Each table outside fenced code, and whether GitHub shows it as one (its first row the header): a line with a `|`
     followed by a `|---|` row of as many cells, then its rows, with or without outer pipes, to a blank line, fenced
-    code, a heading or a blockquote. Lines that start with `|` outside a table are a block of their own (shown as
-    text), each run of them one. A `|---|` row is left out."""
+    code or a heading. Inside blockquotes, at any depth, the same: a table ends where the depth changes, and its
+    `|---|` row is at its header's depth. Lines that start with `|` outside a table are a block of their own (shown as
+    text), each run of them at one depth one. A `|---|` row is left out."""
     found: list[tuple[Table, bool]] = []
-    lines = list(lines_with_fences(text))
-    in_table = False
-    last = -1
-    for index, (number, line, fenced) in enumerate(lines):
-        ends = fenced or not line.strip() or HEADING.match(line) is not None or QUOTE.match(line) is not None
-        if in_table and not ends:
+    lines = [
+        (number, *((0, line) if fenced else unquoted(line)), fenced) for number, line, fenced in lines_with_fences(text)
+    ]
+    table_depth: int | None = None  # the depth of the table being read, if one is
+    last, last_depth = -1, 0
+    for index, (number, depth, line, fenced) in enumerate(lines):
+        ends = fenced or not line.strip() or HEADING.match(line) is not None
+        if table_depth is not None and not ends and depth == table_depth:
             if not is_separator(cells(line)):
                 found[-1][0].append((number, cells(line)))
             continue
-        in_table = False
+        table_depth = None
         if ends or "|" not in line:
             continue
         following = lines[index + 1] if index + 1 < len(lines) else None
-        if following is not None and not following[2] and "|" in following[1]:
-            delimiter = cells(following[1])
+        if following is not None and not following[3] and following[1] == depth and "|" in following[2]:
+            delimiter = cells(following[2])
             if is_separator(delimiter) and len(delimiter) == len(cells(line)):
                 found.append(([(number, cells(line))], True))
-                in_table = True
+                table_depth = depth
                 continue
         if is_row(line):
-            if number != last + 1 or found[-1][1]:
+            if number != last + 1 or depth != last_depth or found[-1][1]:
                 found.append(([], False))
-            last = number
+            last, last_depth = number, depth
             if not is_separator(cells(line)):
                 found[-1][0].append((number, cells(line)))
     return [(table, header) for table, header in found if table]
