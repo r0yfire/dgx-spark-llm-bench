@@ -133,7 +133,7 @@ def test_dry_run_prints_the_runs_and_no_results() -> None:
     m = machine({"SPEED_NEEDLE": "1000"}, dry_run=True)
     serving(m)
 
-    speed(m).run(["speed"])
+    assert speed(m).run(["speed"]) is None  # no results under --dry-run
 
     out = f"{HOME}/speed/flashnext-abl-velogb10-{STAMP}"
     assert m.console.texts("info") == [
@@ -396,14 +396,26 @@ def test_speed_with_no_wait_fails_at_once_when_the_lock_is_held(capsys: pytest.C
     assert m.commands.runs == []
 
 
-def test_no_lock_is_taken_without_a_running_model() -> None:
-    # The lock is taken once .active names something to measure, which also means the state folder is there (it is
-    # never made by the lock: the oracle makes nothing when no model runs)
+def test_no_lock_is_taken_without_a_state_folder() -> None:
+    # The lock is taken once the state folder is there (it is never made by the lock: the oracle makes nothing when
+    # no model runs)
     m = machine()
     env = {"HOME": "/home/ada", "SPARK_LLM_HOME": str(HOME / "none"), "PATH": "/usr/bin"}
 
     assert cli.main(["speed"], env=env, ports=ports_of(m)) == 1
     assert not m.files.exists(HOME / "none")
+
+
+def test_the_lock_is_taken_on_the_state_folder_before_active_is_read(capsys: pytest.CaptureFixture[str]) -> None:
+    # Review of Task 21, F4: the decision to lock is made on the state folder (the lock never makes it), not on a first
+    # look at .active, so the one read of .active is under the lock and a start cannot write it between two looks: with
+    # the folder there and no model running, a held lock is met first
+    m = machine()
+    m.files.hold_lock(HOME / ".bench.lock", released_on_wait=False)
+    env = {"HOME": "/home/ada", "SPARK_LLM_HOME": str(HOME), "PATH": "/usr/bin"}
+
+    assert cli.main(["--no-wait", "speed"], env=env, ports=ports_of(m)) == 1
+    assert capsys.readouterr().err == "error: the benchmark lock is held by an unknown process\n"
 
 
 def test_a_dry_run_takes_no_lock() -> None:
@@ -495,7 +507,17 @@ def test_speeds_settings_are_the_oracles_defaults() -> None:
 
 
 def test_no_model_names_in_benchmark_code() -> None:
-    # The thinking switch of a model (thinking_off, 1651) is the model file's (Model.thinking_off), not the plugin's
+    # The thinking switch of a model (thinking_off, 1651) and Cybench's sampling (write_env, 1735-1743) are the model
+    # files' (Model.thinking_off, cybench_temperature, cybench_extra), not a plugin's. speedtest.py is the oracle's
+    # measuring code, byte for byte; Cybench's patch.py holds the oracle's patch text, which names a model in the
+    # comment it writes into Cybench: a name there must be the oracle patch's own.
+    from tests.unit.test_cybench_patch_summary import oracle_patch_program
+
     for path in sorted(PLUGIN.parents[1].rglob("*.py")):
-        if path.name != "speedtest.py":  # the oracle's measuring code, byte for byte
-            assert names_in(path.read_text()) == [], path
+        if path.name == "speedtest.py":
+            continue
+        found = names_in(path.read_text())
+        if path.name == "patch.py" and path.parent.name == "cybench":
+            assert found == names_in(oracle_patch_program()) == ["qwen"], path
+            continue
+        assert found == [], path

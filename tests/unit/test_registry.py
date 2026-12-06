@@ -307,11 +307,12 @@ def test_a_folder_without_its_file_is_not_an_engine(data: Path, registry: Regist
 
 
 def test_benchmarks_load_from_their_folders(data: Path) -> None:
-    (data / "benchmarks" / "notes").mkdir(parents=True)  # no benchmark.toml: not a benchmark (speed is packaged)
+    (data / "benchmarks" / "notes").mkdir(parents=True)  # no benchmark.toml: not a benchmark (both are packaged)
 
     loaded = Registry.load(data)
 
-    assert list(loaded.benchmarks) == ["speed"]
+    assert list(loaded.benchmarks) == ["cybench", "speed"]
+    assert loaded.setting("CYBENCH_ITER").default == "15"
     assert loaded.setting("SPEED_RUNS").default == "3"
     assert loaded.setting("VG_PORT").default == "8001"
     with pytest.raises(KeyError):

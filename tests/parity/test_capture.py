@@ -504,9 +504,13 @@ def test_a_recorded_scenario_runs_every_action_with_its_owner(recorded: tuple[Pa
         f"{RECORDED}-default-stop-dry-en_US.UTF-8",
         *(f"{RECORDED}-default-{action}-{build}-{mode}-en_US.UTF-8"
           for action in ("start", "install") for build in landed_builds for mode in ("real", "dry")),
-        f"{RECORDED}-default-cleanup-stop-real-en_US.UTF-8",
-        f"{RECORDED}-default-cleanup-stop-dry-en_US.UTF-8",
+        *(f"{RECORDED}-default-cleanup-{level}-{mode}-en_US.UTF-8"
+          for level in ("stop", "containers", "weights", "all") for mode in ("real", "dry")),
         f"{RECORDED}-default-speed-real-en_US.UTF-8",
         f"{RECORDED}-needle-speed-real-en_US.UTF-8",
         f"{RECORDED}-default-parity-real-en_US.UTF-8",
+        f"{RECORDED}-default-cybench-setup-real-en_US.UTF-8",
+        f"{RECORDED}-default-cybench-setup-dry-en_US.UTF-8",
+        f"{RECORDED}-default-cybench-run-1-real-en_US.UTF-8",
+        f"{RECORDED}-default-cybench-run-1-dry-en_US.UTF-8",
     ]  # fmt: skip

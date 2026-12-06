@@ -40,8 +40,8 @@ class Lock(Protocol):
 
 
 class BenchmarkCleanup(Protocol):
-    """A benchmark's part in `cleanup containers` (the Benchmark contract, Task 21): its containers and networks
-    removed before the engine images, its images after them (spark-llm.sh 1845-1847)."""
+    """A benchmark's part in `cleanup containers` (the Benchmark contract): its containers and networks removed
+    before any image, its images after the engines' (spark-llm.sh 1845-1847: Cybench's)."""
 
     def cleanup_containers(self) -> None: ...
 
@@ -51,8 +51,7 @@ class BenchmarkCleanup(Protocol):
 class Lifecycle:
     """The flows over `engines`, one for each engine the registry declares, in registry order. `lock` is taken where
     the oracle first makes the state folder, by an install and a real start only; `benchmarks` add their part to
-    cleanup, and `unwired_cleanup` names the benchmarks whose part is not wired yet (cleanup beyond `stop` refuses
-    while one is: `_check_complete`)."""
+    cleanup."""
 
     def __init__(
         self,
@@ -61,13 +60,11 @@ class Lifecycle:
         *,
         lock: Lock | None = None,
         benchmarks: Sequence[BenchmarkCleanup] = (),
-        unwired_cleanup: Sequence[str] = (),
     ) -> None:
         self.ctx = ctx
         self.engines = list(engines)
         self._lock = lock
         self._benchmarks = list(benchmarks)
-        self._unwired_cleanup = list(unwired_cleanup)
 
     def engine(self, name: str) -> Engine:
         return next(engine for engine in self.engines if engine.name == name)
@@ -242,8 +239,7 @@ class Lifecycle:
         benchmarks' containers before them, their images after); `weights` also deletes the downloaded weights in one
         `rm -rf`, each strictly below the state folder (`_check_below_home`); `all` deletes the state folder, after the
         oracle's guard and one on the resolved folder (`_check_deletable`). Shows the usage and asks first (unless
-        --yes). Without a level, it asks for one. While a benchmark's part is not wired, a level beyond `stop` refuses
-        once stop_all has run (`_check_complete`). Returns the run's status (1 when no level could be read)."""
+        --yes). Without a level, it asks for one. Returns the run's status (1 when no level could be read)."""
         ctx = self.ctx
         if not level:  # level="${1:-}"; [ -z "$level" ]: an empty level asks too
             try:
@@ -277,7 +273,6 @@ class Lifecycle:
         self.stop_all()
         if level == "stop":
             return 0
-        self._check_complete(level)
         if ctx.cmd.which("docker") is not None:
             for benchmark in self._benchmarks:
                 benchmark.cleanup_containers()
@@ -340,19 +335,6 @@ class Lifecycle:
                     f"internal: cleanup {level} would remove '{folder}', which is not a folder inside the state "
                     f"folder '{home}'"
                 )
-
-    def _check_complete(self, level: str) -> None:
-        """While a benchmark's part of cleanup is not wired (`unwired_cleanup`: Cybench's containers, network and
-        image, spark-llm.sh 1845-1847, until Task 22), a level beyond `stop` refuses after stop_all and before
-        anything is removed: every engine's part is there (each declares its images and weight folders), but the
-        package would remove only part of what the oracle removes and say nothing of the rest (listed:
-        differences.toml, cleanup-levels-benchmark-unwired)."""
-        if self._unwired_cleanup:
-            parts = " and ".join(f"{name}'s" for name in self._unwired_cleanup)
-            raise SparkLlmError(
-                f"cleanup {level} is not complete in this version yet ({parts} part not wired): use spark-llm.sh "
-                f"--cleanup {level}"
-            )
 
     def _contents(self, folder: Path) -> list[str]:
         """`"$BASE"/*` unquoted: what it names, or the pattern itself when it names nothing."""

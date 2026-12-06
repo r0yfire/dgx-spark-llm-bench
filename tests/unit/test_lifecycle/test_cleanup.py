@@ -9,6 +9,7 @@ from spark_llm import app
 from spark_llm.core.engine import Engine
 from spark_llm.core.lifecycle import Lifecycle
 from spark_llm.errors import SparkLlmError
+from spark_llm.ports import Quiet
 from tests.fakes import ConsoleLine
 from tests.unit.machine import HOME, USER, Machine, machine, registry
 from tests.unit.oracle_shell import BASE as ORACLE_BASE
@@ -133,12 +134,16 @@ def test_cleanup_stop_and_containers_end_where_the_oracle_ends(steps: list[str])
 
 
 def test_cleanup_calls_the_benchmarks_parts_around_the_engine_images(steps: list[str]) -> None:
+    # spark-llm.sh 1845-1847: a benchmark's containers and networks go before any image (the engines' included), its
+    # images after the engines'. The hook issues a command, so the order of the removals themselves is pinned (review of
+    # Task 21, F1: a Lifecycle that removed the engines' images first would fail here).
     m = yes_machine()
     order: list[str] = []
 
     class Bench:
         def cleanup_containers(self) -> None:
             order.append("bench containers")
+            m.ctx.cmd.run(["docker", "rm", "-f", "c"], quiet=Quiet.STDOUT, check=False)
 
         def cleanup_images(self) -> list[str]:
             order.append("bench images")
@@ -151,7 +156,11 @@ def test_cleanup_calls_the_benchmarks_parts_around_the_engine_images(steps: list
     Lifecycle(m.ctx, [Images(m, n, steps) for n in registry().engines], benchmarks=[Bench()]).cleanup("containers")
 
     assert order == ["bench containers", "bench images"]
-    assert [" ".join(c.argv) for c in m.commands.runs] == ["docker rmi llama:1", "docker rmi cybench/cybench:latest"]
+    assert [" ".join(c.argv) for c in m.commands.runs] == [
+        "docker rm -f c",
+        "docker rmi llama:1",
+        "docker rmi cybench/cybench:latest",
+    ]
 
 
 @pytest.mark.parametrize(("answer", "level"), [("1", "stop"), ("4", "all"), ("9", None), (None, None)])
@@ -179,70 +188,31 @@ def test_cleanup_with_no_or_an_empty_level_shows_the_oracles_menu(level: str | N
     assert steps == []
 
 
-# ---------------------------------------------------------------- cleanup levels while a benchmark's part is not wired
-
-UNWIRED_CLEANUP = ("Cybench",)  # app.lifecycle's, until Task 22 wires Cybench's part (spark-llm.sh 1845-1847)
+# ---------------------------------------------------------------- every level, with every benchmark's part (Task 22)
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
 @pytest.mark.parametrize("level", ["containers", "weights", "all"])
-def test_cleanup_beyond_stop_refuses_after_stop_all_while_a_benchmarks_part_is_not_wired(
-    level: str, dry_run: bool
-) -> None:
-    # The oracle's containers level removes Cybench's containers and network before the images, and its image with
-    # them (spark-llm.sh 1845-1847); every engine is wired (Task 20), but Cybench's part lands in Task 22, so the
-    # package would do part of it and say nothing. It refuses instead, once stop_all has run (so a run that ends in
-    # stop_all's port wait ends there as the oracle's does) and before anything is removed (listed: differences.toml,
-    # cleanup-levels-benchmark-unwired).
+def test_cleanup_beyond_stop_does_every_benchmarks_part(level: str, dry_run: bool) -> None:
+    # Cybench's part (spark-llm.sh 1845-1847) is wired, so no level refuses any more (the transitional refusal of
+    # Tasks 20-21, cleanup-levels-benchmark-unwired, is gone): stop_all, Cybench's containers and network, every
+    # image with Cybench's last, then the level's own removals
     m = yes_machine(dry_run=dry_run)
-    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"], "llm-cybertiel\n")
+    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"], "llm-cybertiel\ncybench\n", repeat=True)
     m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"])
     m.files.add_file(HOME / ".active", "cybertiel llamacpp 0.0.0.0\n")
 
-    with pytest.raises(SparkLlmError) as raised:
-        app.lifecycle(m.ctx).cleanup(level)
+    assert app.lifecycle(m.ctx).cleanup(level) == 0
 
-    assert str(raised.value) == (
-        f"cleanup {level} is not complete in this version yet (Cybench's part not wired): use spark-llm.sh --cleanup "
-        f"{level}"
+    done = (
+        [line.removeprefix("+ ") for line in m.console.texts("info") if line.startswith("+ ")]
+        if dry_run
+        else [" ".join(run.argv) for run in m.commands.runs]
     )
-    stopped = ["docker rm -f llm-cybertiel"]  # stop_all's sweep, and nothing after it
-    if dry_run:
-        assert m.commands.runs == [] and m.console.texts("info")[-1:] == [f"+ {stopped[0]}"]
-    else:
-        assert [" ".join(run.argv) for run in m.commands.runs] == stopped
-    assert m.files.exists(HOME / ".active") == dry_run and m.files.exists(HOME / "logs")
-
-
-def test_cleanup_stop_goes_on_while_a_benchmarks_part_is_not_wired() -> None:
-    m = yes_machine()
-    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"])
-    m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"])
-
-    assert app.lifecycle(m.ctx).cleanup("stop") == 0
-
-
-@pytest.mark.parametrize("unwired", [(), UNWIRED_CLEANUP, ("Cybench", "Aider")], ids=["none", "one", "two"])
-def test_the_refusal_names_each_benchmark_whose_part_is_not_wired(unwired: tuple[str, ...]) -> None:
-    # The flows take the list from the composition root (app.lifecycle); with none, every level goes through
-    m = yes_machine()
-    lifecycle = Lifecycle(m.ctx, spies(m, []), unwired_cleanup=unwired)
-    lifecycle.stop_all = lambda: None  # type: ignore[method-assign]
-
-    if not unwired:
-        assert lifecycle.cleanup("containers") == 0
-        return
-    with pytest.raises(SparkLlmError) as raised:
-        lifecycle.cleanup("containers")
-    names = " and ".join(f"{name}'s" for name in unwired)
-    assert str(raised.value) == (
-        f"cleanup containers is not complete in this version yet ({names} part not wired): use spark-llm.sh "
-        "--cleanup containers"
-    )
-
-
-def test_the_application_names_cybench_as_the_one_part_not_wired() -> None:
-    assert app.UNWIRED_CLEANUP == UNWIRED_CLEANUP
+    assert done[:3] == ["docker rm -f llm-cybertiel", "docker rm -f cybench", "docker network rm shared_net"]
+    assert done[3].startswith("docker rmi ") and "docker rmi cybench/cybench:latest" in done
+    removals = {"containers": [], "weights": ["rm -rf"], "all": ["rm -rf", "rm -rf"]}[level]
+    assert [line.split(" /")[0] for line in done if line.startswith("rm -rf")] == removals
 
 
 # ---------------------------------------------------------------- cleanup all: the resolved state folder (F1, F8)

@@ -52,12 +52,14 @@ tolerated: every parity variant sets at most one invalid value (test_no_variant_
 id = "bench-lock"
 reason = """The package takes a lock, {BASE}/.bench.lock (flock), for install, start and every benchmark, so two runs \
 never overlap; the oracle has none. The lock file the package creates is not compared, in a real install, start, \
-speed or parity only (speed and parity take it once .active names a server, so the state folder is there: \
-benchmarks.speed): a dry run takes no lock, and stop, status and cleanup never take it (core.lock), so a lock file \
-any of them left is reported. Each benchmark's task adds its actions when it takes the lock (Tasks 21-23)."""
+speed, parity, Cybench setup or Cybench run only (speed and parity take it whenever the state folder is there, \
+before .active is read, so a run that then finds no model leaves it too: benchmarks.speed; Cybench's setup once its \
+preflight made the state folder, its run once the checkout is found: benchmarks.cybench): a dry run takes no lock, \
+and stop, status, cleanup and Cybench's summary never take it (core.lock), so a lock file any of them left is \
+reported. Aider's task adds its actions when it takes the lock (Task 23)."""
 [difference.tolerates]
 side = "package"
-actions = ["install", "start", "speed", "parity"]
+actions = ["install", "start", "speed", "parity", "cybench-setup", "cybench-run"]
 dry_run = false
 tree = ["{BASE}/.bench.lock"]
 
@@ -75,20 +77,21 @@ tree = ["{SIDE}/tmp/tmp.??????????"]
 
 [[difference]]
 id = "lock-held-env"
-reason = """While the package holds the benchmark lock (install, start, speed, parity), every program it runs with \
-the run's own environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a spark-llm run started \
-under it does not wait for its own lock; the oracle has no lock. speedtest.py gets the run's own environment with \
+reason = """While the package holds the benchmark lock (install, start, speed, parity, Cybench setup and run), every \
+program it runs with the run's own environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a \
+spark-llm run started under it does not wait for its own lock; the oracle has no lock. Cybench's programs (git, \
+docker, timeout and run_task.sh) get the run's own environment, so each gets it. speedtest.py gets the run's own environment with \
 PATH less the package's own bin folder (python3-outside-package-bin), and the holder with it (Benchmark.held_env). A \
 program the package gives an explicit environment otherwise gets it exactly as given, with no SPARK_LLM_LOCK_HELD: \
 native servers and recipe scripts their allow-listed environments (serve.sh's checked by \
 tests/unit/test_engine_vllm_flash.py, run.sh's by tests/unit/test_engine_vllm_myllmbox.py: \
 test_run_sh_never_gets_the_lock_holder_while_the_run_holds_the_lock), and the vLLM docker run the run's own \
 environment plus VLLM_API_KEY. Tolerated: that one variable's name, on the package's program runs only, in a real \
-install, start, speed or parity only (the runs that hold the lock; each benchmark's task adds its actions, Tasks \
-21-23): a stop, a status, a cleanup or a dry run that passed it on is reported."""
+install, start, speed, parity, Cybench setup or Cybench run only (the runs that hold the lock; Aider's task adds its \
+actions, Task 23): a stop, a status, a cleanup, a Cybench summary or a dry run that passed it on is reported."""
 [difference.tolerates]
 side = "package"
-actions = ["install", "start", "speed", "parity"]
+actions = ["install", "start", "speed", "parity", "cybench-setup", "cybench-run"]
 dry_run = false
 env_names = [{ kind = "exec", pattern = '^SPARK_LLM_LOCK_HELD$' }]
 
@@ -153,21 +156,6 @@ reason = """A folder at {BASE}/.active passes the oracle's `[ -s "$ACTIVE" ]` (r
 `read` and `cat` then fail and say so on stderr (`read error: ...: Is a directory`, `cat: ...: Is a directory`) \
 before its `<path> says '', which this version cannot read ...` error; the package gives the same error line and \
 status without the two complaints. Nothing is tolerated: no scenario has such a folder."""
-[difference.tolerates]
-
-[[difference]]
-id = "cleanup-levels-benchmark-unwired"
-reason = """Transitional: it goes away when Cybench's part of cleanup is wired (Task 22). The oracle's `cleanup \
-containers` removes Cybench's containers and its network before the images, and its image with the engines' \
-(spark-llm.sh 1845-1847); `weights` and `all` go through `containers` first. Every engine's part is wired (each \
-declares its images and weight folders; Strata adds nothing to these levels: its sets are under models/, removed \
-with it), but Cybench's is not, so the package would do part of it and say nothing of the rest. Until it is wired, \
-`containers`, `weights` and `all` refuse after stop_all and before anything is removed: `error: cleanup <level> is \
-not complete in this version yet (Cybench's part not wired): use spark-llm.sh --cleanup <level>`, status 1 \
-(app.UNWIRED_CLEANUP, Lifecycle._check_complete). stop_all runs first, so a run that ends in its port wait (the \
-recorded Spark, which serves a model the stubs cannot stop) ends there as the oracle's does, and a cleanup without a \
-yes still aborts first. Nothing is tolerated: the cases that reach it are owned by Task 22 (Cybench's part of \
-cleanup)."""
 [difference.tolerates]
 
 [[difference]]
@@ -365,4 +353,59 @@ input` on stderr. And the oracle refuses a missing speedtest.py with `error: spe
 <spark-llm.sh>`, the package with `error: speedtest.py is missing beside <its speed plugin.py>`, the file the copy \
 sits beside (both status 1, before anything runs). Nothing is tolerated: no case sets such a SPEED_NEEDLE or such an \
 .active.json, and the package's speedtest.py is always there (test_speedtest_copy_matches_oracle)."""
+[difference.tolerates]
+
+[[difference]]
+id = "cybench-pinned-clone"
+reason = """The oracle clones Cybench's default branch as it is (`git clone --depth 1`, spark-llm.sh 1681), and its \
+patch is written against one commit of it; the package pins the checkout to the commit the Bash tool's clone holds on \
+the Spark (benchmarks/cybench/benchmark.toml, pins.commit; its three patched files are the Spark's, byte for byte: \
+tests/unit/test_cybench_patch_summary.py). It runs the oracle's clone, then, in a real setup that made the clone, \
+fetches that commit one deep and checks it out: two more git runs, after the clone and before the patch. A dry run \
+prints the oracle's clone line only (it stops before the patch, as the oracle's does); a checkout already there is \
+used as it is, as the oracle uses it. Tolerated: those two runs, by their exact argv, on the package's side, in a \
+real Cybench setup only (the world answers both, world._git, and leaves the tree as the clone made it)."""
+[difference.tolerates]
+side = "package"
+actions = ["cybench-setup"]
+dry_run = false
+records = [
+  { kind = "exec", argv = ["git", "-C", "{BASE}/cybench", "fetch", "-q", "--depth", "1", "origin", "ca483c6443f17a20ba7d6bac3d274859a1721e51"] },
+  { kind = "exec", argv = ["git", "-C", "{BASE}/cybench", "-c", "advice.detachedHead=false", "checkout", "-q", "ca483c6443f17a20ba7d6bac3d274859a1721e51"] },
+]
+
+[[difference]]
+id = "cybench-env-file-mode"
+reason = """Cybench's .env holds the API key. The oracle's write_env writes it with `( umask 077; cat > \
+"$CYBENCH_DIR/.env" <<EOF ... )` (spark-llm.sh 1745), so a new file gets mode 600 but one already there keeps its own \
+mode (a 644 file stays readable by everyone, with the key in it); the package writes it with mode 600 whatever was \
+there (Files.write_text with a mode). Nothing is tolerated: no scenario holds a .env of another mode (the recorded \
+Spark's is 600, and the synthetic ones have none)."""
+[difference.tolerates]
+
+[[difference]]
+id = "cybench-summary-command"
+reason = """A Cybench run ends `Done. Raw logs: <run>   (summarize with: $0 --cybench-summary <run>)` (spark-llm.sh \
+1791): $0 is the oracle as it was called (`./spark-llm.sh`, relative). The package names its checkout's spark-llm.sh \
+by its absolute path when it runs from a checkout that has one (an editable install: `uv run`, the wrapper of the old \
+flags), which is the same text wherever both tools run from the same checkout (the parity cases: {REPO}/spark-llm.sh), \
+and `spark-llm cybench summary <run>`, its own command, when it runs from an installed copy without one. Nothing is \
+tolerated: every case runs the package from the repository."""
+[difference.tolerates]
+
+[[difference]]
+id = "cybench-edges"
+reason = """Edges of Cybench's run and summary where the output differs and the steps do not. A count past test's \
+64-bit integers (`99999999999999999999`) passes `^[0-9]+$` and then makes `[ $i -le "$n" ]` print bash's \
+`<script>: line 1774: [: <n>: integer expression expected` and end the loop: the package prints the line without \
+bash's prefix and runs no task either. `--cybench-summary` with no folder stops on bash's `<script>: line 1795: 1: \
+results dir` (`${1:?results dir}`); the package's `cybench summary` needs its DIR (argparse, status 2), and refuses an \
+empty one with `error: cybench summary needs a results folder`. Where the oracle's summary python3 stops with a \
+traceback (a row of tasks.tsv without its four fields, a run log whose JSON is not an object, a field of the wrong \
+type, a tasks.tsv that is not UTF-8 or is a folder, a log that is a dangling link), the package stops at the same \
+point, after the same lines, with `error: cannot summarize <run>: <exception>: <message>` (or the file's error), \
+status 1. Two run logs of one task with the same modification time: the oracle keeps the later in the order its \
+file system lists them (Path.rglob), the package the later in name order. `mv logs logs.prev-<time>` onto a folder of \
+that name already there moves logs into it; the package does the same, but onto a file there it fails with its own \
+message. Nothing is tolerated: no case gives such a count, folder, run or tree."""
 [difference.tolerates]

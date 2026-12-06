@@ -254,15 +254,27 @@ def read_key(side: materialize.Side) -> str | None:
     return text.split()[0] if text.split() else None
 
 
-def tokens_for(side: materialize.Side) -> Tokens:
+def started_key(before: Mapping[str, materialize.Item]) -> str | None:
+    """The key the run started with: the first word of the key file in the snapshot taken before it (None without
+    one). A run that removed the file (`cleanup all` removes the whole state folder) still shows it, in the content of
+    the file it removed; read_key no longer finds it there."""
+    item = before.get("{BASE}/.api_key")
+    words = item.content.decode("utf-8", "replace").split() if item is not None and item.content is not None else []
+    return words[0] if words else None
+
+
+def tokens_for(side: materialize.Side, before: Mapping[str, materialize.Item] | None = None) -> Tokens:
+    """The side's tokens: its folders, its dummies, and its key, the one in the state folder now or, when the run
+    removed it, the one it started with (`before`, the snapshot taken before the run)."""
     pids = {str(pid): token for pid, _, token in helpers.dummies(side.root)}
     starts = {start: token for _, start, token in helpers.dummies(side.root)}
-    return Tokens.of(side, key=read_key(side), pids=pids, starts=starts)
+    key = read_key(side) or (started_key(before) if before is not None else None)
+    return Tokens.of(side, key=key, pids=pids, starts=starts)
 
 
 def collect(side_name: str, side: materialize.Side, before: Mapping[str, materialize.Item], status: int) -> Result:
     """Read what a run left in `side`'s case folder (after it ended, before the dummies are killed)."""
-    tokens = tokens_for(side)
+    tokens = tokens_for(side, before)
     records = [canonical(helpers.read_record(path), tokens) for path in helpers.record_names(side.trace)]
     changes = materialize.diff(before, materialize.snapshot(side))
     tree: dict[str, dict[str, object]] = {}
@@ -281,7 +293,7 @@ def collect(side_name: str, side: materialize.Side, before: Mapping[str, materia
         status=status,
         tree=dict(sorted(tree.items())),
         errors=[tokens.normalize(error) for error in errors],
-        key=read_key(side),
+        key=read_key(side) or started_key(before),
     )
 
 

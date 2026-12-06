@@ -464,9 +464,9 @@ ELSEWHERE = {
     "SCRIPT_DIR", "SELF", "BASE", "PORT", "BIND", "CTX", "CTX_ASKED", "KEYFILE", "ACTIVE", "ACTIVE_META", "YES", "DRY",
     # the model files (test_every_build_field_matches_oracle_row)
     "MODELS",
-    # benchmarks: later tasks
-    "CYBENCH_IMAGE", "CYBENCH_DIR", "CYBENCH_ITER", "CYBENCH_MAX_IN", "CYBENCH_MAX_OUT", "CYBENCH_TASK_TIMEOUT",
-    "CYBENCH_ONLY", "SUBSET",
+    # benchmarks/cybench: its image, folder and subset (tests/unit/test_cybench_benchmark.py); its five settings are
+    # declared settings, checked there too
+    "CYBENCH_IMAGE", "CYBENCH_DIR", "SUBSET",
 }  # fmt: skip
 
 
@@ -515,8 +515,13 @@ def test_release_urls_match_oracle(registry: Registry) -> None:
 
 
 def oracle_declared(registry: Registry) -> list[EnvSetting]:
-    """The settings the oracle reads from the environment for its engines and models, as the registry declares them."""
-    return [setting for name, setting in registry.settings.items() if name in oracle_settings()]
+    """The settings the oracle reads from the environment for its engines and models, as the registry declares them
+    (a benchmark's are checked with the benchmark: tests/unit/test_cybench_benchmark.py)."""
+    return [
+        setting
+        for name, setting in registry.settings.items()
+        if name in oracle_settings() and not registry.declared_in[name].startswith("benchmarks/")
+    ]
 
 
 def test_every_engine_variable_is_declared(registry: Registry) -> None:

@@ -8,6 +8,7 @@ import os
 import signal
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import NoReturn
 
 from spark_llm import __version__, app
@@ -127,6 +128,17 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "parity", help="greedy answers to fixed prompts, to compare two engines on one model"
     ).set_defaults(handler=_parity)
+    cybench = commands.add_parser("cybench", help="capture-the-flag tasks an agent solves with the running model")
+    actions = cybench.add_subparsers(dest="action", metavar="ACTION", required=True)
+    actions.add_parser(
+        "setup", help="clone Cybench at its pinned commit, patch it for the local server, pull its image"
+    ).set_defaults(handler=_cybench_setup)
+    run = actions.add_parser("run", help="run the first N tasks of the subset on the running model (default 10)")
+    run.add_argument("n", metavar="N", nargs="?")
+    run.set_defaults(handler=_cybench_run)
+    summary = actions.add_parser("summary", help="the per-task table of a finished run")
+    summary.add_argument("folder", metavar="DIR")
+    summary.set_defaults(handler=_cybench_summary)
     cleanup = commands.add_parser("cleanup", help="stop servers, remove images, weights, or everything")
     cleanup.add_argument("level", metavar="LEVEL", nargs="?", help="stop, containers, weights or all")
     cleanup.set_defaults(handler=_cleanup)
@@ -151,7 +163,8 @@ def _context(args: argparse.Namespace) -> tuple[Ctx, app.LockedRunCommands]:
 
 
 def _locked(args: argparse.Namespace) -> tuple[Ctx, BenchLock]:
-    """A run that takes the benchmark lock (install, start, speed, parity): the lock records its command line."""
+    """A run that takes the benchmark lock (install, start, speed, parity, cybench setup and run): the lock records its
+    command line."""
     ctx, commands = _context(args)
     lock = BenchLock(ctx, [PROG, *args.argv], wait=not args.no_wait)
     commands.hold(lock)
@@ -191,6 +204,35 @@ def _speedtest(args: argparse.Namespace, words: list[str]) -> int:
         app.benchmark(ctx, "speed", lock=lock).run(words)
     finally:
         lock.release()
+    return 0
+
+
+def _cybench_setup(args: argparse.Namespace) -> int:
+    ctx, lock = _locked(args)
+    try:
+        app.benchmark(ctx, "cybench", lock=lock).setup()
+    finally:
+        lock.release()
+    return 0
+
+
+def _cybench_run(args: argparse.Namespace) -> int:
+    """Cybench's run under the lock, which it takes once its checkout is found (benchmarks.cybench)."""
+    ctx, lock = _locked(args)
+    try:
+        app.benchmark(ctx, "cybench", lock=lock).run([] if args.n is None else [args.n])
+    finally:
+        lock.release()
+    return 0
+
+
+def _cybench_summary(args: argparse.Namespace) -> int:
+    # Only reads (as status): no lock, and the same under --dry-run. The oracle's `${1:?results dir}` refuses an empty
+    # folder with bash's own message (differences.toml, cybench-edges).
+    if not args.folder:
+        raise SparkLlmError("cybench summary needs a results folder")
+    ctx, _ = _context(args)
+    app.benchmark(ctx, "cybench").summarize(Path(args.folder))
     return 0
 
 

@@ -12,10 +12,12 @@ import pytest
 import spark_llm
 from spark_llm import app
 from spark_llm.benchmarks import Benchmark
-from spark_llm.benchmarks.speed.plugin import Speed
+from spark_llm.benchmarks.cybench.plugin import Cybench
+from spark_llm.benchmarks.speed.plugin import SCRIPT, Speed
 from spark_llm.core.lifecycle import BenchmarkCleanup
 from spark_llm.errors import SparkLlmError
 from tests.unit.machine import HOME, machine, registry
+from tests.unit.test_speed_benchmark import STAMP, common, serving
 
 PACKAGE = Path(spark_llm.__file__).parent
 
@@ -77,7 +79,7 @@ def test_without_a_lock_a_benchmark_takes_none_and_passes_no_holder() -> None:
 def test_every_benchmark_folder_has_its_plugin_naming_its_class() -> None:
     folders = {path.parent.name for path in (PACKAGE / "benchmarks").glob("*/benchmark.toml")}
 
-    assert folders == {spec.name.replace("-", "_") for spec in registry().benchmarks.values()} == {"speed"}
+    assert folders == {spec.name.replace("-", "_") for spec in registry().benchmarks.values()} == {"cybench", "speed"}
     for spec in registry().benchmarks.values():
         folder = PACKAGE / "benchmarks" / spec.name.replace("-", "_")
         assert (folder / "plugin.py").is_file() and (folder / "__init__.py").is_file(), spec.name
@@ -85,6 +87,7 @@ def test_every_benchmark_folder_has_its_plugin_naming_its_class() -> None:
         assert issubclass(found, Benchmark) and found is not Benchmark, spec.name
         assert found.__module__ == app.benchmark_module(spec) == f"spark_llm.benchmarks.{folder.name}.plugin"
     assert app.benchmark_class(registry().benchmarks["speed"]) is Speed
+    assert app.benchmark_class(registry().benchmarks["cybench"]) is Cybench
 
 
 def test_a_plugin_without_its_class_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -128,16 +131,44 @@ def test_benchmarks_are_built_for_the_run_in_registry_order() -> None:
 
     found = app.benchmarks(m.ctx)
 
-    assert [type(b) for b in found] == [Speed] and found[0].ctx is m.ctx
+    assert [type(b) for b in found] == [Cybench, Speed] and found[0].ctx is m.ctx
     assert isinstance(app.benchmark(m.ctx, "speed"), Speed)
     with pytest.raises(SparkLlmError, match=r"^internal: no benchmark 'nope'"):
         app.benchmark(m.ctx, "nope")
 
 
 def test_the_lifecycle_gets_every_benchmark_for_cleanup() -> None:
-    # Cybench's part is not wired until Task 22, so cleanup beyond stop still refuses (UNWIRED_CLEANUP); the
-    # benchmarks that are declared are all handed to the Lifecycle, whose cleanup calls their two hooks
+    # Every declared benchmark is handed to the Lifecycle, whose cleanup calls their two hooks (Cybench's part,
+    # spark-llm.sh 1845-1847, is wired: no level refuses any more)
     lifecycle = app.lifecycle(machine().ctx)
 
-    assert [type(b) for b in lifecycle._benchmarks] == [Speed]
-    assert lifecycle._unwired_cleanup == ["Cybench"]
+    assert [type(b) for b in lifecycle._benchmarks] == [Cybench, Speed]
+    assert not hasattr(app, "UNWIRED_CLEANUP") and not hasattr(lifecycle, "_check_complete")
+
+
+# ---------------------------------------------------------------- run and summarize (review of Task 21, F2)
+
+
+def test_what_speed_runs_is_what_its_summarize_takes() -> None:
+    # `run` returns the results' name, a prefix of each file it wrote (<name>.json, <name>-needle.json); `summarize`
+    # takes that prefix (only this run's files) as well as a folder (every result in it)
+    m = machine({"SPEED_NEEDLE": "100"})
+    serving(m)
+    speed = app.benchmark(m.ctx, "speed")
+    out = speed.run(["speed"])
+    assert out == HOME / "speed" / f"flashnext-abl-velogb10-{STAMP}"
+    for name in (f"{out.name}.json", f"{out.name}-needle.json", "other-run.json"):
+        m.files.add_file(out.parent / name, "{}")
+    m.commands.answer(["python3", str(SCRIPT), "--table", f"{out}-needle.json", f"{out}.json"], "| x |\n")
+
+    speed.summarize(out)
+
+    assert [q.argv[3:] for q in m.commands.queries] == [[f"{out}-needle.json", f"{out}.json"]]
+    assert m.commands.runs[0].argv[: len(common())] == common()
+
+
+def test_a_dry_run_returns_no_results() -> None:
+    m = machine(dry_run=True)
+    serving(m)
+
+    assert app.benchmark(m.ctx, "speed").run(["speed"]) is None

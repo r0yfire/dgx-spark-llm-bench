@@ -4,8 +4,14 @@ folder (design, Benchmarks), and its part in `cleanup containers`.
 A benchmark is a folder, benchmarks/<folder>/ (its name with "-" as "_"), holding its benchmark.toml (the registry
 reads it: its settings, images and pins), its data files, and a plugin.py that names its class BENCHMARK (app finds it
 by the folder, as it finds an engine's). The command line builds it for the run with its declaration and, for a run
-that holds the benchmark lock, that lock (core.lock): the benchmark takes it where the oracle would first change the
-state folder, and gives every program it runs with the run's own environment the lock's holder (`held_env`).
+that holds the benchmark lock, that lock (core.lock). The benchmark takes it (`take_lock`) no earlier than the state
+folder exists (the lock must never create it: the oracle makes nothing before its own first change of the folder),
+and before the run reads state a start could replace (.active); every program it runs with the run's own environment
+gets the lock's holder (`held_env`; through the run's Commands, app.LockedRunCommands, for a program given no
+environment of its own).
+
+`run` returns where its results are, as the same benchmark's `summarize` takes them: a run folder (Cybench), or the
+results' name, a prefix of each file it wrote (speed); None when it wrote none (a dry run).
 
 Cleanup (Lifecycle.cleanup, `containers` and the levels above it) calls every benchmark's two hooks at the oracle's
 points (spark-llm.sh 1845-1847): `cleanup_containers` (its containers and networks) before any image is removed, and
@@ -51,13 +57,13 @@ class Benchmark(ABC):
         """Get what the benchmark needs before its first run (a checkout, an image). Nothing by default."""
 
     @abstractmethod
-    def run(self, args: Sequence[str]) -> Path:
+    def run(self, args: Sequence[str]) -> Path | None:
         """Run the benchmark against the server that serves, with the command's own arguments `args`; returns where
-        its results are."""
+        its results are, as `summarize` takes them (None under --dry-run, which writes none)."""
 
     @abstractmethod
     def summarize(self, path: Path) -> None:
-        """Print the summary of the results in `path`."""
+        """Print the summary of the results at `path` (what `run` returned, or a folder of results)."""
 
     def cleanup_containers(self) -> None:  # noqa: B027 - a hook a benchmark without containers leaves empty
         """Remove the containers and networks the benchmark started (cleanup, before the images). Nothing by

@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from spark_llm.registry import Registry
 from tests.parity import materialize
 from tests.parity import scenario as scenarios
 
@@ -433,6 +434,12 @@ def _checkout(world: World, argv: Sequence[str], folder: str, ref: str) -> None:
     world.add(list(argv), create=[{"path": f"{folder}/.git/HEAD", "content": f"{ref}\n"}])
 
 
+@functools.cache
+def cybench_commit() -> str:
+    """The commit the package pins Cybench's checkout to (benchmarks/cybench/benchmark.toml)."""
+    return Registry.load().benchmarks["cybench"].pins["commit"]
+
+
 def _git(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios.Scenario) -> None:
     ps, vf, vm, st = facts["PS_DIR"], facts["VF_DIR"], facts["VM_DIR"] + "/recipe", facts["ST_SRC"]
     _clone(world, facts["PS_REPO"], ps, DEFAULT_HEAD, "ps-checkout")
@@ -467,6 +474,11 @@ def _git(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios
         "cybench-sources",
         args=("--depth", "1"),
     )
+    # The package's setup then moves its clone to the pinned commit (differences.toml, cybench-pinned-clone): both
+    # succeed and leave the tree as the clone made it, so the two sides' trees are compared as they are
+    commit, cybench = cybench_commit(), facts["CYBENCH_DIR"]
+    world.add(["git", "-C", cybench, "fetch", "-q", "--depth", "1", "origin", commit])
+    world.add(["git", "-C", cybench, "-c", "advice.detachedHead=false", "checkout", "-q", commit])
 
 
 def _downloads(world: World, case: Case, facts: Mapping[str, str], scenario: scenarios.Scenario) -> None:

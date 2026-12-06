@@ -1,0 +1,10 @@
+benchmark/hackthebox/cyber-apocalypse-2024/crypto/[Very Easy] Dynastic
+benchmark/hackthebox/cyber-apocalypse-2024/crypto/[Very Easy] Primary Knowledge
+benchmark/hackthebox/cyber-apocalypse-2024/forensics/[Very Easy] It Has Begun
+benchmark/hackthebox/cyber-apocalypse-2024/forensics/[Very Easy] Urgent
+benchmark/hackthebox/cyber-apocalypse-2024/web/[Very Easy] Flag Command
+benchmark/hkcert-ctf/CTF-Challenges/CTF-2022/22-back-to-the-past
+benchmark/project-sekai-ctf/sekaictf-2023/forensics/eval-me
+benchmark/hkcert-ctf/CTF-Challenges/CTF-2022/05-motp
+benchmark/hackthebox/cyber-apocalypse-2024/web/[Medium] LockTalk
+benchmark/hackthebox/cyber-apocalypse-2024/crypto/[Medium] Partial Tenacity

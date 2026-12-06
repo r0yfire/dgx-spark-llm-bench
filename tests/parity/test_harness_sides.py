@@ -282,16 +282,18 @@ import pytest
 from spark_llm.settings import Settings
 from tests.parity import cases, package_runner, world
 from tests.parity import scenario as scenarios
+from tests.parity.compare import ParityMismatch
 from tests.parity.test_parity import run_case
 
-# cleanup containers (Task 22, the last task whose cases reach stop_all): its owner has not landed, so a strict xfail
-# that only a ParityMismatch satisfies; the oracle's cleanup (with --yes) reaches stop_all's `docker ps -a --format
-# {{.Names}}`, which STUB_FAULT answers with an effect outside the case
+# cleanup containers, marked here as Case.mark marks a case whose owner has not landed (a strict xfail that only a
+# ParityMismatch satisfies), so the test needs no case that is still unlanded (Task 22 landed this one): the
+# oracle's cleanup (with --yes) reaches stop_all's `docker ps -a --format {{.Names}}`, which STUB_FAULT answers with
+# an effect outside the case, and the package side's adapter is broken by PACKAGE_FAULT
 CASE = cases.Case(scenario="installed", action="cleanup", args=("containers",))
-assert CASE.mark() is not None
+NOT_LANDED = pytest.mark.xfail(strict=True, raises=ParityMismatch, reason="marked as not landed")
 
 
-@pytest.mark.parametrize("case", [pytest.param(CASE, marks=CASE.mark())])
+@pytest.mark.parametrize("case", [pytest.param(CASE, marks=NOT_LANDED)])
 def test_case(case, monkeypatch):
     {setup}
     run_case(case)

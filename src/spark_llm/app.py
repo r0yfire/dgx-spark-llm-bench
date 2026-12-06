@@ -20,9 +20,6 @@ from spark_llm.schema import BenchmarkSpec, EngineSpec
 
 ENGINES_PACKAGE = "spark_llm.engines"
 BENCHMARKS_PACKAGE = "spark_llm.benchmarks"
-# The benchmarks whose part in `cleanup containers` is not wired yet: Cybench's containers, network and image
-# (spark-llm.sh 1845-1847), until Task 22, which wires it and removes this (Lifecycle._check_complete).
-UNWIRED_CLEANUP = ("Cybench",)
 
 
 def engine_module(spec: EngineSpec) -> str:
@@ -87,9 +84,9 @@ def benchmark(ctx: Ctx, name: str, *, lock: BenchLock | None = None) -> Benchmar
 
 
 def lifecycle(ctx: Ctx, *, lock: BenchLock | None = None) -> Lifecycle:
-    """The shared flows over every engine, with every benchmark's part in cleanup (Cybench's is not wired yet:
-    UNWIRED_CLEANUP)."""
-    return Lifecycle(ctx, engines(ctx), lock=lock, benchmarks=benchmarks(ctx), unwired_cleanup=UNWIRED_CLEANUP)
+    """The shared flows over every engine, with every benchmark's part in cleanup (Cybench's containers, network and
+    image: spark-llm.sh 1845-1847)."""
+    return Lifecycle(ctx, engines(ctx), lock=lock, benchmarks=benchmarks(ctx))
 
 
 class LockedRunCommands:
@@ -98,8 +95,9 @@ class LockedRunCommands:
     it does not wait for its own lock (core.lock). A program given an explicit environment gets it exactly as given,
     with no SPARK_LLM_LOCK_HELD: an allow-list (a recipe script's), or the run's own environment plus a key (the vLLM
     docker run: the run's environment plus VLLM_API_KEY). A benchmark that gives its program the run's own environment
-    with something changed (speedtest.py's PATH) adds the holder itself (Benchmark.held_env). The native servers are
-    started by Processes, never through here."""
+    with something changed (speedtest.py's PATH) adds the holder itself (Benchmark.held_env); Cybench's programs
+    (git, docker, run_task.sh) get the run's own, so they get it here. The native servers are started by Processes,
+    never through here."""
 
     def __init__(self, inner: Commands, env: Environment) -> None:
         self._inner = inner

@@ -145,6 +145,12 @@ ALLOWED = (
         "reads the package's own declaration files (package data, through importlib.resources), never the machine",
     ),
     Allowed(
+        "benchmarks/cybench/plugin.py",
+        frozenset({"path-io"}),
+        "reads its own package data, subset.txt (the ten tasks, as registry.py reads the declaration files), never "
+        "the machine",
+    ),
+    Allowed(
         "settings.py",
         frozenset({"os.getcwd"}),
         "a relative SPARK_LLM_HOME is taken from the current folder once, as the script's relative BASE is",

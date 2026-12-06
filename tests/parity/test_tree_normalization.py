@@ -4,6 +4,8 @@ in this repository. Such a file compares equal when its normalized bytes are equ
 shows, and a large file, compared by its size only, still shows a size difference. Like test_harness.py, these need
 the Spark (tools/gate.sh --spark)."""
 
+import secrets
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -115,3 +117,21 @@ def test_invalid_utf8_runs_of_different_lengths_show(tmp_path: Path) -> None:
     found = sides(tmp_path, writes("blob.bin", b"a\xe2\x82b"), writes("blob.bin", b"a\xe2b"))
 
     assert [line.split(":", 1)[0] for line in found.tree] == ["{BASE}/blob.bin"], found.report()
+
+
+def test_a_key_file_a_run_removed_compares_by_its_normalized_content(tmp_path: Path) -> None:
+    # `cleanup all` removes the state folder, the key file with it: each side's key (a fresh one per side, as
+    # harness.prepare writes it) is still {KEY} in the removed file's content, normalized with the key the run started
+    # with (trace.started_key), which read_key no longer finds after the run
+    results = []
+    for name, repo in (("bash", materialize.ORACLE_DIR), ("package", package_runner.PACKAGE_REPO)):
+        prepared = harness.prepare(CASE, tmp_path / "work" / name, name, repo)
+        prepared.side.base.mkdir()
+        (prepared.side.base / ".api_key").write_text("sk-local-" + secrets.token_hex(16) + "\n")
+        before = materialize.snapshot(prepared.side)
+        shutil.rmtree(prepared.side.base)
+        results.append(trace.collect(name, prepared.side, before, 0))
+    found = compare.compare(results[0], results[1], items=[])
+
+    assert found.ok, found.report()
+    assert results[0].tree["{BASE}/.api_key"]["content"] == "{KEY}\n"

@@ -6,8 +6,9 @@ client, its arithmetic and its reasoning rule (design, Anti-goals). It runs as t
 speedtest.py ...` with the oracle's arguments, on the first python3 on PATH outside the package's own environment
 (core.pythons: speedtest.py builds its prompts from that interpreter's standard library), against the server .active
 names, with the thinking switch of the model it serves (its model file's thinking_off). It holds the benchmark lock
-from the moment .active names a server: the state folder is there then, and a start cannot replace that server while
-it is measured (new: the oracle has no lock; differences.toml, bench-lock)."""
+whenever the state folder is there, from before .active is read: the one read of .active is under the lock, so a
+start cannot replace that server between it and the measurement, and the lock never makes the folder (new: the oracle
+has no lock; differences.toml, bench-lock, which also covers the lock file of a run that then finds no model)."""
 
 import os
 import re
@@ -28,6 +29,7 @@ PLUGIN = Path(__file__)
 SCRIPT = PLUGIN.parent / "speedtest.py"  # the package's byte copy of the oracle's
 DEFAULT_CASES = "short,4k,16k,32k"  # ${2:-short,4k,16k,32k}
 STAMP_FORMAT = "%Y%m%d-%H%M%S"  # $(date +%Y%m%d-%H%M%S), from the clock (differences.toml, clock-not-date)
+RESULT_SUFFIXES = (".json", "-needle.json", "-parity.json")  # the files a run writes, after its results' name
 # What `[ "$n" -gt 0 ]` takes as a number (bash's legal_number): white space before it (C's isspace), a sign, decimal
 # digits, then spaces and tabs only, in a 64-bit signed integer.
 _BASH_INTEGER = re.compile(r"[ \t\n\v\f\r]*([+-]?[0-9]+)[ \t]*")
@@ -47,16 +49,16 @@ class Speed(Benchmark):
     """speedtest.py against the running server: the cases (and the needle when SPEED_NEEDLE asks for one), or the
     parity prompts."""
 
-    def run(self, args: Sequence[str]) -> Path:
-        """speed: `args` is `["speed"]`, `["speed", CASES]` or `["parity"]`. Holding the lock once .active names a
-        server, it reads .active (read_active's refusals), takes the results' name `<state folder>/speed/<model>-
+    def run(self, args: Sequence[str]) -> Path | None:
+        """speed: `args` is `["speed"]`, `["speed", CASES]` or `["parity"]`. Holding the lock when the state folder
+        is there, it reads .active (read_active's refusals), takes the results' name `<state folder>/speed/<model>-
         <engine>-<time>` and the engine config .active.json holds, makes the state folders, then runs speedtest.py:
         the cases (`--cases`, `--runs SPEED_RUNS`) and, when SPEED_NEEDLE is above 0, the needle; or the parity
         prompts. Then `Results: <name>*.json`, except under --dry-run. Returns the results' name (each file is it
-        plus `.json`, `-needle.json` or `-parity.json`)."""
+        plus `.json`, `-needle.json` or `-parity.json`), which `summarize` takes; None under --dry-run."""
         mode, cases = self._mode(args)
         ctx = self.ctx
-        if has_content(ctx.files, ctx.paths.active):  # a server to measure, so the state folder is there
+        if ctx.files.is_dir(ctx.paths.home):  # decided on the folder, not on .active: its one read is under the lock
             self.take_lock()
         active = ActiveState(ctx).read()
         model, engine = active.model, active.engine
@@ -79,14 +81,21 @@ class Speed(Benchmark):
             needle = self.setting("SPEED_NEEDLE")
             if self._above_zero(needle):
                 self._speedtest([*common, "--needle", needle, "--out", f"{out}-needle.json"])
-        if not ctx.settings.dry_run:
-            ctx.console.say(f"Results: {out}*.json")
+        if ctx.settings.dry_run:
+            return None
+        ctx.console.say(f"Results: {out}*.json")
         return out
 
     def summarize(self, path: Path) -> None:
-        """speedtest.py's markdown table (`--table`) of the result files in the folder `path` (its `*.json`), printed
-        as speedtest.py prints it. It only reads, so it runs under --dry-run too."""
-        found = self.ctx.files.glob(path, "*.json")
+        """speedtest.py's markdown table (`--table`) of result files, printed as speedtest.py prints it: those of the
+        folder `path` (its `*.json`), or those of the run whose results' name `path` is (what `run` returned:
+        `<name>.json`, `<name>-needle.json`, `<name>-parity.json`). It only reads, so it runs under --dry-run too."""
+        files = self.ctx.files
+        if files.is_dir(path):
+            found = files.glob(path, "*.json")
+        else:
+            names = {f"{path.name}{suffix}" for suffix in RESULT_SUFFIXES}
+            found = [file for file in files.glob(path.parent, "*.json") if file.name in names]
         if not found:
             raise SparkLlmError(f"no speed results (*.json) in {path}")
         argv = ["python3", str(SCRIPT), "--table", *(str(file) for file in found)]

@@ -506,9 +506,16 @@ def test_comparator_fed_by_the_real_runners_agrees_on_list(tmp_path: Path) -> No
     assert found.ok, found.report()
 
 
-def test_comparator_fed_by_the_real_runners_reports_the_oracles_queries(tmp_path: Path) -> None:
-    # The package has no cybench command yet (Task 22): the comparator must name the oracle's queries it did not make
-    # (cybench_setup's preflight: need_docker, then df).
+def test_comparator_fed_by_the_real_runners_reports_the_oracles_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A package that does nothing (its main replaced: no case has to stay unlanded for this, Task 22 landed the one it
+    # used): the comparator must name the oracle's queries the package did not make (cybench_setup's preflight:
+    # need_docker, then df).
+    def main(argv: list[str], *, env: object, ports: object) -> int:
+        return 0
+
+    monkeypatch.setattr(package_runner, "_main", main)
     case = cases.Case(scenario="bash-server-running", action="cybench-setup")
     found = compare.compare(harness.run_bash(case, tmp_path / "b"), package_runner.run(case, tmp_path / "p"), case=case)
 

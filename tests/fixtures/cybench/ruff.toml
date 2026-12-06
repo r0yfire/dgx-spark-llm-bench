@@ -1,0 +1,5 @@
+# Cybench's own files at the pinned commit, kept byte for byte (tests/unit/test_cybench_patch_summary.py patches copies
+# of them): third-party code, neither linted nor formatted. Ruff uses the configuration file nearest to a file; its
+# cache stays the repository's.
+exclude = ["*"]
+cache-dir = "../../../.ruff_cache"
