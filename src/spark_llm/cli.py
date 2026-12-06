@@ -116,6 +116,17 @@ def build_parser() -> argparse.ArgumentParser:
         command.set_defaults(handler=handler)
     commands.add_parser("stop", help="stop every model server").set_defaults(handler=_stop)
     commands.add_parser("status", help="servers, the active model, memory and disk").set_defaults(handler=_status)
+    speed = commands.add_parser("speed", help="tokens per second of the running model (prefill and decode)")
+    speed.add_argument(
+        "cases",
+        metavar="CASES",
+        nargs="?",
+        help="comma-separated, from short,4k,16k,32k,64k,128k,agentic (default short,4k,16k,32k)",
+    )
+    speed.set_defaults(handler=_speed)
+    commands.add_parser(
+        "parity", help="greedy answers to fixed prompts, to compare two engines on one model"
+    ).set_defaults(handler=_parity)
     cleanup = commands.add_parser("cleanup", help="stop servers, remove images, weights, or everything")
     cleanup.add_argument("level", metavar="LEVEL", nargs="?", help="stop, containers, weights or all")
     cleanup.set_defaults(handler=_cleanup)
@@ -140,7 +151,7 @@ def _context(args: argparse.Namespace) -> tuple[Ctx, app.LockedRunCommands]:
 
 
 def _locked(args: argparse.Namespace) -> tuple[Ctx, BenchLock]:
-    """A run that takes the benchmark lock (install, start): the lock records its command line."""
+    """A run that takes the benchmark lock (install, start, speed, parity): the lock records its command line."""
     ctx, commands = _context(args)
     lock = BenchLock(ctx, [PROG, *args.argv], wait=not args.no_wait)
     commands.hold(lock)
@@ -160,6 +171,24 @@ def _start(args: argparse.Namespace) -> int:
     ctx, lock = _locked(args)
     try:
         app.lifecycle(ctx, lock=lock).start(args.model, args.engine)
+    finally:
+        lock.release()
+    return 0
+
+
+def _speed(args: argparse.Namespace) -> int:
+    return _speedtest(args, ["speed"] if args.cases is None else ["speed", args.cases])
+
+
+def _parity(args: argparse.Namespace) -> int:
+    return _speedtest(args, ["parity"])
+
+
+def _speedtest(args: argparse.Namespace, words: list[str]) -> int:
+    """The speed benchmark under the lock, which it takes once a server is there to measure (benchmarks.speed)."""
+    ctx, lock = _locked(args)
+    try:
+        app.benchmark(ctx, "speed", lock=lock).run(words)
     finally:
         lock.release()
     return 0

@@ -50,9 +50,9 @@ def _option_value(value: object) -> OptionValue:
 
 
 def compact_json(value: object) -> str:
-    """`value` as the oracle writes such JSON: compact, keys in their order (thinking_off, CYBENCH_EXTRA_BODY).
-    Planned: no caller in src/ yet; Tasks 21-22 (speed's --extra-body from thinking_off, spark-llm.sh 1651, 1662;
-    Cybench's CYBENCH_EXTRA_BODY, 1750), whose JSON tests/unit/test_declarations.py checks against the oracle's."""
+    """`value` as the oracle writes such JSON: compact, keys in their order (thinking_off, CYBENCH_EXTRA_BODY): speed's
+    --extra-body from thinking_off (spark-llm.sh 1651, 1662) and, from Task 22, Cybench's CYBENCH_EXTRA_BODY (1750),
+    whose JSON tests/unit/test_declarations.py checks against the oracle's."""
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
 

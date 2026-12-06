@@ -30,9 +30,9 @@ Tolerated: nothing (the cases avoid it).
 
 ## bench-lock
 
-The package takes a lock, {BASE}/.bench.lock (flock), for install, start and every benchmark, so two runs never overlap; the oracle has none. The lock file the package creates is not compared, in a real install or start only: a dry run takes no lock, and stop, status and cleanup never take it (core.lock), so a lock file any of them left is reported. Each benchmark's task adds its actions when it takes the lock (Tasks 21-23).
+The package takes a lock, {BASE}/.bench.lock (flock), for install, start and every benchmark, so two runs never overlap; the oracle has none. The lock file the package creates is not compared, in a real install, start, speed or parity only (speed and parity take it once .active names a server, so the state folder is there: benchmarks.speed): a dry run takes no lock, and stop, status and cleanup never take it (core.lock), so a lock file any of them left is reported. Each benchmark's task adds its actions when it takes the lock (Tasks 21-23).
 
-Tolerated, on the package side, only in real `install` and `start` cases: `tree "{BASE}/.bench.lock"`.
+Tolerated, on the package side, only in real `install`, `start`, `speed` and `parity` cases: `tree "{BASE}/.bench.lock"`.
 
 ## oracle-mktemp-leak
 
@@ -42,9 +42,9 @@ Tolerated, on the bash side, only in `aider-run` cases: `tree "{SIDE}/tmp/tmp.??
 
 ## lock-held-env
 
-While the package holds the benchmark lock (install, start), every program it runs with the run's own environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a spark-llm run started under it does not wait for its own lock; the oracle has no lock. A program the package gives an explicit environment gets it exactly as given, with no SPARK_LLM_LOCK_HELD: native servers and recipe scripts their allow-listed environments (serve.sh's checked by tests/unit/test_engine_vllm_flash.py, run.sh's by tests/unit/test_engine_vllm_myllmbox.py: test_run_sh_never_gets_the_lock_holder_while_the_run_holds_the_lock), and the vLLM docker run the run's own environment plus VLLM_API_KEY. Tolerated: that one variable's name, on the package's program runs only, in a real install or start only (the runs that hold the lock; each benchmark's task adds its actions, Tasks 21-23): a stop, a status, a cleanup or a dry run that passed it on is reported.
+While the package holds the benchmark lock (install, start, speed, parity), every program it runs with the run's own environment also gets SPARK_LLM_LOCK_HELD=<its pid> (BenchLock.held_env), so a spark-llm run started under it does not wait for its own lock; the oracle has no lock. speedtest.py gets the run's own environment with PATH less the package's own bin folder (python3-outside-package-bin), and the holder with it (Benchmark.held_env). A program the package gives an explicit environment otherwise gets it exactly as given, with no SPARK_LLM_LOCK_HELD: native servers and recipe scripts their allow-listed environments (serve.sh's checked by tests/unit/test_engine_vllm_flash.py, run.sh's by tests/unit/test_engine_vllm_myllmbox.py: test_run_sh_never_gets_the_lock_holder_while_the_run_holds_the_lock), and the vLLM docker run the run's own environment plus VLLM_API_KEY. Tolerated: that one variable's name, on the package's program runs only, in a real install, start, speed or parity only (the runs that hold the lock; each benchmark's task adds its actions, Tasks 21-23): a stop, a status, a cleanup or a dry run that passed it on is reported.
 
-Tolerated, on the package side, only in real `install` and `start` cases: `env_names {"kind": "exec", "pattern": "^SPARK_LLM_LOCK_HELD$"}`.
+Tolerated, on the package side, only in real `install`, `start`, `speed` and `parity` cases: `env_names {"kind": "exec", "pattern": "^SPARK_LLM_LOCK_HELD$"}`.
 
 ## empty-key-file-mode
 
@@ -156,7 +156,7 @@ Tolerated: nothing (the cases avoid it).
 
 ## python3-outside-package-bin
 
-The python3 the package runs for the key proxy, every `python3 -m venv` (the Hugging Face CLI's, PolyStrata's, Strata's) and `need python3` (core.pythons) is the first executable python3 in an absolute folder of PATH less the package's own bin folder (the virtual environment it runs in, as `uv run spark-llm` or an activated venv put it first on PATH), and the key proxy and `python3 -m venv` are given that reduced PATH; the oracle run from the same shell takes the first python3 on PATH (the package's environment's, there) and passes PATH unchanged. The lookup also skips a relative or empty PATH entry, which bash's `command -v python3` searches (the current folder). Nothing is tolerated: no case's PATH holds the package's bin folder (the package side runs in the test process, with the case's PATH: the stubs and the allowed tools, harness.case_env) or a relative or empty entry (GuardedCommands refuses a lookup through one).
+The python3 the package runs for the key proxy, every `python3 -m venv` (the Hugging Face CLI's, PolyStrata's, Strata's), speedtest.py (speed, parity) and `need python3` (core.pythons) is the first executable python3 in an absolute folder of PATH less the package's own bin folder (the virtual environment it runs in, as `uv run spark-llm` or an activated venv put it first on PATH), and the key proxy, `python3 -m venv` and speedtest.py are given that reduced PATH (speedtest.py builds its prompts from its interpreter's standard library); the oracle run from the same shell takes the first python3 on PATH (the package's environment's, there) and passes PATH unchanged. The lookup also skips a relative or empty PATH entry, which bash's `command -v python3` searches (the current folder). Nothing is tolerated: no case's PATH holds the package's bin folder (the package side runs in the test process, with the case's PATH: the stubs and the allowed tools, harness.case_env) or a relative or empty entry (GuardedCommands refuses a lookup through one).
 
 Tolerated: nothing (the cases avoid it).
 
@@ -175,5 +175,11 @@ Tolerated: nothing (the cases avoid it).
 ## launch-folder-cd-message
 
 When the engine's folder is gone at the launch (PolyStrata's terminal folder, Strata's checkout), the oracle's `( cd <folder> || die "missing <folder> (run --install <M>[ --engine polystrata])"; ...)` (spark-llm.sh 540, 774) prints bash's own `<script>: line <n>: cd: <folder>: No such file or directory` on stderr before that error line, status 1; the package (core.strata_server.launch_server) prints the error line alone, with the same status and after the same steps (the key read, stop_all). Nothing is tolerated: no case reaches it (a start without the folder stops first at the missing files, the engine's environment being under that folder).
+
+Tolerated: nothing (the cases avoid it).
+
+## speed-edges
+
+Three edges of speed and parity (spark-llm.sh speed, 1653-1675) where the output differs and the runs do not. A SPEED_NEEDLE that is not one of bash's integers (`abc`, `7x`, past 64 bits) makes the oracle's `[ "${SPEED_NEEDLE:-0}" -gt 0 ]` print `<script>: line 1671: [: <value>: integer expression expected` on stderr and run no needle; the package prints the same line without bash's `<script>: line <n>: ` prefix and runs none either (benchmarks.speed.bash_integer reads the value as bash's test does). A NUL byte in .active.json is dropped from --meta on both sides, where bash (4.4 and later) also warns `warning: command substitution: ignored null byte in input` on stderr. And the oracle refuses a missing speedtest.py with `error: speedtest.py is missing beside <spark-llm.sh>`, the package with `error: speedtest.py is missing beside <its speed plugin.py>`, the file the copy sits beside (both status 1, before anything runs). Nothing is tolerated: no case sets such a SPEED_NEEDLE or such an .active.json, and the package's speedtest.py is always there (test_speedtest_copy_matches_oracle).
 
 Tolerated: nothing (the cases avoid it).

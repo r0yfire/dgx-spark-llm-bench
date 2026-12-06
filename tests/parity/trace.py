@@ -16,14 +16,16 @@ Record kinds (canonical form, every value normalized):
 Placeholders: {BASE} {HOME} {WORK} {REPO} {SIDE} (the side's folders), {STUBS} (the harness's stub core folder,
 tests/parity/stubs, which the stub nodes a world effect writes name), {KEY} (its API key), {HOSTIP} (the host's address
 in the world), {TS} (the world's clock in any of the oracle's formats), {PID:token} and {START:token} (the harness's
-dummy processes). The package's own copy of auth-proxy.py (spark_llm/core/data/auth-proxy.py) shows as the
-oracle's, {REPO}/auth-proxy.py: the one path where the two tools name the same file differently.
+dummy processes). The package's own copies of auth-proxy.py (spark_llm/core/data/auth-proxy.py) and speedtest.py
+(spark_llm/benchmarks/speed/speedtest.py) show as the oracle's, {REPO}/auth-proxy.py and {REPO}/speedtest.py: the two
+paths where the two tools name the same file differently.
 """
 
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from spark_llm.benchmarks.speed.plugin import SCRIPT as PACKAGE_SPEEDTEST
 from spark_llm.core.proxy import SCRIPT as PACKAGE_PROXY
 from tests.parity import materialize
 from tests.parity import scenario as scenarios
@@ -38,13 +40,15 @@ _ISO_TIME = re.compile(r"\b20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]
 # sed: `  <size>\t{BASE}...`), its placeholders already in place. Its size is the blocks the materialized tree holds,
 # which the file system decides: the same tree, written in the same order, sometimes has a folder of 5 blocks with one
 # block more, a block of its extent tree (its blocks fell in more pieces than the inode's own 4 extents hold), on
-# either side (checkpoint 4, ruling CP4-3). It is masked as {DU} on both sides; the path stays, and every file a run
-# changes is compared with its size by the tree comparison (README, "How a case runs").
-_DU_LINE = re.compile(r"^( *)[0-9]+(?:\.[0-9])?[KMGTPEZY]?(\t\{BASE\}(?:/|$))", re.MULTILINE)
+# either side (checkpoint 4, ruling CP4-3). Its number is masked as {DU} on both sides; its unit (`K`, `M`, or none)
+# and the path stay, so a du run with other options shows (`du -s` prints no unit; checkpoint 4 re-review, N-1), and
+# every file a run changes is compared with its size by the tree comparison (README, "How a case runs").
+_DU_LINE = re.compile(r"^( *)[0-9]+(?:\.[0-9])?([KMGTPEZY]?\t\{BASE\}(?:/|$))", re.MULTILINE)
 
 
 def du_sizes_masked(stdout: str) -> str:
-    """`stdout` (normalized) with the size of each du line naming a path of the state folder as {DU}."""
+    """`stdout` (normalized) with the number of each du line naming a path of the state folder as {DU}, its unit
+    kept: `80K\t{BASE}/x` is `{DU}K\t{BASE}/x`, `80\t{BASE}/x` is `{DU}\t{BASE}/x`."""
     return _DU_LINE.sub(r"\1{DU}\2", stdout)
 
 
@@ -61,7 +65,7 @@ class Tokens:
     pids: Mapping[str, str] = field(default_factory=dict)  # PID -> token
     starts: Mapping[str, str] = field(default_factory=dict)  # start time -> token
     # The paths that differ between the sides by construction (their folders, the harness's stub core, the package's
-    # copy of auth-proxy.py), as bytes, longest first: what a file's size is measured after (sized).
+    # copies of auth-proxy.py and speedtest.py), as bytes, longest first: what a file's size is measured after (sized).
     folders: tuple[tuple[bytes, bytes], ...] = ()
 
     @classmethod
@@ -78,7 +82,8 @@ class Tokens:
         # The stub core a stub node sources: under the package side's {REPO} (the repository root) but not the oracle
         # side's (tests/oracle), so it gets a placeholder of its own on both sides; longest first, it wins over {REPO}.
         values[str(materialize.STUB_CORE.parent)] = "{STUBS}"
-        values[str(PACKAGE_PROXY)] = "{REPO}/auth-proxy.py"  # the package's copy, named as the oracle names its own
+        values[str(PACKAGE_PROXY)] = "{REPO}/auth-proxy.py"  # the package's copies, named as the oracle names its own
+        values[str(PACKAGE_SPEEDTEST)] = "{REPO}/speedtest.py"
         folders = tuple(
             (value.encode(), name.encode()) for value, name in sorted(values.items(), key=lambda item: -len(item[0]))
         )

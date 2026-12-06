@@ -37,15 +37,19 @@ compares the two `trace.Result`s.
 The trace record kinds (`exec`, `launch`, `http`, `sleep`) and their fields are described in `trace.py`; the record
 files' format in `stubs/helpers.py`; the world's tables in `world.py`. The tree both sides are compared on is the
 state folder, the home folder, the working folder and the run's TMPDIR. A dummy's PID and start time are masked only
-where the tools print them (`pid N`, `session N`, `-s N`, a PID file), never elsewhere. The size `du -sh` prints for a
-path of the state folder (status's disk lines, cleanup's usage) is masked as `{DU}` on both sides
-(trace.du_sizes_masked; the path stays): it counts the blocks the file system gives the materialized tree, which are
-not the same on every run. On the Spark's ext4 the same tree, written in the same order, sometimes gets one block more
+where the tools print them (`pid N`, `session N`, `-s N`, a PID file), never elsewhere. The number of the size `du -sh`
+prints for a path of the state folder (status's disk lines, cleanup's usage) is masked as `{DU}` on both sides
+(trace.du_sizes_masked: `80K` is `{DU}K`; its unit and the path stay, so a du run with other options, `du -s` with no
+unit, still fails the case): it counts the blocks the file system gives the materialized tree, which are not the same
+on every run. On the Spark's ext4 the same tree, written in the same order, sometimes gets one block more
 in a folder of a few blocks: the folder's blocks fell in more pieces than the 4 extents its inode holds, so it needs a
 block of extent tree too (its size, st_size, is the same; checkpoint 4, ruling CP4-3). The sizes add nothing to the
 comparison: both sides start from the same materialized tree, du runs before cleanup changes anything and status
 changes nothing, and every file a run adds, removes or changes is compared with its size by the tree comparison
-(test_du_sizes.py shows a real tree difference still fails the case). `test_harness_sides.py`
+(test_du_sizes.py shows a real tree difference, and a du without `-h`, still fail the case). The one block more could
+still show as a unit if a path's size sat at a unit's edge (`1020K` on one side, `1.0M` on the other); no scenario's
+path is within a few blocks of one (the largest, the recorded `spark` scenario's state folder and its biggest entry,
+are about 1.5M and 1.1M). `test_harness_sides.py`
 checks that each record kind comes out the same from both producers for the same call.
 
 ## Safety
@@ -244,6 +248,6 @@ When a task lands, it adds its number to `LANDED`, and every case it owns must p
 
 ## Speed
 
-On the Spark, the whole tier (885 cases, 98 of them on the recorded `spark` scenario, and the harness and capture
+On the Spark, the whole tier (922 cases, 99 of them on the recorded `spark` scenario, and the harness and capture
 tests) takes about 5 minutes; the oracle side costs about 0.2 s a case on a synthetic scenario, about 1.6 s on `spark`
 for a real start (it polls the port the serving model holds 60 times). There is no cache of the oracle side.

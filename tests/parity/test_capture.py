@@ -311,8 +311,9 @@ def test_step_a_lists_a_tree_root_that_is_a_link_as_the_link(tmp_path: Path) -> 
 
 
 def masked(result: trace.Result) -> dict[str, object]:
-    """What is compared: everything, but du's sizes (du counts only the files step A recorded)."""
-    du = re.compile(r"^(\s*)[0-9.,]+[KMGTP]?\t", re.M)
+    """What is compared: everything, but du's sizes, their units included (du counts only the files step A recorded, so
+    the recording's state folder can be `{DU}K` where its source's is `{DU}M`: trace.du_sizes_masked keeps the unit)."""
+    du = re.compile(r"^(\s*)(?:[0-9.,]+|\{DU\})[KMGTP]?\t", re.M)
     return {
         "records": result.records,
         "stdout": du.sub(r"\1SIZE\t", result.stdout),
@@ -482,7 +483,7 @@ def test_the_plan_reads_every_path_the_oracle_names(oracle_runs: list) -> None:
 def test_a_recorded_scenario_runs_every_action_with_its_owner(recorded: tuple[Path, Path]) -> None:
     found = cases.recorded_cases(RECORDED)
     ids = {case.id for case in found}
-    assert len(ids) == len(found) == 98
+    assert len(ids) == len(found) == 99
     assert f"{RECORDED}-default-list-real-en_US.UTF-8" in ids
     for model, engine in cases.BUILDS:
         for action in ("start", "install"):
@@ -505,4 +506,7 @@ def test_a_recorded_scenario_runs_every_action_with_its_owner(recorded: tuple[Pa
           for action in ("start", "install") for build in landed_builds for mode in ("real", "dry")),
         f"{RECORDED}-default-cleanup-stop-real-en_US.UTF-8",
         f"{RECORDED}-default-cleanup-stop-dry-en_US.UTF-8",
+        f"{RECORDED}-default-speed-real-en_US.UTF-8",
+        f"{RECORDED}-needle-speed-real-en_US.UTF-8",
+        f"{RECORDED}-default-parity-real-en_US.UTF-8",
     ]  # fmt: skip

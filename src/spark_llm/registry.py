@@ -4,7 +4,7 @@ Layout, inside the package:
   engines/<folder>/engine.toml        one engine; <folder> is its name with "-" as "_" (vllm-flash: engines/vllm_flash/)
   models/<NN-family>.toml             a family's models and their builds, read in file-name order, and the settings
                                       its builds name (DRAFTER_27B_REPO)
-  benchmarks/<folder>/benchmark.toml  one benchmark (none yet)
+  benchmarks/<folder>/benchmark.toml  one benchmark (its class: plugin.py beside it, app.benchmark_class)
   tools.toml                          the tools installed from PyPI
 
 A file that does not fit its schema, a build on an engine that has no folder, a build whose options do not match its

@@ -1,12 +1,14 @@
-"""The application the command line runs: the engines the registry declares, each built from its own folder's class,
-and the run's commands as the lock needs them.
+"""The application the command line runs: the engines and benchmarks the registry declares, each built from its own
+folder's class, and the run's commands as the lock needs them.
 
-An engine's class is found by its folder (design: discovery by folder, no entry points): `engines/<folder>/engine.py`
-names it `ENGINE`, for every engine the registry declares."""
+A plugin's class is found by its folder (design: discovery by folder, no entry points): `engines/<folder>/engine.py`
+names it `ENGINE`, for every engine the registry declares, and `benchmarks/<folder>/plugin.py` names it `BENCHMARK`,
+for every benchmark."""
 
 import importlib
 from pathlib import Path
 
+from spark_llm.benchmarks import Benchmark
 from spark_llm.core.context import Ctx
 from spark_llm.core.engine import Engine
 from spark_llm.core.lifecycle import Lifecycle
@@ -14,9 +16,10 @@ from spark_llm.core.lock import BenchLock
 from spark_llm.environment import Environment
 from spark_llm.errors import SparkLlmError
 from spark_llm.ports import CommandResult, Commands, Quiet
-from spark_llm.schema import EngineSpec
+from spark_llm.schema import BenchmarkSpec, EngineSpec
 
 ENGINES_PACKAGE = "spark_llm.engines"
+BENCHMARKS_PACKAGE = "spark_llm.benchmarks"
 # The benchmarks whose part in `cleanup containers` is not wired yet: Cybench's containers, network and image
 # (spark-llm.sh 1845-1847), until Task 22, which wires it and removes this (Lifecycle._check_complete).
 UNWIRED_CLEANUP = ("Cybench",)
@@ -27,21 +30,25 @@ def engine_module(spec: EngineSpec) -> str:
     return f"{ENGINES_PACKAGE}.{spec.name.replace('-', '_')}.engine"
 
 
+def _named(module_name: str, attribute: str, what: str, file: str) -> object:
+    """What the plugin module `module_name` (the plugin's `file`) names as `attribute` (None when it names nothing). A
+    declared plugin (`what`) without its module is a broken package (SparkLlmError `internal: ...`); a module missing
+    inside a plugin's own code is raised as it is."""
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as error:
+        if error.name != module_name:
+            raise
+        raise SparkLlmError(f"internal: {what} has no {module_name} ({file} naming {attribute})") from None
+    return getattr(module, attribute, None)
+
+
 def engine_class(spec: EngineSpec) -> type[Engine]:
     """The class of the engine `spec` declares: its module's ENGINE. A declared engine without its engine.py, or one
     that names no Engine class, is a broken package (SparkLlmError `internal: ...`); a module missing inside an
     engine's own code is raised as it is."""
     name = engine_module(spec)
-    try:
-        module = importlib.import_module(name)
-    except ModuleNotFoundError as error:
-        if error.name != name:
-            raise
-        folder = spec.name.replace("-", "_")
-        raise SparkLlmError(
-            f"internal: engine '{spec.name}' has no {name} (engines/{folder}/engine.py naming ENGINE)"
-        ) from None
-    found = getattr(module, "ENGINE", None)
+    found = _named(name, "ENGINE", f"engine '{spec.name}'", f"engines/{spec.name.replace('-', '_')}/engine.py")
     if not (isinstance(found, type) and issubclass(found, Engine)):
         raise SparkLlmError(f"internal: {name} names no Engine class as ENGINE")
     return found
@@ -52,10 +59,37 @@ def engines(ctx: Ctx) -> list[Engine]:
     return [engine_class(spec)(ctx, spec) for spec in ctx.registry.engines.values()]
 
 
+def benchmark_module(spec: BenchmarkSpec) -> str:
+    """The module that holds a benchmark's class: `spark_llm.benchmarks.<its name with - as _>.plugin`."""
+    return f"{BENCHMARKS_PACKAGE}.{spec.name.replace('-', '_')}.plugin"
+
+
+def benchmark_class(spec: BenchmarkSpec) -> type[Benchmark]:
+    """The class of the benchmark `spec` declares: its plugin module's BENCHMARK, refused as engine_class refuses."""
+    name = benchmark_module(spec)
+    found = _named(name, "BENCHMARK", f"benchmark '{spec.name}'", f"benchmarks/{spec.name.replace('-', '_')}/plugin.py")
+    if not (isinstance(found, type) and issubclass(found, Benchmark)):
+        raise SparkLlmError(f"internal: {name} names no Benchmark class as BENCHMARK")
+    return found
+
+
+def benchmarks(ctx: Ctx, *, lock: BenchLock | None = None) -> list[Benchmark]:
+    """Every benchmark the registry declares, in registry order, built for this run (with its lock, if it holds one)."""
+    return [benchmark_class(spec)(ctx, spec, lock=lock) for spec in ctx.registry.benchmarks.values()]
+
+
+def benchmark(ctx: Ctx, name: str, *, lock: BenchLock | None = None) -> Benchmark:
+    """The benchmark `name`, built for this run (with its lock, if it holds one)."""
+    spec = ctx.registry.benchmarks.get(name)
+    if spec is None:
+        raise SparkLlmError(f"internal: no benchmark '{name}' is declared")
+    return benchmark_class(spec)(ctx, spec, lock=lock)
+
+
 def lifecycle(ctx: Ctx, *, lock: BenchLock | None = None) -> Lifecycle:
-    """The shared flows over every engine (no benchmark adds to cleanup yet: Task 21; Cybench's part is not wired:
+    """The shared flows over every engine, with every benchmark's part in cleanup (Cybench's is not wired yet:
     UNWIRED_CLEANUP)."""
-    return Lifecycle(ctx, engines(ctx), lock=lock, unwired_cleanup=UNWIRED_CLEANUP)
+    return Lifecycle(ctx, engines(ctx), lock=lock, benchmarks=benchmarks(ctx), unwired_cleanup=UNWIRED_CLEANUP)
 
 
 class LockedRunCommands:
@@ -63,8 +97,9 @@ class LockedRunCommands:
     `held_env` as well (SPARK_LLM_LOCK_HELD, while the run holds the benchmark lock), so a spark-llm run started under
     it does not wait for its own lock (core.lock). A program given an explicit environment gets it exactly as given,
     with no SPARK_LLM_LOCK_HELD: an allow-list (a recipe script's), or the run's own environment plus a key (the vLLM
-    docker run: the run's environment plus VLLM_API_KEY). The native servers are started by Processes, never through
-    here."""
+    docker run: the run's environment plus VLLM_API_KEY). A benchmark that gives its program the run's own environment
+    with something changed (speedtest.py's PATH) adds the holder itself (Benchmark.held_env). The native servers are
+    started by Processes, never through here."""
 
     def __init__(self, inner: Commands, env: Environment) -> None:
         self._inner = inner

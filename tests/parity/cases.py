@@ -42,7 +42,7 @@ TASKS: dict[int, str] = {
     23: "aider",
     26: "the menu",
 }
-LANDED: frozenset[int] = frozenset({5, 13, 14, 15, 16, 17, 18, 19, 20})  # add a task's number when it lands
+LANDED: frozenset[int] = frozenset({5, 13, 14, 15, 16, 17, 18, 19, 20, 21})  # add a task's number when it lands
 
 ENGINE_TASK = {
     "llamacpp": 13,
@@ -525,18 +525,31 @@ ACTIVE = tuple(
 )
 
 
+NEEDLE = {"SPEED_NEEDLE": "200000"}  # the needle variant: a long-context check after the cases
+
+
+def speed_cases(scenario: str, env: Mapping[str, str] | None = None, locale: str = LOCALES[0]) -> list[Case]:
+    """speed, speed with the needle and parity on `scenario` (every scenario has the three), in its environment `env`
+    and `locale` (a recorded scenario's own)."""
+    env = dict(env or {})
+    return [
+        Case(scenario=scenario, action="speed", env=env, locale=locale),
+        Case(scenario=scenario, action="speed", env=env | NEEDLE, variant="needle", locale=locale),
+        Case(scenario=scenario, action="parity", env=env, locale=locale),
+    ]
+
+
 def _benchmarks() -> list[Case]:
-    """speed, parity and Cybench: on the running server of bash-server-running, and with each model active."""
+    """speed (with cases, in a dry run, with both settings, with each model active) and Cybench: on the running server
+    of bash-server-running, and with each model active; speed, its needle and parity on every scenario come from
+    speed_cases."""
     running = "bash-server-running"
     found = [
-        Case(scenario=running, action="speed"),
         Case(scenario=running, action="speed", args=("4k",)),
         Case(scenario=running, action="speed", dry_run=True),
-        Case(scenario=running, action="parity"),
         Case(
             scenario=running, action="speed", env={"SPEED_RUNS": "5", "SPEED_NEEDLE": "65536"}, variant="speed-settings"
         ),
-        Case(scenario="installed", action="speed"),
         Case(scenario="installed", action="cybench-setup"),
         Case(scenario="installed", action="cybench-setup", dry_run=True),
         Case(scenario="empty-home", action="cybench-setup"),
@@ -599,9 +612,9 @@ def recorded_settings(name: str) -> dict[str, object]:
 def recorded_cases(name: str) -> list[Case]:
     """Every action that applies, on a recorded scenario (scenarios/<name>/, capture/writer.py): list, status, stop,
     every build's start and install, each cleanup level (all of them real and dry run where the oracle has both),
-    speed and parity on the model it serves, Cybench's setup and a one-task run, Aider's setup, a two-exercise run,
-    the toolchain check and the stats of its latest run. They run in the machine's own environment as recorded, its
-    locale (LANG) included; the owners are the same as on any scenario."""
+    speed, its needle and parity on the model it serves, Cybench's setup and a one-task run, Aider's setup, a
+    two-exercise run, the toolchain check and the stats of its latest run. They run in the machine's own environment as
+    recorded, its locale (LANG) included; the owners are the same as on any scenario."""
     more = recorded_settings(name)
     found = [Case(scenario=name, action="list", **more), Case(scenario=name, action="status", **more)]  # type: ignore[arg-type]
     found += [Case(scenario=name, action="stop", dry_run=dry, **more) for dry in (False, True)]  # type: ignore[arg-type]
@@ -609,7 +622,7 @@ def recorded_cases(name: str) -> list[Case]:
         found += _per_build(name, action, **more)
     for level in ("stop", "containers", "weights", "all"):
         found += [Case(scenario=name, action="cleanup", args=(level,), dry_run=dry, **more) for dry in (False, True)]  # type: ignore[arg-type]
-    found += [Case(scenario=name, action=action, **more) for action in ("speed", "parity")]  # type: ignore[arg-type]
+    found += speed_cases(name, more["env"], more["locale"])  # type: ignore[arg-type]
     found += [Case(scenario=name, action="cybench-setup", dry_run=dry, **more) for dry in (False, True)]  # type: ignore[arg-type]
     found += [Case(scenario=name, action="cybench-run", args=("1",), dry_run=dry, **more) for dry in (False, True)]  # type: ignore[arg-type]
     found += [
@@ -630,6 +643,7 @@ def all_cases() -> tuple[Case, ...]:
     for name in (name for name in scenarios.names() if name not in recorded):
         found.append(Case(scenario=name, action="status"))
         found += [Case(scenario=name, action="stop", dry_run=dry) for dry in (False, True)]
+        found += speed_cases(name)
     found += [Case(scenario="bash-server-running", action=a, locale="C") for a in ("status", "stop")]
     strata = tuple(build for build in BUILDS if build[1] == "strata")
     for name in ("installed", "empty-home", "engine-missing", "image-missing", "stale-pack", "bash-server-running"):

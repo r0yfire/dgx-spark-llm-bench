@@ -63,7 +63,7 @@ def test_help_and_version_need_no_state_folder(argv: list[str], capsys: pytest.C
         (
             ["nope"],
             "argument COMMAND: invalid choice: 'nope' (choose from 'list', 'install', 'start', 'stop', "
-            "'status', 'cleanup')",
+            "'status', 'speed', 'parity', 'cleanup')",
         ),
     ],
 )

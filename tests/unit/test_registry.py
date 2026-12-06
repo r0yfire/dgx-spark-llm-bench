@@ -307,11 +307,7 @@ def test_a_folder_without_its_file_is_not_an_engine(data: Path, registry: Regist
 
 
 def test_benchmarks_load_from_their_folders(data: Path) -> None:
-    (data / "benchmarks" / "notes").mkdir(parents=True)  # no benchmark.toml: not a benchmark
-    (data / "benchmarks" / "speed").mkdir(parents=True)
-    (data / "benchmarks" / "speed" / "benchmark.toml").write_text(
-        'name = "speed"\ntitle = "Speed"\n\n[[env]]\nname = "SPEED_RUNS"\ndefault = "3"\n'
-    )
+    (data / "benchmarks" / "notes").mkdir(parents=True)  # no benchmark.toml: not a benchmark (speed is packaged)
 
     loaded = Registry.load(data)
 
@@ -323,6 +319,7 @@ def test_benchmarks_load_from_their_folders(data: Path) -> None:
 
 
 def test_benchmark_errors_name_the_file(data: Path) -> None:
+    shutil.rmtree(data / "benchmarks" / "speed")  # the packaged one: this test makes its own
     folder = data / "benchmarks" / "speed_test"
     folder.mkdir(parents=True)
     (folder / "benchmark.toml").write_text('name = "speed"\ntitle = "Speed"\n')

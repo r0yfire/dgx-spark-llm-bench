@@ -128,10 +128,16 @@ ALLOWED = (
     Allowed("cli.py", None, "the composition root: builds the adapters, takes os.environ once, prints `error:` lines"),
     Allowed("core/data/*.py", None, "standalone scripts the package runs as programs (auth-proxy.py), never imports"),
     Allowed(
+        "benchmarks/*/speedtest.py",
+        None,
+        "the oracle's speedtest.py, byte for byte: a standalone script the package runs as a program, never imports",
+    ),
+    Allowed(
         "app.py",
         frozenset({"importlib.import_module"}),
-        "finds each engine's class by its folder (spark_llm.engines.<folder>.engine, design: discovery by folder): "
-        "only modules under src/spark_llm/engines/, which this scan reads as files",
+        "finds each engine's and benchmark's class by its folder (spark_llm.engines.<folder>.engine, "
+        "spark_llm.benchmarks.<folder>.plugin; design: discovery by folder): only modules under src/spark_llm/engines/ "
+        "and src/spark_llm/benchmarks/, which this scan reads as files",
     ),
     Allowed(
         "registry.py",

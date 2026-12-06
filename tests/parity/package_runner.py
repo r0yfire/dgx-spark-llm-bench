@@ -27,9 +27,9 @@ For the run, file descriptors 0, 1 and 2 are the case's files (so a program the 
 would), the working folder is the case's, the umask is 022, and any socket connect raises (recorded as a harness
 error): the package side opens no socket.
 
-PACKAGE_REPO is {REPO} on this side: the repository root, which holds speedtest.py until a task moves it into the
-package and changes this. The package's auth-proxy.py is its own copy (spark_llm/core/data/), which trace.Tokens
-shows as the oracle's {REPO}/auth-proxy.py.
+PACKAGE_REPO is {REPO} on this side: the repository root. The package's auth-proxy.py and speedtest.py are its own
+copies (spark_llm/core/data/, spark_llm/benchmarks/speed/), which trace.Tokens shows as the oracle's
+{REPO}/auth-proxy.py and {REPO}/speedtest.py.
 """
 
 import contextlib
