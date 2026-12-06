@@ -145,13 +145,30 @@ def test_cleanup_removing_both_names_is_tolerated(dry: bool) -> None:
         ["docker", "rmi", VLLM.reference, VLLM.tag, "extra"],  # a stray argument
         ["docker", "rmi", VLLM.tag, VLLM.reference],  # the other order is not the package's form
         ["docker", "rmi", VLLM.reference, CYBENCH.tag],  # another image's tag
+        # the reference only: it untags the digest of an image the Bash tool pulled by its tag and leaves the image
+        # (review of Task 24, F1), where the oracle's `docker rmi <tag>` removes it
+        ["docker", "rmi", VLLM.reference],
     ],
-    ids=["other-digest", "stray-arg", "order", "other-tag"],
+    ids=["other-digest", "stray-arg", "order", "other-tag", "reference-only"],
 )
 def test_a_removal_that_is_not_the_pinned_form_is_reported(package: list[str]) -> None:
     bash, pkg = sides([["docker", "rmi", VLLM.tag]], [package])
 
     assert not compare.compare(bash, pkg, case=CLEANUP).ok
+
+
+def test_a_dry_removal_of_the_reference_only_is_reported() -> None:
+    bash, pkg = sides([], [], (f"+ docker rmi {VLLM.tag}\n", f"+ docker rmi {VLLM.reference}\n"))
+
+    assert not compare.compare(bash, pkg, case=CLEANUP).ok
+
+
+def test_the_reference_set_by_the_user_is_removed_by_that_name_on_both_sides() -> None:
+    # VLLM_IMAGE set to the pinned reference: the oracle removes that name, and so does the package (review of Task
+    # 24, F5), with nothing to map
+    bash, pkg = sides([["docker", "rmi", VLLM.reference]], [["docker", "rmi", VLLM.reference]])
+
+    assert compare.compare(bash, pkg, case=CLEANUP).ok
 
 
 def test_another_digest_in_a_pull_is_reported() -> None:

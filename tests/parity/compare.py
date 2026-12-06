@@ -128,7 +128,10 @@ class RevisionPin:
 @dataclass(frozen=True)
 class ImagePin:
     """`<repo>@sha256:<digest>` where the oracle names the tag it was read from; and cleanup's `docker rmi <reference>
-    <tag>` (both, so the image goes whichever reference it was pulled by) where the oracle's is `docker rmi <tag>`."""
+    <tag>` (both, so the image goes whichever reference it was pulled by) where the oracle's is `docker rmi <tag>`.
+    Inside `docker rmi` only that adjacent pair maps: a lone `<reference>` stays as it is (review of Task 24, F1), as
+    it untags only the digest of an image the Bash tool pulled by its tag, where the oracle's `<tag>` removes it, and
+    is what both remove when the user set the image to the pinned reference."""
 
     reference: str
     tag: str
@@ -138,8 +141,8 @@ class ImagePin:
         if argv[:2] == ["docker", "rmi"]:
             for index in range(2, len(argv) - 1):
                 if argv[index : index + 2] == [self.reference, self.tag]:
-                    argv = argv[:index] + argv[index + 1 :]
-                    break
+                    return argv[:index] + argv[index + 1 :]
+            return argv
         return [self.tag if word == self.reference else word for word in argv]
 
     def line(self, line: str) -> str:

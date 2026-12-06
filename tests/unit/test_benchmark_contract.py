@@ -220,7 +220,7 @@ def test_every_benchmark_adds_its_own_commands_to_the_command_line() -> None:
     assert built is not None
     [top] = [action for action in built._actions if isinstance(action, argparse._SubParsersAction)]
     core = ["list", "install", "start", "stop", "status"]
-    assert list(top.choices) == [*core, *names, "cleanup"]
+    assert list(top.choices) == [*core, *names, "cleanup", "pins"]
     assert names == ["aider", "cybench", "speed", "parity"]
     assert subcommands(Minimal) == {}  # nothing by default
 

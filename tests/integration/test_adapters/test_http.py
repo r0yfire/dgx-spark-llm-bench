@@ -1,18 +1,25 @@
-"""UrllibHttp against a local HTTP server: curl's statuses, no redirect, one deadline."""
+"""UrllibHttp against a local HTTP server: curl's statuses, no redirect, one deadline; HEAD; and https, against a
+local TLS server whose certificate a certificate authority made for the test signed (trusted by that test only)."""
 
 import contextlib
+import os
 import secrets
+import shutil
 import socket
+import ssl
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
+import spark_llm
 from spark_llm.adapters import UrllibHttp
-from spark_llm.ports import HttpResponse
+from spark_llm.ports import HttpHead, HttpResponse
 
 
 @dataclass
@@ -39,6 +46,9 @@ def server() -> Iterator[tuple[str, list[Seen]]]:
         def do_POST(self) -> None:
             self.answer()
 
+        def do_HEAD(self) -> None:
+            self.answer()
+
         def answer(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             seen.append(Seen(self.command, self.path, {k.lower(): v for k, v in self.headers.items()}, body))
@@ -56,6 +66,8 @@ def server() -> Iterator[tuple[str, list[Seen]]]:
             self.send_header("Content-Length", str(50 if self.path == "/trickle" else len(reply)))
             self.end_headers()
             with contextlib.suppress(OSError):
+                if self.command == "HEAD":
+                    return
                 if self.path != "/trickle":
                     self.wfile.write(reply)
                 for _ in range(50 if self.path == "/trickle" else 0):
@@ -243,3 +255,246 @@ def test_http_reset_before_any_status_is_status_zero(raw: Callable[[Callable[[so
     url = raw(lambda c: c.sendall(b"HTTP/1.1 2"))
 
     assert UrllibHttp().get(url, timeout=5) == HttpResponse(0, "")
+
+
+# ---------------------------------------------------------------- HEAD (pins check: a registry's manifests)
+
+
+def test_http_head_gives_the_status_and_the_headers(server: tuple[str, list[Seen]]) -> None:
+    url, seen = server
+
+    head = UrllibHttp().head(f"{url}/ok", headers={"Accept": "application/x-a, application/x-b"}, timeout=5)
+
+    assert head.status == 200
+    assert head.headers["content-length"] == "5"  # names in lower case
+    assert (seen[0].method, seen[0].headers["accept"]) == ("HEAD", "application/x-a, application/x-b")
+    assert UrllibHttp().head(f"http://127.0.0.1:{free_port()}/x", timeout=5) == HttpHead(0, {})
+
+
+def test_http_head_sends_the_key_and_refuses_a_bearer_value_in_headers(server: tuple[str, list[Seen]]) -> None:
+    url, seen = server
+    key = secrets.token_hex(16)
+
+    denied = UrllibHttp().head(f"{url}/denied", key=key, timeout=5)
+    assert denied.status == 401
+    sent = seen[0].headers["authorization"] == f"Bearer {key}"
+    assert sent
+    with pytest.raises(ValueError, match="key"):
+        UrllibHttp().head(f"{url}/ok", headers={"Authorization": "Bearer x"}, timeout=5)
+
+
+def test_http_head_joins_a_repeated_header(raw: Callable[[Callable[[socket.socket], None]], str]) -> None:
+    url = raw(lambda c: c.sendall(b"HTTP/1.1 401 No\r\nWWW-Authenticate: Bearer a=1\r\nwww-authenticate: Basic b=2\r\n"
+                                  b"Content-Length: 0\r\n\r\n"))  # fmt: skip
+
+    assert UrllibHttp().head(url, timeout=5) == HttpHead(401, {"www-authenticate": "Bearer a=1, Basic b=2",
+                                                               "content-length": "0"})  # fmt: skip
+
+
+def test_http_names_the_program_it_is(server: tuple[str, list[Seen]]) -> None:
+    # GitHub's API refuses a request without a User-Agent; it names the program, nothing about the user
+    url, seen = server
+
+    UrllibHttp().get(f"{url}/ok", timeout=5)
+
+    assert seen[0].headers["user-agent"] == f"spark-llm/{spark_llm.__version__}"
+
+
+# ---------------------------------------------------------------- https (pins check: the public sources)
+
+
+@dataclass(frozen=True)
+class Tls:
+    """A certificate authority made for one test, in its temporary folder, and a certificate it signed for 127.0.0.1:
+    trusted by that test only (`UrllibHttp(cafile=ca)`), never by the machine."""
+
+    ca: Path
+    cert: Path
+    key: Path
+
+
+@pytest.fixture
+def tls(tmp_path: Path) -> Tls:
+    openssl = shutil.which("openssl")
+    assert openssl is not None, "the https tests make their certificates with openssl"
+    folder = tmp_path / "tls"
+    folder.mkdir()
+    # Configuration files of the test's own (not the machine's openssl.cnf), with the extensions the default
+    # context's strict checks want (VERIFY_X509_STRICT): an authority that may sign, a leaf for 127.0.0.1 only
+    (folder / "ca.cnf").write_text(
+        "[req]\ndistinguished_name = dn\nx509_extensions = ext\nprompt = no\n[dn]\nCN = pins test CA\n"
+        "[ext]\nbasicConstraints = critical, CA:TRUE\nkeyUsage = critical, keyCertSign, cRLSign\n"
+        "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always\n"
+    )
+    (folder / "leaf.cnf").write_text("[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = 127.0.0.1\n")
+    (folder / "leaf.ext").write_text(
+        "subjectAltName = IP:127.0.0.1\nbasicConstraints = critical, CA:FALSE\n"
+        "keyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\n"
+        "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid\n"
+    )
+    key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
+    for argv in (
+        [openssl, "req", "-x509", "-config", "ca.cnf", *key, "-keyout", "ca.key", "-out", "ca.pem", "-days", "1"],
+        [openssl, "req", "-new", "-config", "leaf.cnf", *key, "-keyout", "leaf.key", "-out", "leaf.csr"],
+        [openssl, "x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-set_serial", "2",
+         "-days", "1", "-extfile", "leaf.ext", "-out", "leaf.pem"],
+    ):  # fmt: skip
+        subprocess.run(argv, cwd=folder, check=True, capture_output=True, env={"PATH": os.environ["PATH"]})
+    return Tls(folder / "ca.pem", folder / "leaf.pem", folder / "leaf.key")
+
+
+@pytest.fixture
+def tls_server(server: tuple[str, list[Seen]], tls: Tls) -> Iterator[tuple[str, list[Seen]]]:
+    """The same handler as `server`, behind TLS on 127.0.0.1."""
+    _, seen = server
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain(tls.cert, tls.key)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    listener.settimeout(0.1)  # Linux wakes no accept() when its socket is closed: the loop looks at `stop` instead
+    stop = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def start(target: Callable[..., None], *args: object) -> None:
+        thread = threading.Thread(target=target, args=args, daemon=True)
+        threads.append(thread)
+        thread.start()
+
+    def accept() -> None:
+        while not stop.is_set():
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            connection.settimeout(None)
+            start(relay, connection)
+
+    def copy(source: socket.socket, target: socket.socket) -> None:
+        # to the end of what `source` sends, then the end of `target`'s writing: the other side sees it at once
+        with contextlib.suppress(OSError):
+            while chunk := source.recv(65536):
+                target.sendall(chunk)
+        with contextlib.suppress(OSError):
+            target.shutdown(socket.SHUT_WR)
+
+    def relay(connection: socket.socket) -> None:
+        # TLS terminated here, the bytes passed to the plain server and back, each way as they come: one handler for
+        # both schemes. The client closing ends the plain connection, so no thread outlives its test.
+        with contextlib.suppress(OSError), connection, context.wrap_socket(connection, server_side=True) as secure:
+            port = int(server[0].rsplit(":", 1)[1])
+            with socket.create_connection(("127.0.0.1", port)) as plain:
+                plain.settimeout(10)
+                secure.settimeout(10)
+                start(copy, secure, plain)
+                copy(plain, secure)
+
+    start(accept)
+    yield f"https://127.0.0.1:{listener.getsockname()[1]}", seen
+    stop.set()
+    for thread in threads:
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "a thread of the TLS server outlived its test"
+    listener.close()
+
+
+def test_https_gets_and_posts_when_the_certificate_is_trusted(tls_server: tuple[str, list[Seen]], tls: Tls) -> None:
+    url, seen = tls_server
+    http = UrllibHttp(cafile=tls.ca)
+
+    assert http.get(f"{url}/ok", timeout=5) == HttpResponse(200, "hello")
+    assert http.post_json(f"{url}/error", "{}", timeout=5) == HttpResponse(500, "boom")
+    assert http.head(f"{url}/ok", timeout=5).status == 200
+    assert [(s.method, s.path) for s in seen] == [("GET", "/ok"), ("POST", "/error"), ("HEAD", "/ok")]
+
+
+def test_https_refuses_a_certificate_it_does_not_trust(tls_server: tuple[str, list[Seen]]) -> None:
+    # The default context verifies: the test's own authority is not one the machine trusts, so nothing is sent
+    url, seen = tls_server
+
+    assert UrllibHttp().get(f"{url}/ok", timeout=5) == HttpResponse(0, "")
+    refused = UrllibHttp().head(f"{url}/ok", key=secrets.token_hex(8), timeout=5)
+    assert refused == HttpHead(0, {})
+    assert seen == []
+
+
+def test_https_checks_the_name_the_certificate_is_for(tls_server: tuple[str, list[Seen]], tls: Tls) -> None:
+    # Signed for 127.0.0.1 only: the same server reached as localhost is refused
+    url, seen = tls_server
+
+    assert UrllibHttp(cafile=tls.ca).get(url.replace("127.0.0.1", "localhost") + "/ok", timeout=5).status == 0
+    assert seen == []
+
+
+def test_https_timeout_bounds_the_whole_request(tls: Tls, raw_tls: Callable[..., str]) -> None:
+    # The deadline of the http:// path, through TLS: a body that trickles stops at the deadline
+    url = raw_tls(b"x" * 50, 0.1, at_once=b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n")
+    started = time.monotonic()
+
+    response = UrllibHttp(cafile=tls.ca).get(f"{url}/v1/models", timeout=1)
+
+    assert time.monotonic() - started < 2
+    assert response.status == 200 and response.incomplete
+    assert 0 < len(response.body) < 50
+
+
+def test_https_timeout_bounds_a_handshake_that_never_ends(tls: Tls) -> None:
+    # A server that accepts the connection and never answers the TLS hello: status 0 at the deadline
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    try:
+        started = time.monotonic()
+        response = UrllibHttp(cafile=tls.ca).get(f"https://127.0.0.1:{listener.getsockname()[1]}/", timeout=1)
+        assert time.monotonic() - started < 2
+        assert response == HttpResponse(0, "")
+    finally:
+        listener.close()
+
+
+def test_https_timeout_bounds_headers_that_trickle(tls: Tls, raw_tls: Callable[..., str]) -> None:
+    url = raw_tls(b"HTTP/1.1 200 OK\r\nX-Slow: " + b"x" * 60 + b"\r\nContent-Length: 0\r\n\r\n", 0.1)
+    started = time.monotonic()
+
+    assert UrllibHttp(cafile=tls.ca).head(url, timeout=1) == HttpHead(0, {})
+    assert time.monotonic() - started < 1.5
+
+
+@pytest.fixture
+def raw_tls(tls: Tls) -> Iterator[Callable[..., str]]:
+    """A one-shot TLS server on 127.0.0.1 that answers a request with `at_once`, then `data` one byte every `gap`
+    seconds."""
+    listeners: list[socket.socket] = []
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain(tls.cert, tls.key)
+
+    threads: list[threading.Thread] = []
+
+    def serve(data: bytes, gap: float, *, at_once: bytes = b"") -> str:
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listeners.append(listener)
+
+        def accept() -> None:
+            with contextlib.suppress(OSError):
+                connection, _ = listener.accept()
+                with connection, context.wrap_socket(connection, server_side=True) as secure:
+                    secure.recv(65536)
+                    secure.sendall(at_once)
+                    for byte in data:
+                        secure.sendall(bytes([byte]))
+                        time.sleep(gap)
+
+        threads.append(threading.Thread(target=accept, daemon=True))
+        threads[-1].start()
+        return f"https://127.0.0.1:{listener.getsockname()[1]}"
+
+    yield serve
+    for thread in threads:  # each accepted its one connection; the client gone, its next write fails
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "a thread of the TLS server outlived its test"
+    for listener in listeners:
+        listener.close()

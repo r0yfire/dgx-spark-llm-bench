@@ -23,6 +23,9 @@ engine_version = "0.1.59"
 package_sha256 = "55f2607d4dc06311aafe335e8b84664c8eecc93376d8a1b59c806f298017749c"
 releases = "https://github.com/Niko1221/Strata/releases/download"
 
+[tracks]  # what `spark-llm pins check` follows: the release is held (it reports what upstream has, never "outdated")
+tag = "held: v0.2.13 is the last Strata release that runs DeepSeek-V4.1-Flash (on its own engine, strata-dsv41)"
+
 [paths]  # under the state folder
 folder = "strata-dsv41"
 source = "strata-dsv41/strata-0.2.13"  # the release's checkout

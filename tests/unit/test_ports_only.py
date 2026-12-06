@@ -151,6 +151,12 @@ ALLOWED = (
         "the machine",
     ),
     Allowed(
+        "pins.py",
+        frozenset({"urllib"}),
+        "urllib.parse only (quote, urlencode): pins check builds the URLs it asks; every request goes through the "
+        "Http port",
+    ),
+    Allowed(
         "settings.py",
         frozenset({"os.getcwd"}),
         "a relative SPARK_LLM_HOME is taken from the current folder once, as the script's relative BASE is",

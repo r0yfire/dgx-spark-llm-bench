@@ -557,11 +557,12 @@ tool patched too) name `<repo>@sha256:<digest>`. Cleanup removes such an image b
 <repo>@sha256:<digest> <tag>`, quiet and its failure ignored as the oracle's `run -qq docker rmi <tag> || true`: \
 Docker removes an image only once no tag references it (`docker rmi` of the digest alone would only untag the \
 digest of an image the Bash tool pulled by its tag), and an image the package pulled by digest has no tag (Docker's \
-docs, `docker image rm`). VLLM_IMAGE or LLAMA_IMAGE set to anything else is used as given, as by the oracle. \
+docs, `docker image rm`). VLLM_IMAGE or LLAMA_IMAGE set to anything else, the pinned reference included, is used as \
+given, as by the oracle, and cleanup removes it by that name alone (review of Task 24, F5). \
 Tolerated: on the package's side, in an install, a start, a cleanup or a Cybench setup only (whose dry run stops \
 before the patch and the pull, so it names no image), each exact pinned reference named where the oracle names its tag (argv, output lines, .active.json, run_task.sh; a run_task.sh change \
 that is then no change is dropped), and cleanup's `<reference> <tag>` where the oracle's is `<tag>`; another digest, \
-or a stray argument, is reported."""
+a stray argument, or a `docker rmi` of the reference alone (review of Task 24, F1), is reported."""
 [difference.tolerates]
 side = "package"
 actions = ["install", "start", "cleanup", "cybench-setup"]

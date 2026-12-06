@@ -6,12 +6,19 @@ from; every file of a folder agreed), the Cybench checkout's `git rev-parse HEAD
 of the images the Bash tool pulls by tag, and the installed Hugging Face CLI's and ninja's versions.
 """
 
+import dataclasses
+import json
 import re
+from collections.abc import Mapping
+from pathlib import Path
 
 import pytest
 
+from spark_llm.core.downloads import HF_CLI_PACKAGE
 from spark_llm.core.engine import dflash2_drafter
+from spark_llm.engines.polystrata.engine import NINJA_PACKAGE
 from spark_llm.registry import Registry
+from tests.parity import world
 from tests.unit.machine import machine, registry
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -21,6 +28,9 @@ VERSION = re.compile(r"[0-9]+(\.[0-9]+)+")
 # Images made here, not downloaded: each built from a pinned checkout whose commit its tag names (vllm-flash's from
 # blazux's recipe at recipe_ref, on a base pinned by digest; Aider's benchmark image from aider_ref).
 BUILT = {("vllm-flash", "built_prefix"), ("aider", "bench")}
+# The tools the code installs from PyPI (the Hugging Face CLI into the state folder's venv, ninja into PolyStrata's):
+# each needs its tools.toml version, or it installs the latest
+INSTALLED_TOOLS = frozenset({HF_CLI_PACKAGE, NINJA_PACKAGE})
 
 
 def unpinned(reg: Registry) -> list[str]:
@@ -45,7 +55,8 @@ def unpinned(reg: Registry) -> list[str]:
                 found.append(f"{owner}: pins.{key} {value} is not a commit")
             if key.endswith("sha256") and not SHA256.fullmatch(value):
                 found.append(f"{owner}: pins.{key} {value} is not a SHA-256")
-            if key.endswith("repo") and not any(k.endswith(("ref", "commit")) for k in spec.pins):
+            prefix = key.removesuffix("repo")  # aider_repo with aider_ref, recipe_repo with recipe_ref, repo with ref
+            if key.endswith("repo") and not any(f"{prefix}{end}" in spec.pins for end in ("ref", "commit")):
                 found.append(f"{owner}: pins.{key} {value} at no commit")
             if key == "releases" and not any(k.endswith("sha256") for k in spec.pins):
                 found.append(f"{owner}: pins.releases {value} with no SHA-256")
@@ -59,6 +70,8 @@ def unpinned(reg: Registry) -> list[str]:
             ref = setting.name.removesuffix("_REPO") + "_REF"
             if setting.name.endswith("_REPO") and setting.revision is None and ref not in reg.settings:
                 found.append(f"{owner}: {setting.name} {setting.default} at no revision or commit")
+    for package in sorted(INSTALLED_TOOLS - set(reg.tools)):
+        found.append(f"tools.toml: {package} at no version (none)")
     for package, version in reg.tools.items():
         if not VERSION.fullmatch(version):
             found.append(f"tools.toml: {package} at no version ({version!r})")
@@ -67,6 +80,72 @@ def unpinned(reg: Registry) -> list[str]:
 
 def test_every_download_is_pinned() -> None:
     assert unpinned(registry()) == []
+
+
+def with_pins(reg: Registry, owner: str, pins: dict[str, str]) -> Registry:
+    """`reg` with the benchmark `owner`'s [pins] replaced by `pins`."""
+    spec = reg.benchmarks[owner].model_copy(update={"pins": pins})
+    return dataclasses.replace(reg, benchmarks={**reg.benchmarks, owner: spec})
+
+
+def test_a_repo_needs_its_own_commit_not_another_repos() -> None:
+    # review of Task 24, F2: aider clones two repos; each pairs with the ref of its own prefix
+    reg = registry()
+    aider = dict(reg.benchmarks["aider"].pins)
+    extra = with_pins(reg, "aider", {**aider, "extra_repo": "https://example.invalid/x.git"})
+    without = with_pins(reg, "aider", {k: v for k, v in aider.items() if k != "polyglot_ref"})
+
+    assert unpinned(extra) == ["aider: pins.extra_repo https://example.invalid/x.git at no commit"]
+    assert unpinned(without) == [f"aider: pins.polyglot_repo {aider['polyglot_repo']} at no commit"]
+
+
+@pytest.mark.parametrize("tool", sorted(INSTALLED_TOOLS))
+def test_every_tool_the_code_installs_is_pinned(tool: str) -> None:
+    # review of Task 24, F6: a tool the code installs from PyPI with no tools.toml key would install its latest
+    reg = registry()
+    less = dataclasses.replace(reg, tools={name: v for name, v in reg.tools.items() if name != tool})
+
+    assert unpinned(less) == [f"tools.toml: {tool} at no version (none)"]
+
+
+# ---------------------------------------------------------------- the parity world's image IDs (Task 24, concern 3)
+
+SPARK_ANSWERS = Path(__file__).resolve().parents[1] / "parity" / "scenarios" / "spark" / "answers.jsonl"
+
+
+def recorded_id_tags() -> set[str]:
+    """The tags whose image ID (`docker image inspect -f {{.Id}} <tag>`) the recorded Spark answers."""
+    asked = [json.loads(line)["argv"] for line in SPARK_ANSWERS.read_text().splitlines() if line.strip()]
+    return {argv[-1] for argv in asked if argv[:5] == ["docker", "image", "inspect", "-f", "{{.Id}}"]}
+
+
+def image_id_gaps(reg: Registry, ids: Mapping[str, str], recorded: set[str]) -> list[str]:
+    """Where tests/parity/world.py's PINNED_IMAGE_IDS and the image pins disagree: a pin whose tag the recorded Spark
+    answers needs the image ID its digest had (read on the Spark), and an ID names a declared pin."""
+    pinned = {pin.reference for pin in reg.image_pins() if pin.tag in recorded}
+    return [f"{ref}: pinned, its image ID not read (PINNED_IMAGE_IDS)" for ref in sorted(pinned - set(ids))] + [
+        f"{ref}: in PINNED_IMAGE_IDS, not a pin whose tag the recording answers" for ref in sorted(set(ids) - pinned)
+    ]
+
+
+def test_the_parity_worlds_image_ids_follow_the_image_pins() -> None:
+    # Bumping an image pin means reading the new image's ID for the parity world (`spark-llm pins check --help`)
+    assert image_id_gaps(registry(), world.PINNED_IMAGE_IDS, recorded_id_tags()) == []
+
+
+def test_a_bumped_image_pin_without_its_image_id_is_found() -> None:
+    reg = registry()
+    vllm = reg.engines["vllm"]
+    bumped_ref = reg.setting("VLLM_IMAGE").default.rsplit(":", 1)[0] + ":" + "1" * 64
+    env = [s.model_copy(update={"default": bumped_ref}) if s.name == "VLLM_IMAGE" else s for s in vllm.env]
+    bumped = dataclasses.replace(reg, engines={**reg.engines, "vllm": vllm.model_copy(update={"env": env})})
+
+    gaps = image_id_gaps(bumped, world.PINNED_IMAGE_IDS, recorded_id_tags())
+
+    assert gaps == [
+        f"{bumped_ref}: pinned, its image ID not read (PINNED_IMAGE_IDS)",
+        f"{reg.setting('VLLM_IMAGE').default}: in PINNED_IMAGE_IDS, not a pin whose tag the recording answers",
+    ]
 
 
 # What Task 24 read on the Spark, for what the Bash tool downloads unpinned (its MODELS rows without @revision, the
@@ -113,9 +192,15 @@ def test_what_floated_is_pinned_to_what_the_spark_holds() -> None:
 def test_an_image_pinned_by_digest_names_its_tag() -> None:
     reg = registry()
     for reference, tag in SPARK_IMAGES.values():
-        assert reg.image_tag(reference) == tag
-    assert reg.image_tag("cybench/cybench:latest") is None  # a tag is not a pinned reference
-    assert reg.image_tag("lmsysorg/sglang@sha256:" + "0" * 64) is None  # nor is an image it does not declare
+        assert reg.image_tag(reference, {}) == tag
+    assert reg.image_tag("cybench/cybench:latest", {}) is None  # a tag is not a pinned reference
+    assert reg.image_tag("lmsysorg/sglang@sha256:" + "0" * 64, {}) is None  # nor is an image it does not declare
+    # a setting the user set, even to the pinned reference, is used as given: no tag (review of Task 24, F5)
+    vllm, _ = SPARK_IMAGES[("vllm", "VLLM_IMAGE")]
+    assert reg.image_tag(vllm, {"VLLM_IMAGE": vllm}) is None
+    assert reg.image_tag(vllm, {"VLLM_IMAGE": ""}) == SPARK_IMAGES[("vllm", "VLLM_IMAGE")][1]  # empty: the default
+    cybench, tag = SPARK_IMAGES[("cybench", "agent")]
+    assert reg.image_tag(cybench, {"agent": "x", "VLLM_IMAGE": vllm}) == tag  # an `images` entry is no setting
 
 
 @pytest.mark.parametrize(

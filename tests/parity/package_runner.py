@@ -41,7 +41,7 @@ import signal
 import socket
 import sys
 import traceback
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -50,7 +50,7 @@ from spark_llm import cli
 from spark_llm.adapters import LinuxProcesses, LocalFiles, SubprocessCommands, TerminalConsole
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed, SparkLlmError
-from spark_llm.ports import CommandResult, FileLock, HttpResponse, Quiet
+from spark_llm.ports import CommandResult, FileLock, HttpHead, HttpResponse, Quiet
 from spark_llm.settings import Settings
 from tests.parity import harness, materialize, trace, world
 from tests.parity import scenario as scenarios
@@ -58,8 +58,6 @@ from tests.parity.stubs import helpers
 from tests.parity.trace import HarnessError, Result
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from tests.parity.cases import Case
 
 PACKAGE_REPO = Path(__file__).resolve().parents[2]
@@ -307,6 +305,15 @@ class WorldHttp:
 
     def get(self, url: str, *, key: str | None = None, timeout: float) -> HttpResponse:
         return self._request("GET", url, key, "", timeout)
+
+    def head(
+        self, url: str, *, key: str | None = None, headers: Mapping[str, str] | None = None, timeout: float
+    ) -> HttpHead:
+        """Recorded as a GET is (`pins check` asks a registry's manifests; no case runs it, so the world answers
+        none: status 0, an unanswered call). The world's answers have no headers."""
+        if headers and any(name.lower() == "authorization" for name in headers):
+            raise ValueError("a bearer value goes in `key`, never in `headers`")
+        return HttpHead(self._request("HEAD", url, key, "", timeout).status, {})
 
     def post_json(
         self,

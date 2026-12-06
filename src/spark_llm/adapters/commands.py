@@ -122,7 +122,9 @@ def _in_its_own_group(process: subprocess.Popen[bytes]) -> bool:
         return False
 
 
-def _settle(process: subprocess.Popen[bytes], *, own_group: bool, deadline: float | None) -> None:
+def _settle(
+    process: subprocess.Popen[bytes], *, own_group: bool, deadline: float | None, terminated_at: float | None = None
+) -> None:
     """Ctrl-C reached the run while `process` ran: let the program finish handling it, as bash waits for its
     foreground program (`run`, spark-llm.sh 193-197), so an interrupted `hf download` or `docker` cleans up; the
     caller then raises the KeyboardInterrupt on. The terminal's Ctrl-C reaches every process of the foreground group:
@@ -132,7 +134,9 @@ def _settle(process: subprocess.Popen[bytes], *, own_group: bool, deadline: floa
     one, timeout(1) itself) never got it, so the SIGINT is sent to that group, now and on every later Ctrl-C, and a
     timed query's program still ends at `deadline` as a timed query does (a run has none: timeout(1) keeps its own).
     Meanwhile its stdin is closed and its output read and dropped (a query's result is never used once
-    interrupted), so it never blocks on a full pipe. Further Ctrl-Cs only wait on, as bash's do."""
+    interrupted), so it never blocks on a full pipe. Further Ctrl-Cs only wait on, as bash's do. `terminated_at`: when
+    a timed query's program already got its SIGTERM (a Ctrl-C inside _time_out's kill grace), so its SIGKILL still
+    comes KILL_AFTER seconds after that, as `timeout -k` keeps its alarm through a Ctrl-C (review of Task 11, F3)."""
     if own_group:
         _signal_group(process, signal.SIGINT)
     if process.stdin is not None:
@@ -140,7 +144,6 @@ def _settle(process: subprocess.Popen[bytes], *, own_group: bool, deadline: floa
             process.stdin.close()
     streams = (process.stdout, process.stderr)
     readers = [stream.fileno() for stream in streams if stream is not None and not stream.closed]
-    terminated_at: float | None = None
     while True:
         try:
             if process.poll() is not None:
@@ -280,7 +283,12 @@ class SubprocessCommands:
                 try:
                     stdout, stderr = process.communicate(None if input is None else input.encode(), timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    status, stdout, stderr = _time_out(process)
+                    terminated_at = time.monotonic()  # _time_out's SIGTERM, now
+                    try:
+                        status, stdout, stderr = _time_out(process)
+                    except KeyboardInterrupt:  # inside the kill grace: the SIGKILL still comes, as timeout -k's
+                        _settle(process, own_group=True, deadline=deadline, terminated_at=terminated_at)
+                        raise
                     return result(status, _text(stdout), _text(stderr))
                 except KeyboardInterrupt:
                     _settle(process, own_group=timeout is not None, deadline=deadline)

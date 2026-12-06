@@ -65,7 +65,7 @@ def test_help_and_version_need_no_state_folder(argv: list[str], capsys: pytest.C
         (
             ["nope"],
             "argument COMMAND: invalid choice: 'nope' (choose from 'list', 'install', 'start', 'stop', "
-            "'status', 'aider', 'cybench', 'speed', 'parity', 'cleanup')",  # the benchmarks' in registry order
+            "'status', 'aider', 'cybench', 'speed', 'parity', 'cleanup', 'pins')",  # the benchmarks' in registry order
         ),
     ],
 )
@@ -198,6 +198,27 @@ def test_every_commands_wrapper_takes_the_ports_whole_signature() -> None:
         for method in ("query", "run", "describe", "which"):
             assert inspect.signature(getattr(wrapper, method)) == inspect.signature(getattr(Commands, method)), (
                 wrapper,
+                method,
+            )
+
+
+def test_every_http_has_every_method_of_the_port_with_its_signature() -> None:
+    # The port's methods, read from the port (a method added there, as head was for pins check, fails here until each
+    # implementation has it): the real adapter, the unit tests' fake and the parity harness's WorldHttp (ruling R25-6)
+    import inspect
+
+    from spark_llm.adapters import UrllibHttp
+    from spark_llm.ports import Http
+    from tests.fakes import FakeHttp
+    from tests.parity.package_runner import WorldHttp
+
+    methods = [name for name, value in vars(Http).items() if inspect.isfunction(value) and not name.startswith("_")]
+    assert {"get", "head", "post_json"} <= set(methods)
+    for implementation in (UrllibHttp, FakeHttp, WorldHttp):
+        for method in methods:
+            assert hasattr(implementation, method), (implementation, method)
+            assert inspect.signature(getattr(implementation, method)) == inspect.signature(getattr(Http, method)), (
+                implementation,
                 method,
             )
 

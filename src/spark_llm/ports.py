@@ -11,7 +11,7 @@ import fnmatch
 import locale
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -49,6 +49,16 @@ class HttpResponse:
     status: int
     body: str
     incomplete: bool = False
+
+
+@dataclass(frozen=True)
+class HttpHead:
+    """What a HEAD request got: the status (0: no response at all, as HttpResponse's) and the response's headers, each
+    name in lower case and a header the response repeats as its values joined with `, ` (WWW-Authenticate's
+    challenges). A HEAD response has no body."""
+
+    status: int
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 class Commands(Protocol):
@@ -428,12 +438,21 @@ class Processes(Protocol):
 
 
 class Http(Protocol):
-    """HTTP requests, mostly to the local server. `key`, when given, is sent as `Authorization: Bearer <key>` and
-    never printed or logged. It is the only way a bearer value is sent: the auth check's wrong-key probe passes its
-    wrong key (spark-llm.sh's `spark-llm-probe-wrong-key`) as `key`, and `headers` holding Authorization is a
-    ValueError. Never raises: any status comes back as it is, and no response at all is status 0."""
+    """HTTP requests: to the local server (http://), and from `pins check` to the public sources (https://, the
+    certificate verified). `key`, when given, is sent as `Authorization: Bearer <key>` and never printed or logged. It
+    is the only way a bearer value is sent: the auth check's wrong-key probe passes its wrong key (spark-llm.sh's
+    `spark-llm-probe-wrong-key`) as `key`, and `headers` holding Authorization is a ValueError. No redirect is
+    followed, so a key goes only to the URL it is given with. Never raises: any status comes back as it is, and no
+    response at all is status 0."""
 
     def get(self, url: str, *, key: str | None = None, timeout: float) -> HttpResponse: ...
+
+    def head(
+        self, url: str, *, key: str | None = None, headers: Mapping[str, str] | None = None, timeout: float
+    ) -> HttpHead:
+        """HEAD `url` with any `headers` (a registry's `Accept`): the status and the response's headers (pins check
+        reads a manifest's `Docker-Content-Digest` and a registry's `WWW-Authenticate` challenge)."""
+        ...
 
     def post_json(
         self,

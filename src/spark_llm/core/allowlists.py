@@ -44,10 +44,28 @@ NATIVE = AllowList(
 # vf_env_keep: what a recipe's own start script (blazux's serve.sh, myllmbox's run.sh) gets.
 RECIPE = AllowList(names=_SHELL, prefixes=("LC_", "DOCKER_"))
 
+# What `pins check`'s `git ls-remote` gets (not the oracle's: a lookup of the package's own): the shell's, the proxy
+# and certificate settings a network may need, and nothing else (no HF_TOKEN, no cloud key). lookup_env adds what makes
+# the lookup anonymous, as pins check's HTTP requests are: no git configuration of the user's or the system's (so no
+# credential helper and no `insteadOf` turning the URL into an ssh one) and no prompt, so a repository that asks for
+# credentials fails at once.
+LOOKUP = AllowList(
+    names=_SHELL
+    | {"http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"}
+    | {"SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"},
+    prefixes=("LC_",),
+)
+
 
 def native_env(source: Mapping[str, str], **extra: str) -> Environment:
     """A native server's environment: `source` reduced to NATIVE, plus `extra` (its key variable, its settings)."""
     return NATIVE.apply(source, **extra)
+
+
+def lookup_env(source: Mapping[str, str]) -> Environment:
+    """`git ls-remote`'s environment for pins check: `source` reduced to LOOKUP, reading no git configuration (the
+    global one is /dev/null, the system one skipped) and never prompting."""
+    return LOOKUP.apply(source, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
 
 
 def recipe_env(source: Mapping[str, str], **extra: str) -> Environment:

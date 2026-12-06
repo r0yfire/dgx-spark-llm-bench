@@ -216,6 +216,29 @@ def test_the_image_pin_reaches_a_checkout_the_bash_tool_patched(tmp_path: Path) 
     assert tree(root) == once
 
 
+def test_a_bumped_image_pin_replaces_the_one_an_earlier_setup_wrote(tmp_path: Path) -> None:
+    # review of Task 24, F3: after a bump of benchmark.toml's [images] agent (pins check, then a manual edit), a
+    # checkout an earlier setup pinned names the old digest of the same repo; the new one replaces it
+    root = checkout(tmp_path, "bumped")
+    patch.pin_image(LocalFiles(), root, TAG, PINNED)
+    bumped = PINNED.rsplit(":", 1)[0] + ":" + "1" * 64
+
+    patch.pin_image(LocalFiles(), root, TAG, bumped)
+
+    script = (root / "run_task.sh").read_text()
+    assert f'image_name="{bumped}"\n' in script and PINNED not in script and TAG not in script
+    assert script.count("image_name=") == 1
+
+
+def test_the_image_pin_fails_on_another_repos_digest(tmp_path: Path) -> None:
+    root = checkout(tmp_path, "other-digest")
+    script = root / "run_task.sh"
+    script.write_text(script.read_text().replace(f'image_name="{TAG}"', f'image_name="other/image@sha256:{"2" * 64}"'))
+
+    with pytest.raises(patch.PatchFailed):
+        patch.pin_image(LocalFiles(), root, TAG, PINNED)
+
+
 def test_the_image_pin_fails_as_the_patch_does_on_a_script_with_neither_image(tmp_path: Path) -> None:
     root = checkout(tmp_path, "other")
     script = root / "run_task.sh"

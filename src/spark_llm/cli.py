@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import NoReturn
 
-from spark_llm import __version__, app
+from spark_llm import __version__, app, pins
 from spark_llm.adapters import (
     DryRunCommands,
     DryRunFiles,
@@ -123,6 +123,25 @@ def build_parser() -> argparse.ArgumentParser:
     cleanup = commands.add_parser("cleanup", help="stop servers, remove images, weights, or everything")
     cleanup.add_argument("level", metavar="LEVEL", nargs="?", help="stop, containers, weights or all")
     cleanup.set_defaults(handler=_cleanup)
+    pinned = commands.add_parser("pins", help="the pinned downloads (model revisions, images, commits, versions)")
+    pin_commands = pinned.add_subparsers(dest="pins_command", metavar="COMMAND", required=True)
+    pin_commands.add_parser(
+        "check",
+        help="report, for every pin, whether upstream has something newer (exit 1 when anything is outdated)",
+        description=(
+            "For every pin in the model, engine and benchmark files and tools.toml, ask upstream what it follows "
+            "holds now (the Hugging Face revision API, with HF_TOKEN when set; image registries; git ls-remote; "
+            "GitHub releases; PyPI) and print one line per pin, current, outdated with the newer value, held (its "
+            "file says it must not move: what upstream has and why), or unknown, then the counts of each kind. It "
+            "only reads: no GPU, no Docker, no state folder. Exit status 1 when anything is outdated (a held pin "
+            "never is)."
+        ),
+        epilog=(
+            "Bumping a pin stays a manual edit, followed by the checks for that build. An image pin bumped needs its "
+            "new image ID for the parity tests too: tests/parity/world.py PINNED_IMAGE_IDS, from `docker image "
+            "inspect -f '{{.Id}}'` of the new reference on the Spark (tests/unit/test_pins.py fails until they agree)."
+        ),
+    ).set_defaults(handler=_pins_check)
     return parser
 
 
@@ -204,6 +223,17 @@ def _cleanup(args: argparse.Namespace) -> int:
     # Never takes the lock either: an explicit, confirmed action of the user's (core.lock says why).
     ctx, _ = _context(args)
     return app.lifecycle(ctx).cleanup(args.level)
+
+
+def _pins_check(args: argparse.Namespace) -> int:
+    # Only reads, from the public sources: no lock, no state folder (its path is named, never read or made), and the
+    # same under --dry-run (its lookups are queries).
+    settings = Settings.from_env(args.env, yes=args.yes, dry_run=args.dry_run)
+    ports = for_run(settings, args.ports(settings))
+    statuses = pins.check(pins.collect(Registry.load()), ports.http, ports.commands, settings.env)
+    for line in pins.report(statuses):
+        ports.console.info(line)
+    return pins.exit_status(statuses)
 
 
 def _dispatch(args: argparse.Namespace) -> int:

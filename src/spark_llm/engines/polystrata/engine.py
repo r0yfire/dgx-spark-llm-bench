@@ -37,6 +37,7 @@ BUILD_LOG = "polystrata-build.log"
 BUILD_DIR = "build-poly-spark"  # strata-poly's build tree, in the checkout
 TOOLKIT_NVCC = Path("/usr/local/cuda/bin/nvcc")  # the CUDA toolkit's own, before the one on PATH
 PACK_STAMP = ".spark-llm-pack"
+NINJA_PACKAGE = "ninja"  # installed into its venv from PyPI, at tools.toml's version of this name
 NO_SHARD = "<first GGUF shard>"  # ps_strata_json's stand-in for a shard that is not downloaded yet
 # what a build of the Strata engine carries
 STRATA_NEEDS = ("set_name", "ple_shard", "drafter_set", "drafter_file", "drafter_title")
@@ -341,9 +342,9 @@ class PolyStrata(SingleNativeServer):
             ctx.console.say("Creating PolyStrata's Python environment")
             make_venv(ctx, self.terminal / ".venv")
         requirements = str(self.terminal / "requirements.txt")
-        ninja = ctx.registry.tools.get("ninja", "")  # pinned to the Spark's version (tools.toml); the oracle's floats
+        ninja = ctx.registry.tools.get(NINJA_PACKAGE, "")  # pinned to the Spark's version; the oracle's floats
         ctx.cmd.run([str(self.pip), "install", "-q", "--disable-pip-version-check", "-r", requirements,
-                     f"ninja=={ninja}" if ninja else "ninja"])  # fmt: skip
+                     f"{NINJA_PACKAGE}=={ninja}" if ninja else NINJA_PACKAGE])  # fmt: skip
         if self.is_strata(build):
             self._install_strata(build)
         else:

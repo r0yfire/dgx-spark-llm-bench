@@ -11,6 +11,9 @@ auth = "proxy"
 [images]
 server = "lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de"
 
+[tracks]  # the tag that digest is the index of: `spark-llm pins check` reports when it names another
+server = "lmsysorg/sglang:inkling-2-mini"
+
 [paths]  # under the state folder
 proxy_pid_file = ".sglang-proxy.pid"
 

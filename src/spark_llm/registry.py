@@ -38,6 +38,7 @@ class ImagePin:
     key: tuple[str, str]
     reference: str  # `<repo>@sha256:<digest>`
     tag: str  # `<repo>:<tag>`
+    setting: str | None = None  # the setting whose default it is; None for an `images` entry
 
 
 class RegistryError(SparkLlmError):
@@ -141,13 +142,20 @@ class Registry:
         for owner, spec in owners:
             defaults = {setting.name: setting.default for setting in spec.env}
             for name, tag in spec.image_tags.items():
-                found.append(ImagePin((owner, name), spec.images.get(name, defaults.get(name, "")), tag))
+                setting = None if name in spec.images else name
+                found.append(ImagePin((owner, name), spec.images.get(name, defaults.get(name, "")), tag, setting))
         return found
 
-    def image_tag(self, image: str) -> str | None:
-        """The tag the image pinned by digest `image` was read from, None for any other image: cleanup removes both
-        (Docker removes an image only once no tag references it, and the Bash tool pulled these by their tags)."""
-        return next((pin.tag for pin in self.image_pins() if pin.reference == image), None)
+    def image_tag(self, image: str, env: Mapping[str, str]) -> str | None:
+        """The tag the image pinned by digest `image` was read from, when that pin is in effect as declared: an
+        `images` entry, or a setting's default while `env` does not set the setting. Cleanup removes both (Docker
+        removes an image only once no tag references it, and the Bash tool pulled these by their tags). None for any
+        other image, and for a setting `env` sets, even to the pinned reference: that value is used as given, and
+        cleanup removes it by that name alone, as the oracle does (review of Task 24, F5)."""
+        for pin in self.image_pins():
+            if pin.reference == image and not (pin.setting is not None and self.settings[pin.setting].is_set(env)):
+                return pin.tag
+        return None
 
     def list_lines(self) -> list[str]:
         """The oracle's `--list` (list_models): a header, then one line per build."""

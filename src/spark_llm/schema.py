@@ -65,21 +65,53 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 PINNED_IMAGE = re.compile(r"(?P<repo>[a-z0-9][a-z0-9._/:-]*)@sha256:[0-9a-f]{64}")
 
 
-def check_image_tags(image_tags: Mapping[str, str], images: Mapping[str, str], env: list[EnvSetting]) -> None:
+def check_image_tags(
+    image_tags: Mapping[str, str], images: Mapping[str, str], env: list[EnvSetting], *, table: str = "image_tags"
+) -> None:
     """Each `image_tags` entry: the tag an image pinned by digest was read from (Task 24), keyed by the image's name
     in its file (an `images` key, or the setting whose default it is). The image must be pinned by digest, and the tag
-    a tag of the same repo (`<repo>:<tag>`)."""
+    a tag of the same repo (`<repo>:<tag>`). `tracks` entries are checked the same way (`table` names the table)."""
     defaults = {setting.name: setting.default for setting in env}
     for name, tag in image_tags.items():
         image = images.get(name, defaults.get(name))
         if image is None:
-            raise ValueError(f"image_tags.{name} names no image or setting of this file")
+            raise ValueError(f"{table}.{name} names no image or setting of this file")
         pinned = PINNED_IMAGE.fullmatch(image)
         if pinned is None:
-            raise ValueError(f"image_tags.{name}: {image!r} is not pinned by digest")
+            raise ValueError(f"{table}.{name}: {image!r} is not pinned by digest")
         repo = pinned.group("repo")
         if not (tag.startswith(f"{repo}:") and "@" not in tag and "/" not in tag.removeprefix(f"{repo}:")):
-            raise ValueError(f"image_tags.{name}: {tag!r} is not a tag of {repo}")
+            raise ValueError(f"{table}.{name}: {tag!r} is not a tag of {repo}")
+
+
+# A `tracks` value that holds its pin: `held: <why it must not move>` (ruling R25-7).
+HELD = "held: "
+
+
+def check_tracks(
+    tracks: Mapping[str, str],
+    image_tags: Mapping[str, str],
+    images: Mapping[str, str],
+    pins: Mapping[str, str],
+    env: list[EnvSetting],
+) -> None:
+    """Each `tracks` entry: what `spark-llm pins check` follows upstream, where the file does not say it otherwise.
+    Either the tag of an image pinned by digest that has no `image_tags` entry (cleanup removes such an image by its
+    digest alone, as the oracle does: the tag is only what the digest was read from), checked as an `image_tags` entry
+    is (an image has one or the other); or `held: <reason>` for any pin of the file (a [pins] key, an image, a setting)
+    that must not move: pins check reports what upstream has and why it is held, never that it is outdated."""
+    tags = {}
+    for name, value in tracks.items():
+        if not value.startswith(HELD):
+            tags[name] = value
+        elif not value.removeprefix(HELD).strip():
+            raise ValueError(f"tracks.{name}: a held pin needs its reason (`held: <reason>`)")
+        elif name not in pins and name not in images and name not in {setting.name for setting in env}:
+            raise ValueError(f"tracks.{name} names no pin, image or setting of this file")
+    check_image_tags(tags, images, env, table="tracks")
+    for name in tags:
+        if name in image_tags:
+            raise ValueError(f"tracks.{name}: already in image_tags, whose tag pins check follows")
 
 
 class Build(_Schema):
@@ -184,12 +216,15 @@ class EnvSetting(_Schema):
                 raise ValueError(f"pattern {self.pattern!r} is not a regular expression: {error}") from None
         return self
 
+    def is_set(self, env: Mapping[str, str]) -> bool:
+        """Whether `env` gives the value, rather than the default standing in: the variable is set, and not empty
+        unless keep_empty (`${NAME:-default}` takes an empty value as unset)."""
+        value = env.get(self.name)
+        return value is not None and (value != "" or self.keep_empty)
+
     def value_in(self, env: Mapping[str, str]) -> str:
         """The value the oracle uses: the variable's, or the default when it is unset (or empty, unless keep_empty)."""
-        value = env.get(self.name)
-        if value is None or (value == "" and not self.keep_empty):
-            return self.default
-        return value
+        return env[self.name] if self.is_set(env) else self.default
 
     def problem(self, value: str, context: Mapping[str, str]) -> str | None:
         """The oracle's message when `value` breaks this setting's rule, else None. `context` holds the other values the
@@ -257,6 +292,9 @@ class EngineSpec(_Schema):
     images: dict[str, str] = {}
     # The tag each image pinned by digest was read from (check_image_tags): cleanup removes it with the digest.
     image_tags: dict[str, str] = {}
+    # What `pins check` follows where the file does not say it otherwise: an image's tag, or `held: <reason>`
+    # (check_tracks).
+    tracks: dict[str, str] = {}
     pins: dict[str, str] = {}  # what its pinned sources fix: commits, versions, SHA-256s, URLs, names
     paths: dict[str, str] = {}  # its files and folders, relative to the state folder (SPARK_LLM_HOME)
     env: list[EnvSetting] = []
@@ -265,6 +303,7 @@ class EngineSpec(_Schema):
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         check_image_tags(self.image_tags, self.images, self.env)
+        check_tracks(self.tracks, self.image_tags, self.images, self.pins, self.env)
         if self.default_ctx is not None and self.max_ctx is not None and self.default_ctx > self.max_ctx:
             raise ValueError(f"default_ctx {self.default_ctx} is above max_ctx {self.max_ctx}")
         names = [option.name for option in self.options]
@@ -291,12 +330,14 @@ class BenchmarkSpec(_Schema):
     title: str
     images: dict[str, str] = {}
     image_tags: dict[str, str] = {}  # as EngineSpec's
+    tracks: dict[str, str] = {}  # as EngineSpec's
     pins: dict[str, str] = {}
     env: list[EnvSetting] = []
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         check_image_tags(self.image_tags, self.images, self.env)
+        check_tracks(self.tracks, self.image_tags, self.images, self.pins, self.env)
         return self
 
 

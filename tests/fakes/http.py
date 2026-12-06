@@ -1,4 +1,4 @@
-"""FakeHttp: the Http port with answers scripted per method and URL."""
+"""FakeHttp: the Http port with answers scripted per method and URL (HEAD's with the headers it answers)."""
 
 import hashlib
 from collections.abc import Mapping
@@ -7,10 +7,10 @@ from typing import Literal
 
 import pytest
 
-from spark_llm.ports import HttpResponse
+from spark_llm.ports import HttpHead, HttpResponse
 from tests.fakes.answers import Answers
 
-type Method = Literal["GET", "POST"]
+type Method = Literal["GET", "POST", "HEAD"]
 
 
 class HiddenKey:
@@ -69,13 +69,14 @@ def _with(key: str | HiddenKey | None) -> str:
 class FakeHttp:
     """HTTP with answers scripted per (method, URL, key): the key a request sends (None: none) is matched exactly, so
     a keyed request never takes a keyless answer or the reverse, and the auth probe's wrong key is a key of its own.
-    Anything unscripted fails the test. Status 0 scripts a refused connection, `incomplete` a body cut short. A bearer
-    value in `headers` is refused, as the port says: it goes in `key`. Keys are never shown: unused(), the requests and
-    every message hold a fingerprint (HiddenKey)."""
+    Anything unscripted fails the test. Status 0 scripts a refused connection, `incomplete` a body cut short, `headers`
+    a HEAD answer's headers (by lower-case name; a HEAD answer has no body). A bearer value in `headers` is refused, as
+    the port says: it goes in `key`. A request's own headers are recorded, never matched. Keys are never shown:
+    unused(), the requests and every message hold a fingerprint (HiddenKey)."""
 
     def __init__(self) -> None:
         self.requests: list[Request] = []
-        self._answers: Answers[tuple[Method, str, HiddenKey | None], HttpResponse] = Answers()
+        self._answers: Answers[tuple[Method, str, HiddenKey | None], HttpResponse | HttpHead] = Answers()
 
     def answer(
         self,
@@ -87,14 +88,34 @@ class FakeHttp:
         key: str | None = None,
         incomplete: bool = False,
         repeat: bool = False,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
-        self._answers.add((method, url, _hidden(key)), HttpResponse(status, body, incomplete), repeat=repeat)
+        if method == "HEAD":
+            if body or incomplete:
+                raise ValueError("a HEAD answer has headers and no body")
+            answer: HttpResponse | HttpHead = HttpHead(status, {name.lower(): v for name, v in (headers or {}).items()})
+        elif headers is not None:
+            raise ValueError("only a HEAD answer is scripted with headers")
+        else:
+            answer = HttpResponse(status, body, incomplete)
+        self._answers.add((method, url, _hidden(key)), answer, repeat=repeat)
 
     def unused(self) -> list[tuple[Method, str, HiddenKey | None]]:
         return self._answers.unused()
 
     def get(self, url: str, *, key: str | None = None, timeout: float) -> HttpResponse:
-        return self._request(Request("GET", url, key, None, {}, timeout))
+        response = self._request(Request("GET", url, key, None, {}, timeout))
+        assert isinstance(response, HttpResponse)
+        return response
+
+    def head(
+        self, url: str, *, key: str | None = None, headers: Mapping[str, str] | None = None, timeout: float
+    ) -> HttpHead:
+        if any(name.lower() == "authorization" for name in headers or {}):
+            raise ValueError("a bearer value goes in key=, never in headers")
+        response = self._request(Request("HEAD", url, key, None, dict(headers or {}), timeout))
+        assert isinstance(response, HttpHead)
+        return response
 
     def post_json(
         self,
@@ -107,9 +128,11 @@ class FakeHttp:
     ) -> HttpResponse:
         if any(name.lower() == "authorization" for name in headers or {}):
             raise ValueError("a bearer value goes in key=, never in headers")
-        return self._request(Request("POST", url, key, body, dict(headers or {}), timeout))
+        response = self._request(Request("POST", url, key, body, dict(headers or {}), timeout))
+        assert isinstance(response, HttpResponse)
+        return response
 
-    def _request(self, request: Request) -> HttpResponse:
+    def _request(self, request: Request) -> HttpResponse | HttpHead:
         self.requests.append(request)
         key = (request.method, request.url, _hidden(request.key))
         response = self._answers.take(key)

@@ -7,6 +7,7 @@ Each file says it is patched (`SPARK_PATCHED`, `LOCAL_REGISTERED`), so a second 
 tokenizer line is replaced every time, which leaves the same bytes. A pattern a file lacks fails the patch with the
 oracle's message (PatchFailed), the files patched before it staying patched."""
 
+import re
 from pathlib import Path
 
 from spark_llm.ports import Files
@@ -53,12 +54,18 @@ def pin_image(files: Files, root: Path, tag: str, image: str) -> None:
     """run_task.sh runs the image by `image_name="<tag>"`: pinned, it runs `image` (the tag's digest on the Spark,
     benchmark.toml) instead. Not part of the oracle's patch (Task 24; differences.toml, pinned-images): applied after
     it, and to a checkout the Bash tool patched too (its marker would keep the patch from touching the script again).
-    A script that names the pinned image already is left as it is; one that names neither fails as a pattern the patch
-    lacks does."""
+    A script that names the pinned image already is left as it is. One an earlier setup pinned to another digest of
+    the tag's repo (the pin since bumped: `spark-llm pins check`, then a manual edit) gets the new one (review of Task
+    24, F3). One that names none of these fails as a pattern the patch lacks does."""
     path = root / RUN_TASK
     text = read(files, path)
     pinned, floating = f'image_name="{image}"', f'image_name="{tag}"'
     if pinned in text:
+        return
+    repo = tag.rsplit(":", 1)[0]
+    earlier = re.search(rf'image_name="{re.escape(repo)}@sha256:[0-9a-f]{{64}}"', text)
+    if earlier is not None:
+        files.write_text(path, text[: earlier.start()] + pinned + text[earlier.end() :])
         return
     if floating not in text:
         raise PatchFailed(f"patch failed: {RUN_TASK}: pattern not found: {floating[:60]!r}")

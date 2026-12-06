@@ -133,3 +133,54 @@ def test_bash_run_waits_the_same_way(tmp_path: Path) -> None:
 
     assert marker.read_text() == "cleaned up after 1 SIGINT\n"
     assert report.read_text() == "bash went on, status 130"
+
+
+# A program that ignores SIGTERM and SIGINT (it notes the SIGTERM), so only a SIGKILL ends it, and the runner that runs
+# it as a timed query (timeout 1: the SIGTERM at 1 s, the SIGKILL 5 s later, as `timeout -k 5 1` sends them)
+STUBBORN = r"""
+import os, signal, sys, time
+ready, termed = sys.argv[1], sys.argv[2]
+signal.signal(signal.SIGTERM, lambda signum, frame: open(termed, "w").close())
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+with open(ready + ".new", "w") as f:
+    f.write(str(os.getpid()))
+os.replace(ready + ".new", ready)
+time.sleep(60)
+"""
+
+TIMED_RUNNER = r"""
+import signal, sys
+from spark_llm.adapters import SubprocessCommands
+from spark_llm.environment import Environment
+signal.signal(signal.SIGINT, signal.default_int_handler)
+child, ready, termed = sys.argv[1:4]
+commands = SubprocessCommands(Environment({"PATH": "/usr/bin:/bin"}))
+commands.query([sys.executable, "-c", child, ready, termed], timeout=1)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_ctrl_c_in_a_timed_querys_kill_grace_still_kills_the_program(tmp_path: Path) -> None:
+    # review of Task 11, F3 (pins check's `git ls-remote` is the first timed query): Ctrl-C after the SIGTERM, inside
+    # the 5 s before the SIGKILL, still ends a program that ignores SIGTERM, as GNU timeout keeps its SIGKILL alarm
+    # through a Ctrl-C; the run ends by the interrupt once it has
+    ready, termed = tmp_path / "ready", tmp_path / "termed"
+    runner = subprocess.Popen([PYTHON, "-c", TIMED_RUNNER, STUBBORN, str(ready), str(termed)], start_new_session=True)
+    try:
+        assert wait_for(termed.exists, 30), "the program never got its SIGTERM"
+        pid = int(ready.read_text())
+        os.killpg(runner.pid, signal.SIGINT)  # the terminal's Ctrl-C, inside the kill grace
+
+        status = runner.wait(timeout=30)
+
+        assert status == -signal.SIGINT
+        assert wait_for(lambda: not _alive(pid), 2), "the program outlived the run that started it"
+    finally:
+        _kill_left(runner, ready)

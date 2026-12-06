@@ -15,6 +15,9 @@ auth = "native"  # serve/server.py takes the key from STRATA_API_KEY
 # The cuBLAS / CUDA runtime wheels setup.py installs for the Strata engine (CUDA_WHEELS at PS_REF), as pip requirements.
 cuda_wheels = "nvidia-cublas==13.0.2.14 nvidia-cuda-runtime==13.0.96"
 
+[tracks]  # what `spark-llm pins check` follows: the wheels are held (it reports what upstream has, never "outdated")
+cuda_wheels = "held: PolyStrata's setup.py names these at PS_REF (CUDA_WHEELS): they move with PS_REF, not on their own"
+
 [paths]  # under the state folder
 folder = "polystrata"  # the checkout of PS_REF
 data = "polystrata-data"  # packs, run configs, the drafters

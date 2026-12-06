@@ -728,7 +728,7 @@ def test_the_declaration_is_the_oracles() -> None:
 
     # its image pinned by digest (Task 24): the one the oracle's tag was on the Spark, which run_task.sh runs
     assert spec.image_tags == {"agent": values["CYBENCH_IMAGE"]} and isinstance(cybench(machine()), Benchmark)
-    assert registry().image_tag(spec.images["agent"]) == values["CYBENCH_IMAGE"] == TAG
+    assert registry().image_tag(spec.images["agent"], {}) == values["CYBENCH_IMAGE"] == TAG
     assert cybench(machine()).folder == HOME / "cybench"
     assert values["CYBENCH_DIR"].endswith("/spark-llm/cybench")
     assert subset() == oracle_array("SUBSET")

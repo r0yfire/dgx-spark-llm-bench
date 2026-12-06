@@ -241,3 +241,47 @@ def test_a_setting_revision_is_a_commit() -> None:
     assert setting.revision == "0" * 40
     with pytest.raises(ValidationError, match="is not a commit"):
         EnvSetting.model_validate({"name": "R", "default": "org/repo", "revision": "main"})
+
+
+# ---------------------------------------------------------------- tracks (Task 25: what pins check follows upstream)
+
+
+def test_a_pinned_image_without_an_image_tag_declares_the_tag_pins_check_follows() -> None:
+    # tracks: the tag a digest was read from, for an image cleanup removes by its digest alone (sglang, myllmbox)
+    spec = EngineSpec.model_validate({**ENGINE, "images": {"server": f"org/image@{DIGEST}"},
+                                      "tracks": {"server": "org/image:v1"}})  # fmt: skip
+
+    assert spec.tracks == {"server": "org/image:v1"}
+
+
+@pytest.mark.parametrize(
+    ("tracks", "problem"),
+    [
+        ({"server": "other/image:v1"}, "is not a tag of org/image"),
+        ({"OTHER": "org/image:v1"}, "names no image or setting"),
+        ({"IMG": "org/image:latest"}, "already in image_tags"),
+    ],
+    ids=["other-repo", "nothing", "both"],
+)
+def test_a_track_is_a_tag_of_its_pinned_image(tracks: dict[str, str], problem: str) -> None:
+    with pytest.raises(ValidationError, match=problem):
+        EngineSpec.model_validate({**ENGINE, "env": [PINNED], "images": {"server": f"org/image@{DIGEST}"},
+                                   "image_tags": {"IMG": "org/image:latest"}, "tracks": tracks})  # fmt: skip
+
+
+def test_a_held_pin_names_its_reason_beside_it() -> None:
+    # ruling R25-7: a pin the file says must not move (any pin of the file: a [pins] key, an image, a setting)
+    spec = EngineSpec.model_validate({**ENGINE, "pins": {"tag": "v1", "releases": "https://github.com/o/r/releases/download"},
+                                      "tracks": {"tag": "held: the last release that runs it"}})  # fmt: skip
+
+    assert spec.tracks == {"tag": "held: the last release that runs it"}
+
+
+@pytest.mark.parametrize(
+    ("tracks", "problem"),
+    [({"tag": "held: "}, "needs its reason"), ({"other": "held: why"}, "names no pin")],
+    ids=["no-reason", "nothing"],
+)
+def test_a_held_track_needs_a_reason_and_a_pin(tracks: dict[str, str], problem: str) -> None:
+    with pytest.raises(ValidationError, match=problem):
+        EngineSpec.model_validate({**ENGINE, "pins": {"tag": "v1"}, "tracks": tracks})

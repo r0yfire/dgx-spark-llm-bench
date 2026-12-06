@@ -4,7 +4,7 @@ import secrets
 
 import pytest
 
-from spark_llm.ports import HttpResponse
+from spark_llm.ports import HttpHead, HttpResponse
 from tests.fakes import FakeHttp, Request
 from tests.fakes.http import HiddenKey
 
@@ -134,3 +134,26 @@ def test_fake_http_key_fingerprints_tell_keys_apart() -> None:
     assert repr(Request("GET", "u", one, None, {}, 1)) != repr(Request("GET", "u", other, None, {}, 1))
     assert repr(Request("GET", "u", one, None, {}, 1)) == repr(Request("GET", "u", one, None, {}, 1))
     assert "key=None" in repr(Request("GET", "u", None, None, {}, 1))
+
+
+def test_fake_http_answers_a_head_with_its_headers_and_records_the_request() -> None:
+    http = FakeHttp()
+    http.answer("HEAD", "https://r.example/v2/a/manifests/1", 200, headers={"Docker-Content-Digest": "sha256:1"})
+
+    head = http.head("https://r.example/v2/a/manifests/1", headers={"Accept": "x/y"}, timeout=5)
+
+    assert head == HttpHead(200, {"docker-content-digest": "sha256:1"})  # names in lower case, as the adapter's
+    assert http.requests == [Request("HEAD", "https://r.example/v2/a/manifests/1", None, None, {"Accept": "x/y"}, 5)]
+    with pytest.raises(pytest.fail.Exception, match="unscripted request: HEAD"):
+        http.head("https://r.example/v2/a/manifests/2", timeout=5)
+
+
+def test_fake_http_head_answers_have_no_body_and_only_they_have_headers() -> None:
+    http = FakeHttp()
+
+    with pytest.raises(ValueError, match="no body"):
+        http.answer("HEAD", "https://r.example/", 200, "body")
+    with pytest.raises(ValueError, match="only a HEAD"):
+        http.answer("GET", "https://r.example/", 200, headers={"a": "b"})
+    with pytest.raises(ValueError, match="key"):
+        http.head("https://r.example/", headers={"Authorization": "Bearer x"}, timeout=5)

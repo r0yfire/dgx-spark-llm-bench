@@ -555,7 +555,7 @@ def test_setting_defaults_match_oracle(registry: Registry) -> None:
             continue
         if setting.name in tags:  # pinned by digest (Task 24): the image the oracle's default tag is on the Spark
             assert (unset[setting.name], empty[setting.name]) == (tags[setting.name], tags[setting.name])
-            assert registry.image_tag(setting.default) == tags[setting.name] != setting.default
+            assert registry.image_tag(setting.default, {}) == tags[setting.name] != setting.default
             continue
         assert unset[setting.name] == setting.value_in({}) == setting.default
         assert empty[setting.name] == setting.value_in({setting.name: ""})

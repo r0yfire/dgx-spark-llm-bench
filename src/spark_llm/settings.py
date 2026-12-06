@@ -20,6 +20,13 @@ DEFAULT_CTX = "262144"
 _IPV4 = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}")
 
 
+def hf_token(env: Mapping[str, str]) -> str | None:
+    """The Hugging Face token, HF_TOKEN in the run's environment (Settings.env), or None when it is unset or empty: the
+    one place the package reads it. `hf` reads it from its own environment; `pins check` sends it to huggingface.co
+    only. Never printed, logged or put in an argv."""
+    return env.get("HF_TOKEN") or None
+
+
 def _read_only(env: Mapping[str, str]) -> Mapping[str, str]:
     # A view of a copy that nothing else holds, so the environment cannot change after it was read.
     return MappingProxyType(dict(env))

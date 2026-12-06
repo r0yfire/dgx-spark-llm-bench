@@ -205,6 +205,21 @@ def test_cleanup_removes_another_image_by_its_own_name_only(steps: list[str]) ->
     assert not any(VLLM_PINNED in run.argv for run in m.commands.runs)
 
 
+def test_cleanup_removes_a_pinned_reference_the_user_set_by_that_name_only(steps: list[str]) -> None:
+    # review of Task 24, F5: VLLM_IMAGE set to the pinned reference is a setting like any other, used as given: the
+    # oracle removes that name alone, and so does the package (the tag goes only with the declared default, which
+    # the Bash tool pulled by that tag); a tag moved to another image is left alone
+    m = yes_machine({"VLLM_IMAGE": VLLM_PINNED})
+    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"], "", repeat=True)
+    m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"])
+
+    app.lifecycle(m.ctx).cleanup("containers")
+
+    removals = [run.argv for run in m.commands.runs if run.argv[:2] == ["docker", "rmi"]]
+    assert ["docker", "rmi", VLLM_PINNED] in removals
+    assert not any(VLLM_TAG in argv for argv in removals)
+
+
 @pytest.mark.parametrize(("answer", "level"), [("1", "stop"), ("4", "all"), ("9", None), (None, None)])
 def test_cleanup_without_a_level_asks_for_one(answer: str | None, level: str | None, steps: list[str]) -> None:
     m = yes_machine()

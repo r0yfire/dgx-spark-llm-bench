@@ -19,6 +19,9 @@ container = "qwen38-flash-next"  # the container name run.sh gives
 [images]
 server = "myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f"
 
+[tracks]  # the tag the recipe names, whose digest that is: `spark-llm pins check` reports when it names another
+server = "myllmbox/qwen38-flash-next-vllm:v5.4"
+
 [paths]  # under the state folder
 folder = "myllmbox"  # recipe/ (the checkout), models/ (links to the model folders), cache/ (its table map, compile caches)
 

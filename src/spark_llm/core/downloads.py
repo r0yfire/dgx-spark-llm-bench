@@ -25,6 +25,7 @@ from spark_llm.core.pythons import make_venv, need_python3
 from spark_llm.errors import CommandFailed, SparkLlmError
 from spark_llm.ports import has_content
 from spark_llm.schema import EngineSpec
+from spark_llm.settings import hf_token
 
 # Where a hashed file's result is kept, beside the file: one line "SHA-256 size mtime name" per file.
 VERIFIED = ".spark-llm-verified"
@@ -131,7 +132,7 @@ class Downloads:
 
     def _has_token(self) -> bool:
         env = self._ctx.settings.env
-        if env.get("HF_TOKEN"):
+        if hf_token(env) is not None:
             return True
         hf_home = env.get("HF_HOME") or (f"{env['HOME']}/.cache/huggingface" if "HOME" in env else None)
         if hf_home is None:  # HOME unset: no token file to look at (bash would stop on `HOME: unbound variable`)

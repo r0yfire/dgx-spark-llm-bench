@@ -513,27 +513,38 @@ def test_a_stray_config_file_changes_a_run_unless_the_config_file_is_named(pytes
     named.assert_outcomes(passed=1)
 
 
+# pytest's config file names: pytest 9's own first (_pytest/config/findpaths.py), then the older ones
+PYTEST_CONFIG_NAMES = frozenset(
+    {"pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"}
+)
+
+
+def config_files(root: Path) -> list[str]:
+    """Every file of one of pytest's config names under the checkout `root` that git tracks or would (untracked, not
+    ignored), relative to it and sorted: the gate's rsync copies no ignored file, and -c pyproject.toml makes any
+    other inert. The check of the committed tree and its self-test both call it (review of Task 24, F4)."""
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split("\0")  # fmt: skip
+    return sorted(path for path in listed if path and Path(path).name in PYTEST_CONFIG_NAMES)
+
+
 def test_the_committed_pytest_config_selects_by_marker_only_and_is_the_only_one() -> None:
     # pyproject.toml's own addopts is part of every gate run: it may only leave out tests/spark (-m 'not spark'), never
     # add an option that changes what runs (--co, -p, --deselect, ...); and no other pytest config file is in the tree
     found = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]
     assert set(found) == {"ini_options"}
     assert found["ini_options"]["addopts"] == "-m 'not spark'"
-    # pytest 9's own names first (_pytest/config/findpaths.py), then the older ones; over the files git tracks or
-    # would (untracked, not ignored): the gate's rsync copies no ignored file, and -c pyproject.toml makes any inert
-    names = {"pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"}
-    listed = subprocess.run(
-        ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        capture_output=True, text=True, check=True,
-    ).stdout.split("\0")  # fmt: skip
-    others = [path for path in listed if Path(path).name in names and path != "pyproject.toml"]
-    assert others == []
+    assert config_files(ROOT) == ["pyproject.toml"]
 
 
-@pytest.mark.parametrize("name", ["pytest.toml", ".pytest.toml", "pytest.ini", "tox.ini", "setup.cfg"])
+# written out, not PYTEST_CONFIG_NAMES: a name dropped from the check must fail its case here
+@pytest.mark.parametrize("name", ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg",
+                                  "pyproject.toml"])  # fmt: skip
 def test_the_config_file_check_sees_a_new_config_file_but_not_an_ignored_one(tmp_path: Path, name: str) -> None:
-    # The check above lists what git would commit: a config file of any of pytest's names in a folder git keeps is
-    # seen; one in an ignored folder (a state folder at the top of a checkout, /results/) is not
+    # The check above (config_files): a config file of any of pytest's names in a folder git keeps is seen, tracked
+    # or not; one in an ignored folder (a state folder at the top of a checkout, /results/) is not
     root = tmp_path / "repo"
     (root / "tests").mkdir(parents=True)
     (root / "results").mkdir()
@@ -542,9 +553,6 @@ def test_the_config_file_check_sees_a_new_config_file_but_not_an_ignored_one(tmp
     (root / "results" / name).write_text("")
     subprocess.run(["git", "init", "-q", str(root)], check=True)
 
-    listed = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        capture_output=True, text=True, check=True,
-    ).stdout.split("\0")  # fmt: skip
-
-    assert sorted(path for path in listed if path) == [".gitignore", f"tests/{name}"]
+    assert config_files(root) == [f"tests/{name}"]
+    subprocess.run(["git", "-C", str(root), "add", f"tests/{name}"], check=True)
+    assert config_files(root) == [f"tests/{name}"]  # tracked now: seen once

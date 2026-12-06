@@ -14,7 +14,7 @@ from spark_llm.adapters import LinuxProcesses, SubprocessCommands, SystemClock, 
 from spark_llm.core.allowlists import native_env
 from spark_llm.environment import Environment
 from spark_llm.errors import CommandFailed
-from spark_llm.ports import Quiet
+from spark_llm.ports import HttpHead, HttpResponse, Quiet
 from spark_llm.settings import Settings
 from tests.parity import cases, harness, materialize, package_runner, trace
 from tests.parity.stubs import helpers
@@ -88,6 +88,27 @@ def test_http_records_agree_between_the_curl_stub_and_world_http(
 
     assert len(bash.records) == 4
     assert pkg.records == bash.records
+
+
+def test_a_head_request_is_recorded_as_a_get_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pins check's manifest HEAD (ruling R25-6): WorldHttp records it as it records a GET; no case asks one, so the
+    # world has no answer for it (status 0, an unanswered call); a bearer value in headers is refused as the port says
+    url = f"{URL}/v2/x/manifests/1"
+    found: list[object] = []
+
+    def body(ports: cli.Ports, settings: Settings, side: materialize.Side) -> None:
+        found.append(ports.http.head(url, key="spark-llm-probe-wrong-key", headers={"Accept": "a/b"}, timeout=5))
+        with pytest.raises(ValueError, match="key"):
+            ports.http.head(url, headers={"Authorization": "Bearer x"}, timeout=5)
+        found.append(ports.http.get(url, key="spark-llm-probe-wrong-key", timeout=5))
+
+    pkg = package(body, tmp_path, monkeypatch)
+
+    assert found == [HttpHead(0, {}), HttpResponse(0, "")]
+    head, get = pkg.records
+    assert head == {**get, "method": "HEAD"}
+    assert [error.split(" (")[0] for error in pkg.errors] == [f"no world answer for http HEAD {url}",
+                                                             f"no world answer for http GET {url}"]  # fmt: skip
 
 
 def test_sleep_records_agree_between_the_sleep_stub_and_the_world_clock(
