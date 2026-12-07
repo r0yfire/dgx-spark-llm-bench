@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from tests.spark import observe, scratch
@@ -603,6 +603,7 @@ class Spark:
                 raise SettingError(f"no scratch state of {self.settings.real_home}: {error}") from None
             self.scratch = home
             self.names = observe.state_names(self.home)
+            self.record_scratch(area=str(home.area), real=str(home.real), prepared=asdict(home.prepared))
         try:
             self.baseline = self.snapshot()
             self.secret()
@@ -631,12 +632,28 @@ class Spark:
                     + "\n  ".join(left)
                 )
         self.scratch = None
-        changes = home.close()
+        try:
+            changes = home.close()
+        except scratch.ScratchError as error:
+            self.record_scratch(closed=False, error=str(error))
+            raise
+        self.record_scratch(closed=True, real_state_changes=changes)
         if changes:
             raise RuntimeError(
                 f"the real state {self.settings.real_home} changed while its scratch state was mounted:\n  "
                 + "\n  ".join(changes[:40])
             )
+
+    def record_scratch(self, **fields: object) -> None:
+        """The scratch state's evidence, merged into the JSON file SPARK_LLM_SPARK_SCRATCH_RECORD names (spark_tier.sh
+        sets it): its area, what the preparation did (the container paths and read-only files its links may reach),
+        and how it closed."""
+        name = self.settings.env.get("SPARK_LLM_SPARK_SCRATCH_RECORD")
+        if not name:
+            return
+        path = Path(name)
+        found = json.loads(path.read_text()) if path.exists() else {}
+        path.write_text(json.dumps(found | fields, indent=2) + "\n")
 
     def command(self, *args: str, bind: str | None = None, hf_canary: bool = True, timeout: float = 3600) -> Run:
         env = cli_env(

@@ -2,7 +2,10 @@
 runs in, what it keeps of a server it observed, and the order of the tier's tests. Made-up inputs only: nothing here
 runs the package, a server or Docker."""
 
+import dataclasses
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -584,7 +587,7 @@ def test_a_scratch_home_closes_from_its_record_in_another_process(tmp_path: Path
     home.save()
     (real / "models" / "x.bin").write_bytes(b"x")
 
-    again = scratch.ScratchHome.load(home.area, run=stand_in_run([]))
+    again = scratch.ScratchHome.load(home.area, token=home.token, parent=tmp_path / "s", run=stand_in_run([]))
 
     assert again.real == real and again.area == home.area
     assert again.close() == ["models/x.bin: added"] and not home.area.exists()
@@ -605,3 +608,89 @@ def test_a_scratch_home_keeps_apart_what_a_serving_server_writes(tmp_path: Path)
 
     assert changes == ["models/x.bin: added"]
     assert home.live_changes == ["logs/velogb10-flashnext.log: added"]
+
+
+# ---------------------------------------------------------------- a close acts only on this run's area (re-review B3)
+
+
+def opened(tmp_path: Path) -> tuple[scratch.ScratchHome, list[list[str]]]:
+    real = tmp_path / "spark-llm"
+    (real / "models").mkdir(parents=True)
+    calls: list[list[str]] = []
+    home = scratch.ScratchHome(real, tmp_path / "s", run=stand_in_run(calls))
+    home.open()
+    home.save()
+    return home, calls
+
+
+def test_a_stray_record_never_makes_a_close_act(tmp_path: Path) -> None:
+    """`--area ~` (or the state) with a stray scratch.json in it: refused, and nothing is unmounted or removed."""
+    home, calls = opened(tmp_path)
+    stray = tmp_path / "home-folder"
+    stray.mkdir()
+    (stray / "notes.txt").write_text("the owner's")
+    shutil.copy(home.area / scratch.RECORD, stray / scratch.RECORD)
+
+    with pytest.raises(scratch.ScratchError, match="not a scratch area this run opened"):
+        scratch.ScratchHome.load(stray, token=home.token, parent=tmp_path, run=stand_in_run(calls))
+
+    assert (stray / "notes.txt").exists() and [argv[2] for argv in calls] == ["mount"]
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ("token", "another token than this run's"),
+        ("parent", "is not in the scratch parent"),
+        ("extra", "holds ["),
+        ("area", "its record names the area"),
+        ("real", "is not an absolute folder outside the area"),
+    ],
+)
+def test_a_close_checks_the_areas_name_place_contents_record_and_token(
+    tmp_path: Path, change: str, problem: str
+) -> None:
+    home, calls = opened(tmp_path)
+    token, parent = home.token, tmp_path / "s"
+    record = json.loads((home.area / scratch.RECORD).read_text())
+    if change == "token":
+        token = "0" * 32
+    elif change == "parent":
+        parent = tmp_path
+    elif change == "extra":
+        (home.area / "other").mkdir()
+    elif change == "area":
+        record["area"] = str(tmp_path / "s" / "spark-llm-scratch.other")
+    elif change == "real":
+        record["real"] = str(tmp_path)  # holds the area
+    (home.area / scratch.RECORD).write_text(json.dumps(record))
+
+    with pytest.raises(scratch.ScratchError, match=re.escape(problem)):
+        scratch.ScratchHome.load(home.area, token=token, parent=parent, run=stand_in_run(calls))
+
+    assert home.area.exists() and [argv[2] for argv in calls] == ["mount"]
+
+
+def test_the_session_records_its_scratch_states_preparation_and_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """spark_tier.sh names a record (SPARK_LLM_SPARK_SCRATCH_RECORD): the container paths the scratch's links may
+    reach are evidence (re-review B1), and so is the close."""
+    record = tmp_path / "scratch.json"
+    real = tmp_path / "spark-llm"
+    (real / "tool").mkdir(parents=True)
+    (real / "tool" / "app").symlink_to("/src/app/dist")
+    env = {"HOME": str(tmp_path), "SPARK_LLM_SPARK_TESTS_SCRATCH": str(tmp_path / "s"),
+           "SPARK_LLM_SPARK_SCRATCH_RECORD": str(record)}  # fmt: skip
+    spark = session.Spark(SparkSettings.from_env(env))
+    home = scratch.ScratchHome(real, tmp_path / "s", run=stand_in_run([]))
+    spark.scratch, spark.home = home, home.open()
+    spark.record_scratch(area=str(home.area), prepared=dataclasses.asdict(home.prepared))
+    spark.baseline = cast(observe.Snapshot, object())
+    monkeypatch.setattr(spark, "wait_nothing_running", list)
+
+    spark.end()
+
+    found = json.loads(record.read_text())
+    assert found["prepared"]["container_prefixes"] == {"/src": 1}
+    assert (found["closed"], found["real_state_changes"]) == (True, [])

@@ -1,22 +1,18 @@
-"""The scratch state's overlay for real (re-review of Task 29, N2): tests/spark/scratch.py's ScratchHome mounts an
-overlay whose read-only lower layer is a state folder, prepares the merged tree, and unmounts it, on the Spark. The
-re-review's three attacks are run on the mount, and the lower layer must come out byte-identical; a container of the
-test's own binds a merged path and writes through it, and must see the merged tree.
+"""The scratch state's overlay for real (re-review of Task 29, N2, and of its fix round 2, B1, B4):
+tests/spark/scratch.py's ScratchHome mounts an overlay whose read-only lower layer is a state folder, prepares the
+merged tree, and unmounts it, on the Spark. The re-review's three attacks are run on the mount, and the lower layer must
+come out byte-identical; a container of the test's own binds a merged path and writes through it, and must see the
+merged tree; links that would lead out of the scratch refuse it, and a container's own paths may stay.
 
 This tier runs without the owner's OK, so the lower layer is a stand-in state the test makes in its own temporary
-folder, never ~/spark-llm, and every command run as root names only paths in that folder (as_root refuses anything
-else). Root: the tier asks for no sudo rule of its own; it uses the passwordless `sudo -n /usr/bin/bwrap` the parity
-tier's sandbox already needs (tools/parity_sandbox.sh). ScratchHome runs `sudo -n mount|umount|rm ...`; here each
-runs as `sudo -n /usr/bin/bwrap --dev-bind / / --cap-add ALL -- /usr/bin/nsenter --mount=/proc/PID/ns/mnt --
-/usr/bin/mount ...`: root with every capability, in this test process's own mount namespace (bwrap's own would hide
-the mount from this process and from the Docker daemon), as `sudo -n mount` from the harness's shell would be. Each
-program is named by its absolute path."""
+folder, never ~/spark-llm. Root: ScratchHome's own commands, as it runs them (`sudo -n mount|umount|rm`; the Spark's
+user has passwordless sudo), each run only after as_root has checked its exact shape and that every path in it is
+inside the test's folder."""
 
 import hashlib
 import os
 import secrets
 import subprocess
-import sys
 import time
 import zipfile
 from collections.abc import Callable, Iterator
@@ -26,26 +22,41 @@ import pytest
 
 from tests.integration.test_containers import BUSYBOX
 from tests.spark import scratch
+from tests.unit.test_spark_scratch import system_venv
 
-ROOT_PROGRAMS = {"mount": "/usr/bin/mount", "umount": "/usr/bin/umount", "rm": "/usr/bin/rm"}
+CONTAINER_ROOT = f"/spark-llm-it-src-{secrets.token_hex(4)}"  # never on the host
 
 
 def as_root(folder: Path, calls: list[list[str]]) -> Callable[[list[str]], int]:
-    """ScratchHome's `sudo -n PROGRAM ARG...`, run as root in this process's mount namespace. Refuses (fails the test)
-    a program other than mount, umount and rm, and any absolute path outside `folder`, an overlay option's included."""
+    """ScratchHome's root commands, run as it runs them (scratch.run_argv), each only once its exact shape is one of
+    the three ScratchHome makes and every path in it is an absolute path inside `folder` (never `folder` itself):
+    the overlay mount (its lower, upper and work folders and its mount point), the unmount and the removal of one
+    path. Anything else fails the test, unrun."""
+
+    def inside(path: str) -> bool:
+        resolved = Path(path).resolve()
+        return os.path.isabs(path) and resolved != folder.resolve() and resolved.is_relative_to(folder.resolve())
 
     def run(argv: list[str]) -> int:
         calls.append(argv)
-        assert argv[:2] == ["sudo", "-n"] and argv[2] in ROOT_PROGRAMS, argv
-        named = [
-            part.split("=", 1)[-1] for word in argv[3:] for part in word.split(",") if "/" in part.split("=", 1)[-1]
-        ]
-        assert named and all(Path(path).resolve().is_relative_to(folder.resolve()) for path in named), argv
-        wrapped = [
-            "/usr/bin/sudo", "-n", "/usr/bin/bwrap", "--dev-bind", "/", "/", "--cap-add", "ALL", "--",
-            "/usr/bin/nsenter", f"--mount=/proc/{os.getpid()}/ns/mnt", "--", ROOT_PROGRAMS[argv[2]], *argv[3:],
-        ]  # fmt: skip
-        return subprocess.run(wrapped, stdin=subprocess.DEVNULL, timeout=120, check=False).returncode
+        match argv:
+            case ["sudo", "-n", "mount", "-t", "overlay", "overlay", "-o", str(options), str(target)]:
+                layers = dict(part.split("=", 1) for part in options.split(","))
+                assert set(layers) == {"lowerdir", "upperdir", "workdir"}, argv
+                assert all(inside(path) for path in (*layers.values(), target)), argv
+            case ["sudo", "-n", "umount", str(target)] | [
+                "sudo",
+                "-n",
+                "rm",
+                "-rf",
+                "--one-file-system",
+                "--",
+                str(target),
+            ]:
+                assert inside(target), argv
+            case _:
+                pytest.fail(f"not a root command of the scratch state: {argv}")
+        return scratch.run_argv(argv)
 
     return run
 
@@ -113,7 +124,10 @@ def make_state(real: Path) -> None:
     (real / "velogb10" / "velogb10-v0.8.1.tar.gz").write_bytes(secrets.token_bytes(3 << 20))
     (real / ".api_key").write_text("sk-local-" + secrets.token_hex(16) + "\n")
     (real / ".api_key").chmod(0o600)
-    subprocess.run([sys.executable, "-m", "venv", str(real / "polystrata" / "terminal" / ".venv")], check=True)
+    (real / "tool").mkdir()
+    # A container's own path, as ~/spark-llm holds hundreds (`/src/...`): under a top folder the host has not got.
+    (real / "tool" / "app").symlink_to(f"{CONTAINER_ROOT}/app/dist")
+    system_venv(real / "polystrata" / "terminal" / ".venv")  # its bin/python -> /usr/bin/python3, root's
 
 
 def test_the_overlay_keeps_the_real_state_byte_identical_through_the_three_attacks(folder: Path) -> None:
@@ -131,6 +145,7 @@ def test_the_overlay_keeps_the_real_state_byte_identical_through_the_three_attac
     merged = home.open()
     try:
         assert mounted(merged)
+        assert home.prepared.container_prefixes == {CONTAINER_ROOT: 1}
         assert not (merged / ".api_key").exists() and (merged / "models" / "m" / "w.safetensors").is_file()
 
         # (b) what `curl -o DEST` does to an existing DEST, and a transfer that breaks off; and curl itself
@@ -195,20 +210,28 @@ def test_the_overlay_keeps_the_real_state_byte_identical_through_the_three_attac
     assert [argv[2] for argv in calls][:2] == ["mount", "umount"]
 
 
-def test_a_folder_link_out_of_the_state_is_refused_and_nothing_stays_mounted(folder: Path) -> None:
-    """N2 (a): `models/deepseek41 -> /mnt/data/deepseek41`. The scratch is refused before anything runs on it; the
-    overlay it mounted to prepare is unmounted and its area removed."""
+@pytest.mark.parametrize(
+    ("name", "target"),
+    [
+        ("models/deepseek41", "{folder}/data/deepseek41"),  # N2 (a): a folder link out of the state
+        ("cache", "../../../spark-llm/models"),  # B1: broken from the state, the real models from merged/
+    ],
+)
+def test_a_link_out_of_the_scratch_is_refused_and_nothing_stays_mounted(folder: Path, name: str, target: str) -> None:
+    """The scratch is refused before anything runs on it, the link judged from its place on the mount; the overlay
+    it mounted to prepare is unmounted and its area removed."""
     real = folder / "spark-llm"
     outside = folder / "data" / "deepseek41"
     outside.mkdir(parents=True)
     (outside / "shard.gguf").write_bytes(secrets.token_bytes(1 << 16))
     (real / "models").mkdir(parents=True)
-    (real / "models" / "deepseek41").symlink_to(outside)
+    (real / "models" / "w.bin").write_bytes(b"the real weights")
+    (real / name).symlink_to(target.format(folder=folder))
     before, outside_before = digest(real), digest(outside)
     calls: list[list[str]] = []
     home = scratch.ScratchHome(real, folder / "scratch", run=as_root(folder, calls))
 
-    with pytest.raises(scratch.ScratchError, match="models/deepseek41"):
+    with pytest.raises(scratch.ScratchError, match=f"{name} -> .*: lands"):
         home.open()
 
     assert [argv[2] for argv in calls][:2] == ["mount", "umount"]

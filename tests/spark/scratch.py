@@ -1,44 +1,57 @@
-"""The scratch state (review of Task 29, F6; its re-review, N2 and N8): what the Spark tier works on unless told to use
-the real state, and what the verification harness's negative cases and fresh install change.
+"""The scratch state (review of Task 29, F6; its re-reviews, N2, N8, B1, B3): what the Spark tier works on unless told
+to use the real state, and what the verification harness's negative cases and fresh install change.
 
 An overlay mount: the real state folder is the read-only lower layer, the upper and work layers sit in a scratch area
 on one file system, and the merged mount is the scratch state. Every write to the merged tree lands in the upper layer
 (a write to a file of the lower layer copies it up first), so the real state's files are never written through it, and
-a Docker bind mount of a merged path sees the merged tree (the mount is made in the host's mount namespace). The
+a Docker bind mount of a merged path sees the merged tree (the mount is made in the caller's mount namespace). The
 mount and unmount run as `sudo -n mount|umount` (Overlay).
 
 What the overlay cannot do by itself, prepare() does in the merged tree before anything runs:
-- a link whose target resolves outside the state, to a folder or to a file this user can write (a venv's interpreter
-  aside), is refused (ScratchError): a write through it would land outside the scratch;
-- every absolute reference into the real state is rewritten to the merged path, in the upper layer: an absolute link,
-  and the state's path in every text file (a file whose first 8 KiB hold no NUL byte): a venv script's shebang (a copied
-  `bin/pip` names the real venv's python, which installs into the real site-packages), `bin/activate`, `pyvenv.cfg`,
-  `.pth` files, editable-install finders, `direct_url.json`, a build's generated Makefiles. So the scratch's venvs and
-  tools are its own. A binary file naming the state (a compiled RPATH, a .pyc's source path) is not rewritten: the
-  fingerprint below is what catches a write through one;
 - only the run markers at the top level are hidden (the key, `.active`, `.active.json`, the lock, PID files), or, with
-  `keep`, everything but the paths kept. Nothing else is left out, and nothing falls back silently: anything that
-  cannot be done raises, a folder or file of the state this user cannot read included.
+  `keep`, everything but the paths kept. Nothing else is left out;
+- every spelling of the state's path is made the merged path: in every text file (a file whose first 8 KiB hold no NUL
+  byte: a venv script's shebang, `bin/activate`, `pyvenv.cfg`, `.pth` files, editable finders, `direct_url.json`, a
+  build's Makefiles), each absolute path read lexically (`//`, `/./`, `..`, a trailing slash) and through the links on
+  its way; and in every absolute link. So the scratch's venvs and tools are its own;
+- every link is then judged from its place in the merged tree, read lexically and through the links on its way, broken
+  or not: one that lands in the real state, in its parent or anywhere outside the merged tree refuses the scratch
+  (ScratchError, naming each), but for a container's own path (an absolute target under a folder the host does not
+  have, away from /home, $HOME, the state and its parent) and a file no one here can write outside those; both are
+  listed (Prepared) for the evidence.
+Nothing falls back silently: anything that cannot be done raises, a folder or file of the state this user cannot read
+included. A binary file naming the state (a compiled RPATH, a .pyc's source path) is not rewritten: the fingerprint
+below is what catches a write through one.
 
 fingerprint() is the check that the real state is as it was: every entry's type, size, mtime, inode, mode and link
-target (the evidence folder aside), taken before the mount and after the unmount."""
+target (the evidence folder aside), taken before the mount and after the unmount. A close by another process (the
+harness's) acts only on an area this open made: ScratchHome.load checks its name, place, contents, record and token."""
 
+import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import asdict, dataclass, field
+from pathlib import Path, PurePosixPath
 
 MARKERS = (".api_key", ".active", ".active.json", ".bench.lock")  # and every top-level *.pid
 EVIDENCE = ("verification",)  # the harness's own evidence, written while a scratch runs: not part of the fingerprint
 TEXT_PROBE = 8192  # a file whose first TEXT_PROBE bytes hold a NUL is binary, and is not searched
 PATH_CHAR = rb"[A-Za-z0-9._+-]"  # a character that would make a longer name of the state's path (`spark-llm-old`)
 RECORD = "scratch.json"  # in the area: the real state's path and fingerprint, for a close by another process
+AREA_PREFIX = "spark-llm-scratch."
+AREA_ENTRIES = frozenset({"upper", "work", "merged", RECORD})
+# An absolute path in text: it starts after a delimiter (or at the start) and runs to the next one.
+DELIMITERS = rb"\x00\s'\"`<>|;,(){}\[\]=:"
+PATH_TOKEN = re.compile(rb"(?<![^" + DELIMITERS + rb"])/[^" + DELIMITERS + rb"]*")
+# Between two names of a path: `./` or `NAME/../`, any number of times (a spelling that comes back to the same place).
+DETOUR = rb"(?:\./+|[^/\x00\s'\"`<>|;,(){}\[\]=:]+/+\.\./+)*"
 
 
 class ScratchError(Exception):
@@ -50,6 +63,11 @@ class Prepared:
     hidden: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)  # absolute links into the state, retargeted
     texts: list[str] = field(default_factory=list)  # files whose references to the state were rewritten
+    # Links that lead out of the scratch and were let be, by why: an absolute target under a path that does not exist
+    # on the host (a container's own path: `/src`, `/npm-install`), by that missing path; a file no one here can write
+    # outside /home, the state and its parent (a venv's `bin/python` -> `/usr/bin/python3`), by the file.
+    container_prefixes: dict[str, int] = field(default_factory=dict)
+    read_only_targets: dict[str, int] = field(default_factory=dict)
 
 
 def _refuse(error: OSError) -> None:
@@ -65,13 +83,20 @@ def _walk(root: Path) -> Iterator[tuple[str, Path, os.stat_result]]:
             yield path.relative_to(root).as_posix(), path, path.lstat()
 
 
+def lexical(path: str) -> str:
+    """`path` as the file system would read it, worked out on the text alone: `//`, `/./`, `..` and a trailing slash
+    resolved, links not followed (a leading `//` is `/` on Linux)."""
+    norm = os.path.normpath(path)
+    return "/" + norm.lstrip("/") if norm.startswith("//") else norm
+
+
 def _spellings(lower: Path) -> list[str]:
-    """How the real state's path may be written: as given, and resolved (a home reached through a link)."""
-    return list(dict.fromkeys((str(lower), str(lower.resolve()))))
+    """The real state's path as given and as resolved (a home reached through a link), each made lexical."""
+    return list(dict.fromkeys((lexical(str(lower)), str(lower.resolve()))))
 
 
 def _inside(target: str, spellings: Sequence[str]) -> str | None:
-    """The part of `target` under the real state, or None when it is not there."""
+    """The part of a lexical `target` under the real state ("" for the state itself), or None when it is not there."""
     for spelled in spellings:
         if target == spelled:
             return ""
@@ -80,40 +105,72 @@ def _inside(target: str, spellings: Sequence[str]) -> str | None:
     return None
 
 
-def _writable_outside(path: Path, lower: Path) -> bool:
-    """Whether a link leads out of the state to something a write could change: a folder, or a file this user can
-    write. A venv's interpreter (`bin/python*`) is the one kind of writable file allowed (nothing writes it)."""
-    try:
-        resolved = path.resolve(strict=True)
-    except OSError, RuntimeError:
-        return False  # a broken link writes nothing
-    if resolved == lower.resolve() or resolved.is_relative_to(lower.resolve()):
-        return False
-    if resolved.is_dir():
-        return True
-    if path.parent.name == "bin" and path.name.startswith("python"):
-        return False
-    return os.access(resolved, os.W_OK)
+def _in_state(target: str, spellings: Sequence[str]) -> str | None:
+    """The part of an absolute `target` under the real state, read lexically or, failing that, through the links on
+    its way (`/tmp/x` for `/private/tmp/x`): every spelling of the state's path."""
+    norm = lexical(target)
+    inner = _inside(norm, spellings)
+    return inner if inner is not None else _inside(os.path.realpath(norm), spellings)
 
 
-def _referring_text(path: Path, spellings: Sequence[str]) -> bytes | None:
-    """The file's bytes when it is text (no NUL in its first TEXT_PROBE bytes) naming the state; None otherwise."""
+def _in_merged(inner: str, merged: Path) -> Path:
+    """The merged path for the part `inner` of the state: joined name by name, so `/models` never escapes it."""
+    return merged.joinpath(*PurePosixPath(inner).parts) if inner else merged
+
+
+def _embedded_pattern(spelled: str) -> re.Pattern[bytes]:
+    """The state's path as text may spell it inside a word (`-I/state/include`, `-Wl,-rpath,/state/lib`): its names in
+    order, each after `/` (one or more after the first), with `./` or `NAME/../` detours between them, no longer name
+    after it; with the rest of the path that follows, so the whole is read lexically before it is rewritten."""
+    names = [re.escape(name.encode()) for name in spelled.strip("/").split("/")]
+    body = rb"/" + DETOUR + names[0] + b"".join(rb"/+" + DETOUR + name for name in names[1:])
+    return re.compile(body + rb"(?!" + PATH_CHAR + rb")[^" + DELIMITERS + rb"]*")
+
+
+def _referring_text(path: Path) -> bytes | None:
+    """The file's bytes when it is text (no NUL in its first TEXT_PROBE bytes); None for a binary file."""
     try:
         with path.open("rb") as handle:
             head = handle.read(TEXT_PROBE)
             if b"\0" in head:
                 return None
-            data = head + handle.read()
+            return head + handle.read()
     except OSError as error:
         _refuse(error)
-    return data if any(spelled.encode() in data for spelled in spellings) else None
+        raise  # never reached: _refuse raises
 
 
-def _rewrite(data: bytes, spellings: Sequence[str], merged: Path) -> bytes:
-    """`data` with every whole mention of the state's path (not a longer name it begins) made the merged path."""
-    for spelled in spellings:
-        data = re.sub(re.escape(spelled.encode()) + b"(?!" + PATH_CHAR + b")", str(merged).encode(), data)
-    return data
+class _Rewriter:
+    """Every spelling of the state's path in text made the merged path: every absolute path (after a delimiter) that,
+    read lexically or through the links on its way, is in the state; then the state's two spellings inside a word
+    (`-I/state/include`), each with the rest of its path, read lexically too. A path that enters the state and climbs
+    out of it again (`/state/../other`) is not the state's, and stays."""
+
+    def __init__(self, spellings: Sequence[str], merged: Path) -> None:
+        self.spellings = spellings
+        self.merged = merged
+        self.in_merged = tuple(dict.fromkeys((lexical(str(merged)), str(merged.resolve()))))
+        self.embedded = [_embedded_pattern(spelled) for spelled in spellings]
+        self.seen: dict[bytes, str | None] = {}
+
+    def _token(self, match: re.Match[bytes]) -> bytes:
+        raw = match.group(0)
+        if raw not in self.seen:
+            text = raw.decode("utf-8", "surrogateescape")
+            already = _under(lexical(text), self.in_merged)  # rewritten already: never read through its links
+            self.seen[raw] = None if already else _in_state(text, self.spellings)
+        inner = self.seen[raw]
+        if inner is None:
+            return raw
+        lead = len(raw) - len(raw.lstrip(b"/"))  # `file:///x` keeps its `//`
+        trail = b"/" if raw.endswith(b"/") else b""
+        return b"/" * (lead - 1) + str(_in_merged(inner, self.merged)).encode() + trail
+
+    def __call__(self, data: bytes) -> bytes:
+        data = PATH_TOKEN.sub(self._token, data)
+        for pattern in self.embedded:
+            data = pattern.sub(self._token, data)
+        return data
 
 
 def _write_in_scratch(dest: Path, data: bytes, info: os.stat_result) -> None:
@@ -127,40 +184,119 @@ def _write_in_scratch(dest: Path, data: bytes, info: os.stat_result) -> None:
     os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
+@dataclass(frozen=True)
+class _Places:
+    """Where a link of the merged tree may land, and where it must not (each in every spelling)."""
+
+    merged: tuple[str, ...]
+    state: tuple[str, ...]
+    parent: tuple[str, ...]
+    homes: tuple[str, ...]  # /home, $HOME: never a container's own path
+
+    @classmethod
+    def of(cls, lower: Path, merged: Path) -> _Places:
+        home = Path(os.environ.get("HOME") or "/home")
+        return cls(_both(merged), _both(lower), _both(lower.parent), (*_both(Path("/home")), *_both(home)))
+
+
+def _both(path: Path) -> tuple[str, ...]:
+    """A folder's path as given (made lexical) and as resolved."""
+    return tuple(dict.fromkeys((lexical(str(path)), str(path.resolve()))))
+
+
+def _under(path: str, roots: Sequence[str]) -> bool:
+    return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
+
+
+def _missing_prefix(path: str) -> str | None:
+    """The shortest folder above `path` (never `path` itself) that does not exist on the host, if any."""
+    parts = PurePosixPath(path).parts
+    for n in range(2, len(parts)):
+        prefix = str(PurePosixPath(*parts[:n]))
+        if not os.path.lexists(prefix):
+            return prefix
+    return None
+
+
+def _landing(landed: str, absolute: bool, places: _Places, prepared: Prepared) -> str | None:
+    """Where a link that lands at `landed` (read from the scratch) goes wrong, or None when it may stay: inside the
+    merged tree; or, reached through an absolute target (`absolute`), outside it under a path the host does not have
+    (a container's own); or at a file no one here can write. Its exemption is counted in `prepared`."""
+    if _under(landed, places.merged):
+        return None
+    if _under(landed, places.state):
+        return f"lands in the real state ({landed})"
+    if _under(landed, places.parent):
+        return f"lands in the state's parent folder ({landed})"
+    prefix = _missing_prefix(landed) if absolute else None
+    if prefix is not None and not _under(prefix, (*places.homes, *places.state, *places.parent)):
+        prepared.container_prefixes[prefix] = prepared.container_prefixes.get(prefix, 0) + 1
+        return None
+    if (
+        os.path.isfile(landed)
+        and not os.access(landed, os.W_OK)
+        and not _under(os.path.realpath(landed), (*places.homes, *places.state, *places.parent))
+    ):
+        prepared.read_only_targets[landed] = prepared.read_only_targets.get(landed, 0) + 1
+        return None
+    return f"lands outside the scratch ({landed})"
+
+
+def _judge_link(
+    rel: str, path: Path, spellings: Sequence[str], merged: Path, places: _Places, prepared: Prepared
+) -> list[str]:
+    """Retarget an absolute link into the state to the merged tree (every spelling of the state's path), then judge
+    where the link lands from its place in the merged tree, read lexically and through the links on its way, broken
+    or not. Returns why it may not stay ([] when it may)."""
+    raw = os.readlink(path)
+    target = raw
+    if os.path.isabs(raw):
+        inner = _in_state(raw, spellings)
+        if inner is not None:
+            target = str(_in_merged(inner, merged))
+            path.unlink()
+            path.symlink_to(target)
+            prepared.links.append(rel)
+    # Read as text from its place (a relative link has no container exemption: it climbs), then through the links on
+    # its way as the kernel would (a chain ends in some link's own target; an absolute one, if it leaves the scratch).
+    lexically = lexical(os.path.join(os.path.dirname(str(path)), target))
+    through_links = os.path.realpath(path)
+    found = []
+    for landed, absolute in ((lexically, os.path.isabs(target)), (through_links, True)):
+        wrong = _landing(landed, absolute, places, prepared)
+        if wrong is not None:
+            found.append(f"{rel} -> {raw}: {wrong}")
+        if lexically == through_links:
+            break
+    return found
+
+
 def prepare(lower: Path, merged: Path, keep: Sequence[str] = ()) -> Prepared:
-    """Make the merged tree (the overlay of `lower`) safe to run on: refuse links out of the state, rewrite every
-    absolute reference into the state to `merged`, and hide the run markers at the top level (or, with `keep`,
-    everything but those paths). Reads the lower layer, writes only through `merged`."""
+    """Make the merged tree (the overlay of `lower`) safe to run on (re-review of Task 29's fix rounds: N2, B1). Hide
+    the run markers at the top level (or, with `keep`, everything but those paths); make every spelling of the state's
+    path in text the merged path; retarget every absolute link into the state to the merged tree; then judge every
+    link from its place in the merged tree, and refuse the scratch (ScratchError, naming each) when one lands in the
+    real state, in its parent, or anywhere outside the merged tree, but for a container's own path (an absolute
+    target under a path the host does not have, away from /home, the state and its parent) and a file no one here
+    can write. Writes only through `merged`."""
     spellings = _spellings(lower)
-    prepared = Prepared()
-    escapes = [
-        f"{rel} -> {os.readlink(path)}"
-        for rel, path, info in _walk(lower)
-        if stat.S_ISLNK(info.st_mode) and _writable_outside(path, lower)
-    ]
-    if escapes:
-        raise ScratchError(
-            "the state holds links out of it that a write could follow; a scratch of it is not safe:\n  "
-            + "\n  ".join(escapes)
-        )
-    for rel, path, info in _walk(lower):
-        if rel.split("/", 1)[0] in EVIDENCE:
-            continue
+    places = _Places.of(lower, merged)
+    prepared = Prepared(hidden=_hide(merged, keep))
+    rewrite = _Rewriter(spellings, merged)
+    wrong: list[str] = []
+    for rel, path, info in _walk(merged):
         if stat.S_ISLNK(info.st_mode):
-            target = os.readlink(path)
-            inner = _inside(target, spellings) if os.path.isabs(target) else None
-            if inner is not None:
-                dest = merged / rel
-                dest.unlink()
-                dest.symlink_to(str(merged / inner) if inner else str(merged))
-                prepared.links.append(rel)
-        elif stat.S_ISREG(info.st_mode):
-            data = _referring_text(path, spellings)
-            text = None if data is None else _rewrite(data, spellings, merged)
+            wrong += _judge_link(rel, path, spellings, merged, places, prepared)
+        elif stat.S_ISREG(info.st_mode) and rel.split("/", 1)[0] not in EVIDENCE:
+            data = _referring_text(path)
+            text = None if data is None else rewrite(data)
             if text is not None and text != data:
-                _write_in_scratch(merged / rel, text, info)
+                _write_in_scratch(path, text, info)
                 prepared.texts.append(rel)
-    prepared.hidden = _hide(merged, keep)
+    if wrong:
+        raise ScratchError(
+            "the state holds links that lead out of the scratch; a scratch of it is not safe:\n  " + "\n  ".join(wrong)
+        )
     return prepared
 
 
@@ -296,7 +432,8 @@ class ScratchHome:
         self.real = real
         self.parent = parent
         self.run = run
-        self.area = parent / "spark-llm-scratch.unmade"
+        self.area = parent / f"{AREA_PREFIX}unmade"
+        self.token = secrets.token_hex(16)  # names this open: a close by another process must give it back
         self.overlay: Overlay | None = None
         self.before: Fingerprint = {}
         self.prepared = Prepared()
@@ -307,7 +444,7 @@ class ScratchHome:
         if self.parent.resolve() == real or self.parent.resolve().is_relative_to(real):
             raise ScratchError(f"the scratch area cannot be inside the state it overlays ({self.parent})")
         self.parent.mkdir(parents=True, exist_ok=True)
-        self.area = Path(tempfile.mkdtemp(prefix="spark-llm-scratch.", dir=self.parent))
+        self.area = Path(tempfile.mkdtemp(prefix=AREA_PREFIX, dir=self.parent))
         overlay = Overlay(self.real, self.area)
         try:
             self.before = fingerprint(self.real)
@@ -324,15 +461,47 @@ class ScratchHome:
         return overlay.merged
 
     def save(self) -> None:
-        """Write the area's record (RECORD), so another process can close it (verify/vtool.py overlay-close)."""
-        (self.area / RECORD).write_text(json.dumps({"real": str(self.real), "before": self.before}))
+        """Write the area's record (RECORD), so another process can close it (verify/vtool.py overlay-close): the area,
+        its open's token, the real state, its fingerprint and what the preparation did."""
+        record = {
+            "area": str(self.area),
+            "token": self.token,
+            "real": str(self.real),
+            "prepared": asdict(self.prepared),
+            "before": self.before,
+        }
+        (self.area / RECORD).write_text(json.dumps(record))
 
     @classmethod
-    def load(cls, area: Path, *, run: Callable[[list[str]], int] = run_argv) -> ScratchHome:
-        """The scratch state an area's record describes; its overlay is the mount at merged/, when there is one."""
+    def load(cls, area: Path, *, token: str, parent: Path, run: Callable[[list[str]], int] = run_argv) -> ScratchHome:
+        """The scratch state an area's record describes, only when the area is one this run opened (re-review B3): its
+        name is AREA_PREFIX's, it sits in `parent`, it holds nothing but upper/, work/, merged/ and its record, the
+        record names this area and `token`, and the real state neither holds the area nor lies in it. Anything else
+        raises ScratchError, and nothing is touched. Its overlay is the mount at merged/, when there is one."""
+        problems = []
+        if not area.name.startswith(AREA_PREFIX) or area.is_symlink() or not area.is_dir():
+            problems.append(f"{area} is not a folder named {AREA_PREFIX}*")
+        elif area.resolve().parent != parent.resolve():
+            problems.append(f"{area} is not in the scratch parent {parent}")
+        elif not set(os.listdir(area)) <= AREA_ENTRIES or not (area / RECORD).is_file():
+            problems.append(f"{area} holds {sorted(os.listdir(area))}, not only {sorted(AREA_ENTRIES)}")
+        if problems:
+            raise ScratchError(f"not a scratch area this run opened: {problems[0]}; nothing was touched")
         record = json.loads((area / RECORD).read_text())
-        home = cls(Path(record["real"]), area.parent, run=run)
+        real = Path(str(record.get("real", "")))
+        if Path(str(record.get("area", ""))).resolve() != area.resolve():
+            problems.append(f"its record names the area {record.get('area')!r}")
+        if not hmac.compare_digest(str(record.get("token", "")), token):
+            problems.append("its record holds another token than this run's")
+        if not real.is_absolute() or _under(str(area.resolve()), (str(real.resolve()),)):
+            problems.append(f"the real state {real} is not an absolute folder outside the area")
+        elif _under(str(real.resolve()), (str(area.resolve()),)):
+            problems.append(f"the real state {real} lies in the area")
+        if problems:
+            raise ScratchError(f"not a scratch area this run opened: {problems[0]}; nothing was touched")
+        home = cls(real, parent, run=run)
         home.area = area
+        home.token = token
         home.before = {
             rel: (k, size, mtime, ino, mode, target)
             for rel, (k, size, mtime, ino, mode, target) in record["before"].items()

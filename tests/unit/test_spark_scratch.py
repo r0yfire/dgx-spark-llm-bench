@@ -9,11 +9,11 @@ in the scratch to the scratch's own path, so its venvs and tools are its own; on
 hidden. Each of the re-review's three attacks leaves the real state byte-identical. The overlay itself is checked on the
 Spark, in tests/integration/test_scratch_overlay.py."""
 
+import ensurepip
 import hashlib
 import os
 import shutil
 import subprocess
-import sys
 import zipfile
 from pathlib import Path
 
@@ -36,6 +36,26 @@ def digest(root: Path) -> dict[str, str]:
             else:
                 found[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
     return found
+
+
+SYSTEM_PYTHON = "/usr/bin/python3"  # root's, outside /home: a venv's link to it may stay (a file no one here can write)
+
+
+def system_venv(venv: Path, *, pip: bool = True) -> None:
+    """A venv on the system's python3, as a state's engine makes one: its bin/python links to a file no one here can
+    write, outside /home. With pip: its own ensurepip, or else the pip wheel this interpreter bundles (Ubuntu's
+    python3 has no ensurepip without python3-venv)."""
+    if pip and subprocess.run([SYSTEM_PYTHON, "-m", "venv", str(venv)], capture_output=True).returncode == 0:
+        return
+    shutil.rmtree(venv, ignore_errors=True)
+    subprocess.run([SYSTEM_PYTHON, "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
+    if pip:
+        bundled = next((Path(ensurepip.__file__).parent / "_bundled").glob("pip-*.whl"))
+        subprocess.run(
+            [str(venv / "bin" / "python"), f"{bundled}/pip", "install", "--no-index", "--no-cache-dir",
+             "--disable-pip-version-check", str(bundled)],
+            check=True, capture_output=True,
+        )  # fmt: skip
 
 
 def stand_in(lower: Path, merged: Path) -> None:
@@ -110,19 +130,33 @@ def test_attack_a_folder_link_out_of_the_state_is_refused(state: Path, tmp_path:
     assert digest(state) == before and digest(outside) == outside_before
 
 
-def test_a_link_to_a_file_no_one_here_can_write_is_kept(state: Path, tmp_path: Path) -> None:
-    """A venv's bin/python links to the system interpreter: outside the state, but not writable here."""
-    target = Path(sys.executable).resolve()
-    if os.access(target, os.W_OK):
-        target = Path("/bin/sh").resolve()
+def test_a_link_to_a_file_no_one_here_can_write_is_kept_and_listed(state: Path, tmp_path: Path) -> None:
+    """A venv's bin/python links to the system interpreter: outside the scratch, but no one here can write it, and it
+    is not under /home, the state or its parent. It stays, and the evidence lists it."""
     (state / "venv" / "bin").mkdir(parents=True)
-    (state / "venv" / "bin" / "python3").symlink_to(target)
+    (state / "venv" / "bin" / "python3").symlink_to(SYSTEM_PYTHON)
     merged = tmp_path / "merged"
     stand_in(state, merged)
 
-    scratch.prepare(state, merged)
+    prepared = scratch.prepare(state, merged)
 
-    assert os.readlink(merged / "venv" / "bin" / "python3") == str(target)
+    assert os.readlink(merged / "venv" / "bin" / "python3") == SYSTEM_PYTHON
+    assert set(prepared.read_only_targets) <= {SYSTEM_PYTHON, os.path.realpath(SYSTEM_PYTHON)}
+    assert prepared.read_only_targets
+
+
+def test_a_link_to_a_file_this_user_can_write_outside_is_refused(state: Path, tmp_path: Path) -> None:
+    """A venv on an interpreter this user can write (Homebrew's, uv's under $HOME) is not the scratch's own."""
+    writable = tmp_path / "interpreters" / "python3.15"
+    writable.parent.mkdir()
+    writable.write_bytes(b"#!/bin/sh\n")
+    (state / "venv" / "bin").mkdir(parents=True)
+    (state / "venv" / "bin" / "python3").symlink_to(writable)
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    with pytest.raises(scratch.ScratchError, match=r"venv/bin/python3 -> .*python3.15: lands in the state's parent"):
+        scratch.prepare(state, merged)
 
 
 def test_attack_b_an_in_place_write_never_reaches_the_real_file(state: Path, tmp_path: Path) -> None:
@@ -164,9 +198,7 @@ def test_attack_c_the_scratchs_pip_installs_into_the_scratch_only(state: Path, t
     installs into the real site-packages. Once prepared, the scratch's pip is its own: an install lands in the
     scratch, and the real state is byte-identical."""
     venv = state / "polystrata" / "terminal" / ".venv"
-    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
-    if not (venv / "bin" / "pip").exists():
-        pytest.fail("the venv has no bin/pip to attack with")
+    system_venv(venv)
     package = wheel(tmp_path)
     merged = tmp_path / "merged"
     stand_in(state, merged)
@@ -188,7 +220,7 @@ def test_attack_c_the_scratchs_pip_installs_into_the_scratch_only(state: Path, t
 def test_without_preparing_the_copied_pip_writes_the_real_venv(state: Path, tmp_path: Path) -> None:
     """The control: the attack is real, so the test above passes for the right reason."""
     venv = state / "venv"
-    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
+    system_venv(venv)
     package = wheel(tmp_path)
     merged = tmp_path / "merged"
     stand_in(state, merged)
@@ -247,7 +279,7 @@ def test_every_text_reference_to_the_state_is_rewritten(state: Path, tmp_path: P
 def test_activating_the_scratchs_venv_puts_its_own_bin_first(state: Path, tmp_path: Path) -> None:
     """`. bin/activate; pip install` in the scratch must reach the scratch's pip, not the real one."""
     venv = state / "venv"
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
+    system_venv(venv, pip=False)
     merged = tmp_path / "merged"
     stand_in(state, merged)
 
@@ -266,14 +298,16 @@ def test_a_folder_of_the_state_that_cannot_be_read_is_refused(state: Path, tmp_p
     locked.mkdir()
     merged = tmp_path / "merged"
     stand_in(state, merged)
-    locked.chmod(0)
+    for folder in (locked, merged / "models" / "locked"):  # the overlay shows the lower folder's mode
+        folder.chmod(0)
     try:
         with pytest.raises(scratch.ScratchError, match=r"cannot read .*models/locked"):
             scratch.prepare(state, merged)
         with pytest.raises(scratch.ScratchError, match=r"cannot read .*models/locked"):
             scratch.fingerprint(state)
     finally:
-        locked.chmod(0o755)
+        for folder in (locked, merged / "models" / "locked"):
+            folder.chmod(0o755)
 
 
 def test_keep_shows_only_those_paths(state: Path, tmp_path: Path) -> None:
@@ -323,3 +357,147 @@ def test_a_scratch_area_inside_the_state_is_refused(state: Path) -> None:
         scratch.ScratchHome(state, state / "tmp", run=lambda argv: 0).open()
 
     assert not (state / "tmp").exists()
+
+
+# ---------------------------------------------------------------- every link, judged from the scratch (re-review B1)
+
+
+def other_spelling(path: Path) -> str:
+    """The same folder through another path: on the Mac `/var/...` for `/private/var/...` (a link), else `//`."""
+    text = str(path)
+    if text.startswith("/private/"):
+        return text.removeprefix("/private")
+    return "/" + text
+
+
+def test_the_re_reviews_links_never_reach_the_real_state(tmp_path: Path) -> None:
+    """Re-review B1's reproduction: the scratch area beside the state, a relative link that is broken from the state
+    but reaches it from merged/ (one level deeper), and an absolute link through another spelling of the state's path.
+    The first refuses the scratch; nothing is left mounted or made, and the real weights are as they were."""
+    from tests.unit.test_spark_session import stand_in_run
+
+    real = tmp_path / "parent" / "spark-llm"
+    (real / "models" / "m").mkdir(parents=True)
+    (real / "models" / "m" / "w.bin").write_bytes(b"REAL WEIGHTS\n")
+    (real / "models" / "alias").symlink_to(f"{other_spelling(real)}/models/m")
+    (real / "cache").symlink_to("../../spark-llm/models/m")
+    before = digest(real)
+    home = scratch.ScratchHome(real, tmp_path / "parent", run=stand_in_run([]))
+
+    with pytest.raises(scratch.ScratchError) as refused:
+        home.open()
+
+    assert f"cache -> ../../spark-llm/models/m: lands in the real state ({real}/models/m)" in str(refused.value)
+    assert "models/alias" not in str(refused.value)  # retargeted into the scratch: not a finding
+    assert digest(real) == before and not home.area.exists()
+
+
+@pytest.mark.parametrize(
+    "spelled",
+    ["{state}//models/m", "{state}/./models/m", "{state}/models/../models/m", "{parent}/x/../spark-llm/models/m",
+     "{other}/models/m", "{state}/models/m/"],
+)  # fmt: skip
+def test_every_spelling_of_the_state_is_retargeted_into_the_scratch(state: Path, tmp_path: Path, spelled: str) -> None:
+    """`//` (v1 writes it when SPARK_LLM_HOME ends in `/`), `/./`, `..`, a trailing slash and another path to the same
+    folder: each is the state, and the link is made the merged folder's, never `/models/m`."""
+    (state / "alias").symlink_to(spelled.format(state=state, parent=state.parent, other=other_spelling(state)))
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    prepared = scratch.prepare(state, merged)
+
+    assert os.readlink(merged / "alias") == str(merged / "models" / "m")
+    assert "alias" in prepared.links
+
+
+def test_a_link_to_the_state_itself_is_the_merged_folder(state: Path, tmp_path: Path) -> None:
+    (state / "home").symlink_to(f"{state}/")
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    scratch.prepare(state, merged)
+
+    assert os.readlink(merged / "home") == str(merged)
+
+
+@pytest.mark.parametrize(
+    ("name", "target"),
+    [
+        ("cache", "../../spark-llm/models/m"),  # climbs out of merged/ into the real state beside the area
+        ("up", "../outside"),  # climbs out of merged/ into the area
+        ("deep", "a/../../../x"),
+        ("sibling", "{parent}/other-project/notes"),  # the state's parent, missing or not
+        ("home", "/home/someone-else/.cache/x"),  # under /home: never a container's own path
+    ],
+)
+def test_a_link_that_lands_outside_the_scratch_is_refused(state: Path, tmp_path: Path, name: str, target: str) -> None:
+    """Judged from merged/, broken or not; a relative link has no exemption."""
+    (state / name).symlink_to(target.format(parent=state.parent))
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    with pytest.raises(scratch.ScratchError, match=rf"{name} -> .*: lands"):
+        scratch.prepare(state, merged)
+
+
+def test_the_real_states_link_shapes(state: Path, tmp_path: Path) -> None:
+    """What ~/spark-llm holds on the Spark (Task 29, fix round 3): container-internal absolute links, broken on the
+    host (`/src/...`, `/npm-install/...`); one absolute link that spells the state's own path; relative links inside,
+    some broken. All may stay; each container path is listed, by its missing prefix."""
+    tool = state / "polystrata" / "tool"
+    (tool / "node_modules" / ".bin").mkdir(parents=True)
+    (tool / "node_modules" / ".bin" / "tsc").symlink_to("/npm-install/node_modules/typescript/bin/tsc")
+    (tool / "node_modules" / ".bin" / "eslint").symlink_to("/npm-install/node_modules/eslint/bin/eslint.js")
+    (tool / "app").symlink_to("/src/app/dist")
+    (tool / "state-home").symlink_to(f"{state}/models")
+    (tool / "vendored").symlink_to("node_modules/.bin/tsc")  # relative, inside, to a broken link
+    (tool / "missing").symlink_to("not-built-yet/out.js")  # relative, inside, broken
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    prepared = scratch.prepare(state, merged)
+
+    assert prepared.container_prefixes == {"/npm-install": 3, "/src": 1}  # `vendored` ends at tsc's target too
+    assert os.readlink(merged / "polystrata" / "tool" / "state-home") == str(merged / "models")
+    assert os.readlink(merged / "polystrata" / "tool" / "missing") == "not-built-yet/out.js"
+
+
+def test_a_container_path_under_an_existing_folder_must_be_missing_above_the_target(
+    state: Path, tmp_path: Path
+) -> None:
+    """A dangling link to `/tmp/new` would create that file on a write; only a target under a missing folder is a
+    container's own."""
+    (state / "dangling").symlink_to(f"{tmp_path}/created-by-a-write")
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    with pytest.raises(scratch.ScratchError, match="dangling -> "):
+        scratch.prepare(state, merged)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("home = {state}//venv/bin\n", "home = {merged}/venv/bin\n"),
+        ("home = {state}/./venv/bin\n", "home = {merged}/venv/bin\n"),
+        ("home = {parent}/x/../spark-llm/venv\n", "home = {merged}/venv\n"),
+        ("home = {parent}/x/y/../../spark-llm/venv\n", "home = {merged}/venv\n"),
+        ("url = file://{state}/venv\n", "url = file://{merged}/venv\n"),
+        ("CFLAGS = -I{state}/include -L{state}//lib\n", "CFLAGS = -I{merged}/include -L{merged}/lib\n"),
+        ("dir = {other}/models\n", "dir = {merged}/models\n"),
+        ("trailing = {state}/\n", "trailing = {merged}/\n"),
+        ("out = {state}/../other\n", "out = {state}/../other\n"),  # enters the state and climbs out: not its path
+        ("old = {state}-old/x\n", "old = {state}-old/x\n"),
+    ],
+)
+def test_every_spelling_of_the_state_in_text_is_rewritten(
+    state: Path, tmp_path: Path, text: str, expected: str
+) -> None:
+    merged = tmp_path / "merged"
+    names = {"state": state, "parent": state.parent, "other": other_spelling(state), "merged": merged}
+    (state / "notes.cfg").write_text(text.format(**names))
+    stand_in(state, merged)
+
+    scratch.prepare(state, merged)
+
+    assert (merged / "notes.cfg").read_text() == expected.format(**names)
