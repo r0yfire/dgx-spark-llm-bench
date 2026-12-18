@@ -18,8 +18,14 @@ What the overlay cannot do by itself, prepare() does in the merged tree before a
   or not: one that lands in the real state, in its parent or anywhere outside the merged tree refuses the scratch
   (ScratchError, naming each), but for a container's own path (an absolute target under a folder the host does not
   have, away from /home, $HOME, the state and its parent) and a file no one here can write outside those; both are
-  listed (Prepared) for the evidence.
-Nothing falls back silently: anything that cannot be done raises, a folder or file of the state this user cannot read
+  listed (Prepared) for the evidence;
+- a regular file this user cannot read (one the tools' containers wrote as root, mode 600: ruling R29-8) is left as it
+  is and listed: the overlay keeps it read-only to the scratch (a write copies it up), the rewrite cannot apply to it,
+  and the fingerprint covers it by its metadata. One this user cannot read yet can write refuses the scratch (it
+  should not happen), and so does a special file (a FIFO, socket or device reaches past the overlay);
+- a text naming the state from the home folder (`~/spark-llm`, `$HOME/spark-llm`), which the rewrite does not change,
+  is listed: it mentions the state in a form the rewrite does not change, and nothing the harness runs is one.
+Nothing else falls back silently: anything that cannot be done raises, a folder of the state this user cannot read
 included. A binary file naming the state (a compiled RPATH, a .pyc's source path) is not rewritten: the fingerprint
 below is what catches a write through one.
 
@@ -30,6 +36,7 @@ harness's) acts only on an area this open made: ScratchHome.load checks its name
 import hmac
 import json
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -68,6 +75,19 @@ class Prepared:
     # outside /home, the state and its parent (a venv's `bin/python` -> `/usr/bin/python3`), by the file.
     container_prefixes: dict[str, int] = field(default_factory=dict)
     read_only_targets: dict[str, int] = field(default_factory=dict)
+    # Ruling R29-8: regular files this user cannot read, left as they are (path, owner, mode, size); and texts that
+    # mention the state in a form the rewrite does not change (`~/spark-llm`, `$HOME/spark-llm`), which the harness
+    # does not run.
+    unreadable: list[dict[str, str | int]] = field(default_factory=list)
+    unrewritten: list[str] = field(default_factory=list)
+
+
+def owner_name(uid: int) -> str:
+    """A user's name, or its number when the system has no name for it."""
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
 
 
 def _refuse(error: OSError) -> None:
@@ -128,16 +148,52 @@ def _embedded_pattern(spelled: str) -> re.Pattern[bytes]:
 
 
 def _referring_text(path: Path) -> bytes | None:
-    """The file's bytes when it is text (no NUL in its first TEXT_PROBE bytes); None for a binary file."""
+    """The file's bytes when it is text (no NUL in its first TEXT_PROBE bytes); None for a binary file. A file this
+    user may not read raises PermissionError, for prepare() to judge (R29-8); any other failure refuses the scratch."""
     try:
         with path.open("rb") as handle:
             head = handle.read(TEXT_PROBE)
             if b"\0" in head:
                 return None
             return head + handle.read()
+    except PermissionError:
+        raise
     except OSError as error:
         _refuse(error)
         raise  # never reached: _refuse raises
+
+
+def _unreadable(rel: str, path: Path, info: os.stat_result, prepared: Prepared) -> str | None:
+    """A regular file this user cannot read (ruling R29-8): listed, and left as it is, when this user cannot write it
+    either; else why it refuses the scratch."""
+    mode = f"{stat.S_IMODE(info.st_mode):03o}"
+    if os.access(path, os.W_OK):
+        return f"{rel}: this user cannot read it, yet can write it ({owner_name(info.st_uid)}, mode {mode})"
+    prepared.unreadable.append({"path": rel, "owner": owner_name(info.st_uid), "mode": mode, "size": info.st_size})
+    return None
+
+
+SPECIAL = {stat.S_IFIFO: "a FIFO", stat.S_IFSOCK: "a socket", stat.S_IFCHR: "a character device",
+           stat.S_IFBLK: "a block device"}  # fmt: skip
+
+
+def _home_forms(lower: Path) -> re.Pattern[bytes] | None:
+    """The state's path as text may give it from the home folder, which the rewrite does not change (`~/spark-llm`,
+    `$HOME/spark-llm`, `${HOME}/spark-llm`), with no longer name after it (`~/spark-llm-old` is another folder); None
+    when the state is not under $HOME."""
+    home = os.environ.get("HOME")
+    if not home:
+        return None
+    rels = {
+        spelled[len(base) + 1 :]
+        for spelled in _spellings(lower)
+        for base in (lexical(home), os.path.realpath(home))
+        if base != "/" and spelled.startswith(base + "/")
+    }
+    if not rels:
+        return None
+    names = b"|".join(re.escape(rel.encode()) for rel in sorted(rels))
+    return re.compile(rb"(?:~|\$HOME|\$\{HOME\})/(?:" + names + rb")(?!" + PATH_CHAR + rb")")
 
 
 class _Rewriter:
@@ -242,21 +298,25 @@ def _landing(landed: str, absolute: bool, places: _Places, prepared: Prepared) -
     return f"lands outside the scratch ({landed})"
 
 
-def _judge_link(
-    rel: str, path: Path, spellings: Sequence[str], merged: Path, places: _Places, prepared: Prepared
-) -> list[str]:
-    """Retarget an absolute link into the state to the merged tree (every spelling of the state's path), then judge
-    where the link lands from its place in the merged tree, read lexically and through the links on its way, broken
-    or not. Returns why it may not stay ([] when it may)."""
+def _retarget_link(rel: str, path: Path, spellings: Sequence[str], merged: Path, prepared: Prepared) -> str:
+    """Make an absolute link into the state (every spelling of the state's path) the merged tree's. Returns the link's
+    target as it was, for the judgement's messages."""
     raw = os.readlink(path)
-    target = raw
     if os.path.isabs(raw):
         inner = _in_state(raw, spellings)
         if inner is not None:
-            target = str(_in_merged(inner, merged))
             path.unlink()
-            path.symlink_to(target)
+            path.symlink_to(_in_merged(inner, merged))
             prepared.links.append(rel)
+    return raw
+
+
+def _judge_link(rel: str, raw: str, path: Path, places: _Places, prepared: Prepared) -> list[str]:
+    """Where the link at `path` (its target was `raw`) lands from its place in the merged tree, read lexically and
+    through the links on its way, broken or not; called once every link is retargeted, so a chain through an absolute
+    link into the state is followed into the merged tree, whatever order the walk found them in (re-review of fix
+    round 3, R1). Returns why it may not stay ([] when it may)."""
+    target = os.readlink(path)
     # Read as text from its place (a relative link has no container exemption: it climbs), then through the links on
     # its way as the kernel would (a chain ends in some link's own target; an absolute one, if it leaves the scratch).
     lexically = lexical(os.path.join(os.path.dirname(str(path)), target))
@@ -272,30 +332,48 @@ def _judge_link(
 
 
 def prepare(lower: Path, merged: Path, keep: Sequence[str] = ()) -> Prepared:
-    """Make the merged tree (the overlay of `lower`) safe to run on (re-review of Task 29's fix rounds: N2, B1). Hide
-    the run markers at the top level (or, with `keep`, everything but those paths); make every spelling of the state's
-    path in text the merged path; retarget every absolute link into the state to the merged tree; then judge every
-    link from its place in the merged tree, and refuse the scratch (ScratchError, naming each) when one lands in the
-    real state, in its parent, or anywhere outside the merged tree, but for a container's own path (an absolute
-    target under a path the host does not have, away from /home, the state and its parent) and a file no one here
-    can write. Writes only through `merged`."""
+    """Make the merged tree (the overlay of `lower`) safe to run on (re-review of Task 29's fix rounds: N2, B1, R1).
+    Hide the run markers at the top level (or, with `keep`, everything but those paths); make every spelling of the
+    state's path in text the merged path; retarget every absolute link into the state to the merged tree; then, once
+    all of that is done, judge every link from its place in the merged tree, and refuse the scratch (ScratchError,
+    naming each) when one lands in the real state, in its parent, or anywhere outside the merged tree, but for a
+    container's own path (an absolute target under a path the host does not have, away from /home, the state and its
+    parent) and a file no one here can write. A regular file this user cannot read is listed and left as it is, unless
+    this user can write it; a special file refuses the scratch (ruling R29-8). Writes only through `merged`."""
     spellings = _spellings(lower)
     places = _Places.of(lower, merged)
     prepared = Prepared(hidden=_hide(merged, keep))
     rewrite = _Rewriter(spellings, merged)
+    home_forms = _home_forms(lower)
+    links: list[tuple[str, str, Path]] = []
     wrong: list[str] = []
     for rel, path, info in _walk(merged):
-        if stat.S_ISLNK(info.st_mode):
-            wrong += _judge_link(rel, path, spellings, merged, places, prepared)
-        elif stat.S_ISREG(info.st_mode) and rel.split("/", 1)[0] not in EVIDENCE:
-            data = _referring_text(path)
-            text = None if data is None else rewrite(data)
-            if text is not None and text != data:
+        kind = stat.S_IFMT(info.st_mode)
+        if kind == stat.S_IFLNK:
+            links.append((rel, _retarget_link(rel, path, spellings, merged, prepared), path))
+        elif kind in SPECIAL:
+            wrong.append(f"{rel}: {SPECIAL[kind]}, which reaches past the overlay")
+        elif kind == stat.S_IFREG and rel.split("/", 1)[0] not in EVIDENCE:
+            try:
+                data = _referring_text(path)
+            except PermissionError:
+                odd = _unreadable(rel, path, info, prepared)
+                if odd is not None:
+                    wrong.append(odd)
+                continue
+            if data is None:
+                continue
+            if home_forms is not None and home_forms.search(data):
+                prepared.unrewritten.append(rel)
+            text = rewrite(data)
+            if text != data:
                 _write_in_scratch(path, text, info)
                 prepared.texts.append(rel)
+    wrong += [found for rel, raw, path in links for found in _judge_link(rel, raw, path, places, prepared)]
     if wrong:
         raise ScratchError(
-            "the state holds links that lead out of the scratch; a scratch of it is not safe:\n  " + "\n  ".join(wrong)
+            "the state holds what a scratch of it cannot keep apart from the real state; a scratch of it is not safe:"
+            "\n  " + "\n  ".join(wrong)
         )
     return prepared
 

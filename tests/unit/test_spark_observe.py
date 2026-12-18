@@ -5,6 +5,7 @@ touches a real engine, server, container or state folder."""
 import hashlib
 import os
 import socket
+import stat
 import threading
 from pathlib import Path
 
@@ -388,6 +389,123 @@ def test_scan_files_lists_what_it_cannot_read(tmp_path: Path) -> None:
         locked.chmod(0o600)
 
     assert scan.unreadable == ["root-owned.log"]
+
+
+# ---------------------------------------------------------------- files this user cannot read, read as root (R29-9)
+
+# The stand-in `sudo` on PATH: it records its argv and environment, then plays root for the scan's one read (`dd`,
+# never following a link) of a file this user owns, giving read permission for the read and taking it back. A file
+# listed in `deny`, beside it, is one even root cannot read.
+STAND_IN_SUDO = r"""#!/bin/bash
+here=$(cd "$(dirname "$0")" && pwd)
+{ printf 'argv:'; printf ' %s' "$@"; printf '\nenv:\n'; env; printf 'end\n'; } >>"$here/calls.log"
+[ "$1" = -n ] && [ "$2" = dd ] || exit 2
+file=""
+for word in "${@:3}"; do
+  case $word in if=*) file=${word#if=} ;; esac
+done
+{ [ -n "$file" ] && [ ! -L "$file" ]; } || exit 1
+if grep -qxF -- "$file" "$here/deny" 2>/dev/null; then echo "dd: $file: Permission denied" >&2; exit 1; fi
+mode=$(stat -f %Lp "$file" 2>/dev/null || stat -c %a "$file")
+chmod u+r "$file" && cat -- "$file"
+rc=$?
+chmod "$mode" "$file"
+exit $rc
+"""
+KEY = b"sk-local-" + b"ab" * 16
+
+
+@pytest.fixture
+def stand_in_sudo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The stand-in `sudo`, first on PATH; returns its folder (calls.log, deny)."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "sudo").write_text(STAND_IN_SUDO)
+    (folder / "sudo").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return folder
+
+
+def locked(path: Path, data: bytes) -> str:
+    """A file this user cannot read (a container's, root's, mode 600; here this user's, mode 000)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(0)
+    assert not os.access(path, os.R_OK), "this test needs a user the mode keeps out (not root)"
+    return str(path)
+
+
+def scanned_state(tmp_path: Path) -> Path:
+    state = tmp_path / "state"
+    locked(state / "myllmbox" / "cache" / "modelinfos" / "holds.json", b'{"key": "' + KEY + b'"}\n')
+    locked(state / "myllmbox" / "cache" / "modelinfos" / "clean.json", b'{"arch": "Qwen4ExpMTP"}\n')
+    (state / "logs").mkdir()
+    (state / "logs" / "server.log").write_bytes(b"started\n")
+    return state
+
+
+def test_a_file_this_user_cannot_read_is_read_as_root_and_the_key_found(tmp_path: Path, stand_in_sudo: Path) -> None:
+    """R29-9: the key scan covers every file. One this user cannot read is read through `sudo -n` and matched here;
+    the one holding the key is a hit, the one without it passes; both are left as they were."""
+    state = scanned_state(tmp_path)
+
+    scan = observe.scan_files(state, [KEY], allowed=(), limit=1024, as_root=True)
+
+    assert scan.hits == ["myllmbox/cache/modelinfos/holds.json"]
+    assert scan.as_root == {
+        "myllmbox/cache/modelinfos/clean.json": "not found",
+        "myllmbox/cache/modelinfos/holds.json": "found",
+    }
+    assert (scan.unreadable, scan.scanned) == ([], 3)
+    for name in ("holds.json", "clean.json"):
+        assert stat.S_IMODE((state / "myllmbox" / "cache" / "modelinfos" / name).lstat().st_mode) == 0
+
+
+def test_a_file_even_root_cannot_read_fails_the_scan(tmp_path: Path, stand_in_sudo: Path) -> None:
+    state = scanned_state(tmp_path)
+    (stand_in_sudo / "deny").write_text(str(state / "myllmbox" / "cache" / "modelinfos" / "clean.json") + "\n")
+
+    scan = observe.scan_files(state, [KEY], allowed=(), limit=1024, as_root=True)
+
+    assert scan.unreadable == ["myllmbox/cache/modelinfos/clean.json"]
+    assert scan.as_root["myllmbox/cache/modelinfos/clean.json"] == "not read (exit 1)"
+    assert scan.hits == ["myllmbox/cache/modelinfos/holds.json"]
+
+
+def test_the_key_is_in_no_argv_environment_or_output_of_the_read_as_root(
+    tmp_path: Path, stand_in_sudo: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The reader is handed a path, never the key: its argv is the fixed read, its environment PATH alone, and what it
+    sends back is matched in this process. Nothing it or the scan records or prints holds the key."""
+    state = scanned_state(tmp_path)
+
+    scan = observe.scan_files(state, [KEY], allowed=(), limit=1024, as_root=True)
+
+    calls = (stand_in_sudo / "calls.log").read_text()
+    argvs = [line for line in calls.splitlines() if line.startswith("argv:")]
+    assert argvs == [
+        f"argv: -n dd if={state}/myllmbox/cache/modelinfos/{name} iflag=nofollow bs=1M status=none"
+        for name in ("clean.json", "holds.json")
+    ]
+    passed = {line.split("=", 1)[0] for line in calls.splitlines() if "=" in line and not line.startswith("argv:")}
+    assert passed <= {"PATH", "PWD", "SHLVL", "_", "OLDPWD"}, passed  # bash adds the rest itself
+    out, err = capfd.readouterr()
+    holding = [name for name, text in (("calls.log", calls), ("stdout", out), ("stderr", err), ("scan", repr(scan)))
+               if KEY.decode() in text or "abababab" in text]  # fmt: skip
+    assert holding == []
+
+
+def test_without_as_root_a_file_this_user_cannot_read_still_fails_and_sudo_is_not_run(
+    tmp_path: Path, stand_in_sudo: Path
+) -> None:
+    """Reading as root is only asked for (the tier under SPARK_LLM_SPARK_TESTS=1, the harness under VERIFY_OWNER_OK=1);
+    without it, such a file fails the scan, as before."""
+    state = scanned_state(tmp_path)
+
+    scan = observe.scan_files(state, [KEY], allowed=(), limit=1024)
+
+    assert scan.unreadable == ["myllmbox/cache/modelinfos/clean.json", "myllmbox/cache/modelinfos/holds.json"]
+    assert scan.as_root == {} and not (stand_in_sudo / "calls.log").exists()
 
 
 # ---------------------------------------------------------------- the command-line watch

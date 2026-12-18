@@ -19,6 +19,7 @@ import re
 import secrets
 import socket
 import stat
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -373,18 +374,47 @@ def make_canaries() -> dict[str, str]:
 @dataclass
 class FileScan:
     """What scan_files found: the files holding a needle (outside `allowed`), each allowed file's mode, the files
-    left out for their size, those it could not read, and how many it read. Never a file's text."""
+    left out for their size, those it could not read, and how many it read; with `as_root`, what each file this user
+    cannot read gave when read as root ("found", "not found", or "not read (exit N)"). Never a file's text."""
 
     scanned: int = 0
     hits: list[str] = field(default_factory=list)
     allowed: dict[str, int] = field(default_factory=dict)
     large: list[str] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
+    as_root: dict[str, str] = field(default_factory=dict)
 
 
-def scan_files(root: Path, needles: Sequence[bytes], *, allowed: Collection[str], limit: int) -> FileScan:
+# The one reader of a file this user cannot read (ruling R29-9): `dd` as root, read-only, never following a link, its
+# bytes on its standard output, a pipe into the scan's own process. It is handed the path, never the key.
+ROOT_READ = ("sudo", "-n", "dd")
+ROOT_READ_FLAGS = ("iflag=nofollow", "bs=1M", "status=none")
+
+
+def read_as_root(path: Path, *, timeout: float = 600) -> tuple[bytes | None, int]:
+    """The bytes of a file this user cannot read, read through `sudo -n dd` (ROOT_READ) into this process's memory:
+    written nowhere and printed nowhere (the reader's errors are dropped; its exit status is kept). Its environment is
+    PATH alone, its argv the fixed read and the path, so no argv or environment carries the key: the match is made
+    here. Returns (bytes, 0), or (None, the exit status) when even root cannot read it (-1: it did not run)."""
+    argv = [*ROOT_READ, f"if={path}", *ROOT_READ_FLAGS]
+    try:
+        done = subprocess.run(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, timeout=timeout, check=False,
+        )  # fmt: skip
+    except OSError, subprocess.TimeoutExpired:
+        return None, -1
+    return (done.stdout, 0) if done.returncode == 0 else (None, done.returncode)
+
+
+def scan_files(
+    root: Path, needles: Sequence[bytes], *, allowed: Collection[str], limit: int, as_root: bool = False
+) -> FileScan:
     """Every regular file under `root` (links not followed) up to `limit` bytes, searched for each needle. A file
-    whose path relative to `root` is in `allowed` is not a hit; its mode is recorded instead."""
+    whose path relative to `root` is in `allowed` is not a hit; its mode is recorded instead. A file this user cannot
+    read is unreadable, unless `as_root` (the tier under SPARK_LLM_SPARK_TESTS=1, the harness under VERIFY_OWNER_OK=1:
+    ruling R29-9): then it is read through read_as_root and searched here, and only one even root cannot read is
+    unreadable. A folder this user cannot list is unreadable either way."""
     scan = FileScan()
 
     def unlistable(error: OSError) -> None:
@@ -406,6 +436,17 @@ def scan_files(root: Path, needles: Sequence[bytes], *, allowed: Collection[str]
                 continue
             try:
                 data = path.read_bytes()
+            except PermissionError:
+                if not as_root:
+                    scan.unreadable.append(rel)
+                    continue
+                read, code = read_as_root(path)
+                if read is None:
+                    scan.unreadable.append(rel)
+                    scan.as_root[rel] = f"not read (exit {code})"
+                    continue
+                data = read
+                scan.as_root[rel] = "found" if any(needle in data for needle in needles) else "not found"
             except OSError:
                 scan.unreadable.append(rel)
                 continue

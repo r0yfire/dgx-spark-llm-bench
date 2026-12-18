@@ -47,7 +47,7 @@ def spark() -> Iterator[Spark]:
     try:
         tier.begin()
     except SettingError as error:
-        pytest.fail(str(error), pytrace=False)
+        pytest.fail(session.reported(error), pytrace=False)
     try:
         yield tier
     finally:

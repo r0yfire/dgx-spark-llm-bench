@@ -586,7 +586,8 @@ class Spark:
     def begin(self) -> None:
         """Check that nothing runs (busy), make the scratch state when that is the choice, then take the baseline
         (listeners, free memory, the key file) and start the command-line watch. Raises SettingError naming what
-        runs: the tier never stops a server it did not start."""
+        runs: the tier never stops a server it did not start. Anything that fails once the scratch state is mounted
+        unmounts it (end) before the error is raised."""
         if sys.platform != "linux":
             raise SettingError("tests/spark run on the Spark (Linux), not here")
         found = self.busy()
@@ -602,14 +603,22 @@ class Spark:
             except (scratch.ScratchError, OSError) as error:
                 raise SettingError(f"no scratch state of {self.settings.real_home}: {error}") from None
             self.scratch = home
-            self.names = observe.state_names(self.home)
-            self.record_scratch(area=str(home.area), real=str(home.real), prepared=asdict(home.prepared))
+        # Mounted from here on: whatever fails ends the session, which unmounts the scratch state, before it is
+        # reported (re-review of fix round 3, R2); an end that fails too is noted on the error.
         try:
+            if self.scratch is not None:
+                self.names = observe.state_names(self.home)
+                self.record_scratch(
+                    area=str(self.scratch.area), real=str(self.scratch.real), prepared=asdict(self.scratch.prepared)
+                )
             self.baseline = self.snapshot()
             self.secret()
             self.watch.start()
-        except BaseException:
-            self.end()
+        except BaseException as error:
+            try:
+                self.end()
+            except BaseException as also:
+                error.add_note(f"ending the session after that failed too: {reported(also)}")
             raise
 
     def end(self) -> None:
@@ -635,25 +644,47 @@ class Spark:
         try:
             changes = home.close()
         except scratch.ScratchError as error:
-            self.record_scratch(closed=False, error=str(error))
+            self._record_beside(error, closed=False, error=str(error))
             raise
-        self.record_scratch(closed=True, real_state_changes=changes)
         if changes:
-            raise RuntimeError(
+            changed = RuntimeError(
                 f"the real state {self.settings.real_home} changed while its scratch state was mounted:\n  "
                 + "\n  ".join(changes[:40])
             )
+            self._record_beside(changed, closed=True, real_state_changes=changes)
+            raise changed
+        self.record_scratch(closed=True, real_state_changes=changes)
+
+    def reads_as_root(self) -> bool:
+        """Whether the key scans read a file this user cannot read through `sudo -n` (ruling R29-9): only when the
+        tier runs (SPARK_LLM_SPARK_TESTS=1)."""
+        return self.settings.env.get("SPARK_LLM_SPARK_TESTS") == "1"
 
     def record_scratch(self, **fields: object) -> None:
         """The scratch state's evidence, merged into the JSON file SPARK_LLM_SPARK_SCRATCH_RECORD names (spark_tier.sh
         sets it): its area, what the preparation did (the container paths and read-only files its links may reach),
-        and how it closed."""
+        and how it closed. A record that cannot be read or written is a SettingError naming it."""
         name = self.settings.env.get("SPARK_LLM_SPARK_SCRATCH_RECORD")
         if not name:
             return
         path = Path(name)
-        found = json.loads(path.read_text()) if path.exists() else {}
-        path.write_text(json.dumps(found | fields, indent=2) + "\n")
+        try:
+            found = json.loads(path.read_text()) if path.exists() else {}
+            if not isinstance(found, dict):
+                raise ValueError("it holds no JSON object")
+            path.write_text(json.dumps(found | fields, indent=2) + "\n")
+        except (OSError, ValueError) as error:
+            raise SettingError(
+                f"cannot write the scratch record {path} (SPARK_LLM_SPARK_SCRATCH_RECORD): {error}"
+            ) from None
+
+    def _record_beside(self, raised: BaseException, /, **fields: object) -> None:
+        """record_scratch while `raised` is on its way out: a record that cannot be written is noted on it, never
+        raised in its place (the close's own failure, or the real state's changes, is what must be reported)."""
+        try:
+            self.record_scratch(**fields)
+        except SettingError as failed:
+            raised.add_note(str(failed))
 
     def command(self, *args: str, bind: str | None = None, hf_canary: bool = True, timeout: float = 3600) -> Run:
         env = cli_env(
@@ -724,6 +755,12 @@ class Spark:
         if address is None:
             raise SettingError("cannot tell the Spark's LAN address: set SPARK_LLM_SPARK_LAN")
         return address
+
+
+def reported(error: BaseException) -> str:
+    """How the tier reports an error that stops it: its message, then every note on it (an end that failed after it,
+    leaving the scratch state mounted)."""
+    return "\n".join([str(error), *getattr(error, "__notes__", ())])
 
 
 def builds_index(chosen: Sequence[Target]) -> dict[str, int]:

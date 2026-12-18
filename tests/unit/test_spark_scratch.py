@@ -12,6 +12,7 @@ Spark, in tests/integration/test_scratch_overlay.py."""
 import ensurepip
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import zipfile
@@ -501,3 +502,161 @@ def test_every_spelling_of_the_state_in_text_is_rewritten(
     scratch.prepare(state, merged)
 
     assert (merged / "notes.cfg").read_text() == expected.format(**names)
+
+
+# ---------------------------------------------------------------- links judged after every retarget (fix round 3, R1)
+
+# Each: the links made in the state (path -> target; `{state}` is the state's absolute path), the link whose chain
+# passes through an absolute link into the state that the walk reaches after it, and where it must land in merged/.
+THROUGH_A_LATER_LINK = [
+    # beside it, sorted before it (`data` < `home`): the re-review's reproduction
+    ({"pt/home": "{state}", "pt/data": "home/polystrata-data/models"}, "pt/data", "polystrata-data/models"),
+    # shallower than it: the walk yields a folder's entries before it descends
+    (
+        {"polystrata/terminal/state": "{state}", "polystrata/data": "terminal/state/polystrata-data"},
+        "polystrata/data",
+        "polystrata-data",
+    ),
+    # in a folder walked before the folder that holds it; the state's path with a trailing slash
+    ({"z/home": "{state}/", "a/models": "../z/home/polystrata-data/models"}, "a/models", "polystrata-data/models"),
+]
+
+
+def make_links(state: Path, links: dict[str, str]) -> None:
+    (state / "polystrata-data" / "models").mkdir(parents=True)
+    for rel, target in links.items():
+        (state / rel).parent.mkdir(parents=True, exist_ok=True)
+        (state / rel).symlink_to(target.format(state=state))
+
+
+@pytest.mark.parametrize(("links", "name", "lands"), THROUGH_A_LATER_LINK)
+def test_a_link_through_a_later_absolute_link_is_judged_once_that_is_retargeted(
+    state: Path, tmp_path: Path, links: dict[str, str], name: str, lands: str
+) -> None:
+    """Re-review of fix round 3, R1: every absolute link into the state is the scratch's before any link is judged, so
+    a relative link whose chain passes through one lands in merged/, whatever order the walk finds them in."""
+    make_links(state, links)
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    prepared = scratch.prepare(state, merged)
+
+    assert (merged / name).resolve() == (merged / lands).resolve()
+    assert {rel for rel, target in links.items() if target.startswith("{state}")} <= set(prepared.links)
+
+
+@pytest.mark.parametrize(
+    ("target", "wrong"),
+    [
+        ("home/..", "lands in the state's parent folder"),  # through the retargeted link, then out of merged/
+        ("home/../spark-llm/models", "lands in the real state"),  # and on into the real state beside it
+    ],
+)
+def test_a_link_through_a_retargeted_link_that_leaves_the_scratch_is_still_refused(
+    state: Path, tmp_path: Path, target: str, wrong: str
+) -> None:
+    """Judging after the retargets loosens nothing: a chain through a retargeted link is followed into merged/ and on
+    from there, and one that climbs out of merged/ refuses the scratch, as it did before."""
+    make_links(state, {"pt/home": "{state}", "pt/data": target})
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    with pytest.raises(scratch.ScratchError, match=rf"pt/data -> {re.escape(target)}: {wrong}"):
+        scratch.prepare(state, merged)
+
+
+# ---------------------------------------------------------------- files no one here can read (ruling R29-8)
+
+
+def unreadable_in_both(state: Path, merged: Path, rel: str, mode: int) -> os.stat_result:
+    """A file the tools' containers wrote as root, mode 600, as this user meets it in the lower layer and through the
+    overlay: here one this user owns, set to `mode` in the state and in the stand-in copy alike (a copy cannot read
+    it). Returns its stat in the state."""
+    (state / rel).write_bytes(b"root's bytes\n")
+    stand_in(state, merged)
+    for root in (state, merged):
+        (root / rel).chmod(mode)
+    assert not os.access(state / rel, os.R_OK), "this test needs a user the mode keeps out (not root)"
+    return (state / rel).lstat()
+
+
+def test_a_file_no_one_here_can_read_is_listed_and_left_as_it_is(state: Path, tmp_path: Path) -> None:
+    """R29-8: a regular file this user can neither read nor write is no refusal. The overlay keeps it read-only to the
+    scratch (a write copies it up), the rewrite cannot apply to it, and the fingerprint covers it by its metadata. It
+    is listed for the evidence (path, owner, mode, size), and left as it is."""
+    merged = tmp_path / "merged"
+    before = unreadable_in_both(state, merged, "models/m/model-bf16-00001.safetensors", 0o000)
+
+    prepared = scratch.prepare(state, merged)
+
+    entry = {"path": "models/m/model-bf16-00001.safetensors", "owner": scratch.owner_name(before.st_uid),
+             "mode": "000", "size": before.st_size}  # fmt: skip
+    assert prepared.unreadable == [entry]
+    after = (merged / entry["path"]).lstat()
+    assert (after.st_mode, after.st_size, after.st_mtime_ns) == (before.st_mode, before.st_size, before.st_mtime_ns)
+    assert entry["path"] not in prepared.texts
+
+
+def test_a_file_this_user_can_write_but_not_read_refuses_the_scratch(state: Path, tmp_path: Path) -> None:
+    """R29-8's one refusal among regular files: unreadable, yet writable by this user. That should not happen, and it
+    means something odd: the scratch is refused, naming it."""
+    merged = tmp_path / "merged"
+    unreadable_in_both(state, merged, "models/m/odd.bin", 0o200)
+
+    with pytest.raises(scratch.ScratchError, match=r"models/m/odd\.bin: this user cannot read it, yet can write it"):
+        scratch.prepare(state, merged)
+
+
+@pytest.mark.parametrize("change", ["mtime", "mode"])
+def test_the_fingerprint_notices_a_change_to_a_file_no_one_here_can_read(state: Path, change: str) -> None:
+    """The real state's fingerprint is its entries' metadata (lstat, never content), so it covers a file no one here
+    can read: a change to its times or its mode is a change."""
+    path = state / "models" / "m" / "model-bf16-00001.safetensors"
+    path.write_bytes(b"root's bytes\n")
+    path.chmod(0o000)
+    before = scratch.fingerprint(state)
+    if change == "mtime":
+        info = path.lstat()
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    else:
+        path.chmod(0o400)
+
+    assert scratch.fingerprint_changes(before, scratch.fingerprint(state)) == [
+        "models/m/model-bf16-00001.safetensors: changed"
+    ]
+
+
+def test_a_special_file_refuses_the_scratch(state: Path, tmp_path: Path) -> None:
+    """A FIFO, a socket or a device reaches past the overlay (an open of it is the lower layer's own): R29-8 leaves
+    special files to the refusals."""
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+    os.mkfifo(merged / "models" / "pipe")
+
+    with pytest.raises(scratch.ScratchError, match=r"models/pipe: a FIFO"):
+        scratch.prepare(state, merged)
+
+
+def test_text_naming_the_state_from_the_home_folder_is_listed_not_rewritten(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R29-8 on concern 4: `~/spark-llm`, `$HOME/spark-llm` and `${HOME}/spark-llm` are spellings the rewrite does not
+    change. Each file holding one is listed ("mentions the state in a form the rewrite does not change; not run by the
+    harness") and left as it is; `~/spark-llm-old` is another folder."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    texts = {
+        "logs/dl.sh": "cd ~/spark-llm/models\n",
+        "logs/env.sh": 'STATE="$HOME/spark-llm"\n',
+        "logs/braces.sh": "ls ${HOME}/spark-llm/logs\n",
+        "logs/old.sh": "cd ~/spark-llm-old\n",
+    }
+    for rel, text in texts.items():
+        (state / rel).write_text(text)
+    merged = tmp_path / "merged"
+    stand_in(state, merged)
+
+    prepared = scratch.prepare(state, merged)
+
+    assert prepared.unrewritten == ["logs/braces.sh", "logs/dl.sh", "logs/env.sh"]
+    for rel, text in texts.items():
+        assert (merged / rel).read_text() == text

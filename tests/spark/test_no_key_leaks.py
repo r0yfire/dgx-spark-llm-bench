@@ -44,7 +44,9 @@ def test_no_key_in_the_servers_logs(spark: Spark, served: Served, target: Target
     every container the start left running."""
     secret = spark.secret()
     assert secret is not None, f"no key file at {spark.key_file}"
-    scan = observe.scan_files(spark.home / "logs", [secret.value], allowed=(), limit=spark.settings.scan_limit)
+    scan = observe.scan_files(
+        spark.home / "logs", [secret.value], allowed=(), limit=spark.settings.scan_limit, as_root=spark.reads_as_root()
+    )
     containers = [seen.where.removeprefix("container ") for seen in served.seen if seen.where.startswith("container ")]
     in_container_logs = [name for name in containers if secret.value in spark.container_log(name)]
 
@@ -55,11 +57,14 @@ def test_no_key_in_the_servers_logs(spark: Spark, served: Served, target: Target
 
 def test_no_key_in_any_file_log_or_result(spark: Spark) -> None:
     """Every file under the state folder up to SPARK_LLM_SPARK_SCAN_LIMIT_MB (the weights above it are listed, not
-    read): the key is in none but `.api_key` and `cybench/.env`, which are mode 600."""
+    read): the key is in none but `.api_key` and `cybench/.env`, which are mode 600. A file this user cannot read (a
+    container's, root's) is read as root, through `sudo -n` (ruling R29-9); one even root cannot read fails."""
     secret = spark.secret()
     assert secret is not None, f"no key file at {spark.key_file}"
 
-    scan = observe.scan_files(spark.home, [secret.value], allowed=ALLOWED, limit=spark.settings.scan_limit)
+    scan = observe.scan_files(
+        spark.home, [secret.value], allowed=ALLOWED, limit=spark.settings.scan_limit, as_root=spark.reads_as_root()
+    )
 
     assert scan.scanned > 0
     assert scan.hits == []

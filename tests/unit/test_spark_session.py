@@ -3,6 +3,7 @@ runs in, what it keeps of a server it observed, and the order of the tier's test
 runs the package, a server or Docker."""
 
 import dataclasses
+import functools
 import json
 import os
 import re
@@ -693,4 +694,129 @@ def test_the_session_records_its_scratch_states_preparation_and_close(
 
     found = json.loads(record.read_text())
     assert found["prepared"]["container_prefixes"] == {"/src": 1}
+    assert (found["prepared"]["unreadable"], found["prepared"]["unrewritten"]) == ([], [])  # R29-8's lists
     assert (found["closed"], found["real_state_changes"]) == (True, [])
+
+
+# ---------------------------------------------------------------- a failed begin never leaves the scratch mounted (R2)
+
+
+def begin_on_a_stand_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list[list[str]], *, unmount: int = 0
+) -> session.Spark:
+    """A session whose begin() mounts a scratch state of tmp_path/spark-llm through the stand-in (as if on Linux, with
+    nothing running), its record at tmp_path/evidence/scratch.json; an unmount exits `unmount`."""
+    (tmp_path / "spark-llm" / "models").mkdir(parents=True)
+    played = stand_in_run(calls)
+
+    def run(argv: list[str]) -> int:
+        if argv[2] == "umount" and unmount != 0:
+            calls.append(argv)
+            return unmount
+        return played(argv)
+
+    monkeypatch.setattr(session.sys, "platform", "linux")
+    monkeypatch.setattr(scratch, "ScratchHome", functools.partial(scratch.ScratchHome, run=run))
+    env = {"HOME": str(tmp_path), "SPARK_LLM_SPARK_TESTS_SCRATCH": str(tmp_path / "s"),
+           "SPARK_LLM_SPARK_SCRATCH_RECORD": str(tmp_path / "evidence" / "scratch.json")}  # fmt: skip
+    spark = session.Spark(SparkSettings.from_env(env))
+    monkeypatch.setattr(spark, "busy", list)
+    return spark
+
+
+@pytest.mark.parametrize("failure", ["record-folder-missing", "record-not-json", "baseline"])
+def test_a_begin_that_fails_after_the_mount_unmounts_then_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Re-review of fix round 3, R2: whatever fails once the scratch state is mounted (its record's folder missing, a
+    record a killed run left half written, the baseline), begin() unmounts it and removes its area, then raises."""
+    calls: list[list[str]] = []
+    spark = begin_on_a_stand_in(tmp_path, monkeypatch, calls)
+    if failure == "record-not-json":
+        (tmp_path / "evidence").mkdir()
+        (tmp_path / "evidence" / "scratch.json").write_text('{"area": "/x", "prep')
+    elif failure == "baseline":
+        (tmp_path / "evidence").mkdir()
+
+        def snapshot(names: object = None) -> observe.Snapshot:
+            raise OSError("cannot read /proc")
+
+        monkeypatch.setattr(spark, "snapshot", snapshot)
+
+    with pytest.raises((session.SettingError, OSError, ValueError)) as raised:
+        spark.begin()
+
+    assert [argv[2] for argv in calls] == ["mount", "umount"]
+    assert spark.scratch is None and not list((tmp_path / "s").iterdir())
+    if failure != "baseline":
+        assert raised.type is session.SettingError
+        assert "SPARK_LLM_SPARK_SCRATCH_RECORD" in str(raised.value) and "scratch.json" in str(raised.value)
+
+
+def test_a_begin_whose_scratch_cannot_be_unmounted_either_reports_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The unmount is tried; when it fails too, the error says so beside the first one, so the owner knows a scratch
+    state is still mounted, and where."""
+    calls: list[list[str]] = []
+    spark = begin_on_a_stand_in(tmp_path, monkeypatch, calls, unmount=32)
+
+    with pytest.raises((session.SettingError, OSError)) as raised:
+        spark.begin()
+
+    assert [argv[2] for argv in calls] == ["mount", "umount"]
+    notes = "\n".join(getattr(raised.value, "__notes__", []))
+    assert raised.type is session.SettingError and "SPARK_LLM_SPARK_SCRATCH_RECORD" in str(raised.value)
+    assert "could not unmount" in notes and str(spark.home) in notes
+
+
+def test_an_end_reports_the_real_states_change_even_when_its_record_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The close's outcome is what end() must report: a record that cannot be written is a note on it, never the
+    error in its place."""
+    real = tmp_path / "spark-llm"
+    (real / "models").mkdir(parents=True)
+    env = {"HOME": str(tmp_path), "SPARK_LLM_SPARK_TESTS_SCRATCH": str(tmp_path / "s"),
+           "SPARK_LLM_SPARK_SCRATCH_RECORD": str(tmp_path / "missing" / "scratch.json")}  # fmt: skip
+    spark = session.Spark(SparkSettings.from_env(env))
+    calls: list[list[str]] = []
+    home = scratch.ScratchHome(real, tmp_path / "s", run=stand_in_run(calls))
+    spark.scratch, spark.home = home, home.open()
+    spark.baseline = cast(observe.Snapshot, object())
+    monkeypatch.setattr(spark, "wait_nothing_running", list)
+    (real / "models" / "escaped.bin").write_bytes(b"e")
+
+    with pytest.raises((RuntimeError, OSError)) as raised:
+        spark.end()
+
+    assert raised.type is RuntimeError and "models/escaped.bin" in str(raised.value)
+    assert "SPARK_LLM_SPARK_SCRATCH_RECORD" in session.reported(raised.value)
+    assert [argv[2] for argv in calls] == ["mount", "umount"]
+
+
+def test_a_failed_begin_is_reported_with_its_notes() -> None:
+    """tests/spark/conftest.py fails the session with session.reported(error): the error and every note on it (an
+    unmount that failed after it), never the first line alone."""
+    error = session.SettingError("cannot write the scratch record")
+    error.add_note("ending the session after that failed too: could not unmount /s/merged")
+
+    assert session.reported(error) == (
+        "cannot write the scratch record\nending the session after that failed too: could not unmount /s/merged"
+    )
+    assert session.reported(session.SettingError("plain")) == "plain"
+    assert "session.reported(error)" in (ROOT / "tests" / "spark" / "conftest.py").read_text()
+
+
+# ---------------------------------------------------------------- the key scans read as root (ruling R29-9)
+
+
+def test_the_tier_reads_as_root_only_under_its_own_variable() -> None:
+    """The tier's key scans read a file this user cannot read through `sudo -n` only when the tier runs
+    (SPARK_LLM_SPARK_TESTS=1), and both of its scans ask for it."""
+    off = session.Spark(SparkSettings.from_env({"HOME": "/home/x"}))
+    on = session.Spark(SparkSettings.from_env({"HOME": "/home/x", "SPARK_LLM_SPARK_TESTS": "1"}))
+
+    assert (off.reads_as_root(), on.reads_as_root()) == (False, True)
+    text = (ROOT / "tests" / "spark" / "test_no_key_leaks.py").read_text()
+    assert text.count("observe.scan_files(") == text.count("as_root=spark.reads_as_root()") == 2
