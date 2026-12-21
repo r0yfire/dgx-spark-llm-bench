@@ -22,6 +22,7 @@ from spark_llm.errors import EngineExited, SparkLlmError
 from spark_llm.settings import Settings
 from tests.fakes import ConsoleLine
 from tests.fakes.http import HiddenKey
+from tests.parity.compare import Moved
 from tests.unit.machine import Machine, machine, registry
 from tests.unit.oracle_shell import call, oracle_calls, oracle_variables, settings_block
 from tests.unit.test_allowlists import oracle_function
@@ -110,7 +111,24 @@ def hyb(tmp_path: Path) -> Path:
 
 
 def recipe(tmp_path: Path) -> Path:
+    """The package's own checkout of the recipe (differences.toml, vllm-flash-recipe-checkout)."""
+    return base(tmp_path) / SPEC.paths["recipe"]
+
+
+def oracle_recipe(tmp_path: Path) -> Path:
+    """VF_DIR, the Bash tool's checkout: where the oracle's functions here find the recipe."""
     return base(tmp_path) / "blazux"
+
+
+def as_package(text: str, tmp_path: Path) -> str:
+    """The oracle's text with its checkout named as the package's, as a whole path (compare.Moved)."""
+    return Moved(str(oracle_recipe(tmp_path)), str(recipe(tmp_path))).forward(text)
+
+
+def git_folder(m: Machine, tmp_path: Path) -> None:
+    """A checkout's .git: on disk at the oracle's checkout, in the fakes at the package's."""
+    (oracle_recipe(tmp_path) / ".git").mkdir(parents=True, exist_ok=True)
+    m.files.add_dir(recipe(tmp_path) / ".git")
 
 
 def home_machine(tmp_path: Path, env: dict[str, str] | None = None, *, dry_run: bool = False) -> Machine:
@@ -136,9 +154,10 @@ def install_weights(m: Machine, tmp_path: Path) -> None:
 
 
 def install_recipe(m: Machine, tmp_path: Path, *, base_image: str = BASE_IMAGE) -> None:
-    (recipe(tmp_path) / ".git").mkdir(parents=True, exist_ok=True)
-    m.files.add_dir(recipe(tmp_path) / ".git")
-    put(m, recipe(tmp_path) / "Dockerfile", f"FROM {base_image}\nCOPY patches /patches\n")
+    git_folder(m, tmp_path)
+    dockerfile = f"FROM {base_image}\nCOPY patches /patches\n"
+    (oracle_recipe(tmp_path) / "Dockerfile").write_text(dockerfile)
+    m.files.add_file(recipe(tmp_path) / "Dockerfile", dockerfile)
 
 
 def install_layout(m: Machine, tmp_path: Path, *, prepared: bool = True) -> None:
@@ -269,7 +288,7 @@ def test_missing_is_missing_for(
     )
 
     assert status == 0
-    assert engine(m).missing(BUILD) == ([] if oracle == "" else oracle.split("\n"))
+    assert engine(m).missing(BUILD) == ([] if oracle == "" else as_package(oracle, tmp_path).split("\n"))
     assert m.commands.unused() == []
 
 
@@ -294,8 +313,7 @@ def test_dry_run_install_is_the_oracles(state: str, tmp_path: Path) -> None:
     facts = INSTALL_STATES[state]
     m = home_machine(tmp_path, dry_run=True)
     if facts.get("git"):
-        (recipe(tmp_path) / ".git").mkdir(parents=True)
-        m.files.add_dir(recipe(tmp_path) / ".git")
+        git_folder(m, tmp_path)
     install_weights(m, tmp_path)
     if facts.get("layout"):
         install_layout(m, tmp_path, prepared=bool(facts.get("prepared")))
@@ -311,7 +329,7 @@ def test_dry_run_install_is_the_oracles(state: str, tmp_path: Path) -> None:
     )
 
     assert status == 0
-    assert rendered(m.console.lines) == oracle
+    assert rendered(m.console.lines) == as_package(oracle, tmp_path)
     assert m.commands.runs == [] and m.commands.unused() == []
 
 
@@ -404,7 +422,7 @@ def test_a_real_install_builds_lays_out_and_converts_as_the_oracle_does(tmp_path
     )
 
     assert status == 0
-    assert rendered(m.console.lines) == oracle
+    assert rendered(m.console.lines) == as_package(oracle, tmp_path)
     assert package_tree == tree(base(tmp_path) / "blazux-hf")
     assert package_tree[f"hub/models--{BUILD.repo.replace('/', '--')}/refs/main"] == "file b'local\\n'"
     runs = [(call.argv, call.log, call.env) for call in m.commands.runs]
@@ -432,6 +450,54 @@ def test_a_real_install_with_everything_in_place_changes_nothing(tmp_path: Path)
         f"fp8 side layers already prepared ({hyb(tmp_path)})",
     ]
     assert m.commands.runs == []
+
+
+def test_the_install_runs_nothing_in_the_bash_tools_checkout(tmp_path: Path) -> None:
+    # R31-11: the package lives beside the Bash tool on one state folder. Its checkout of the recipe is its own, so the
+    # Bash tool's (at its own commit, blazux/) is never fetched, checked out, read or built from, and stays as it is
+    m = home_machine(tmp_path)
+    install_weights(m, tmp_path)
+    install_layout(m, tmp_path)
+    theirs, ours = oracle_recipe(tmp_path), recipe(tmp_path)
+    m.files.add_dir(theirs / ".git")
+    m.files.add_file(theirs / "Dockerfile", f"FROM {BASE_IMAGE}\n", mtime_ns=7)
+    answer_ref(m, tmp_path, None)  # no checkout of the package's yet
+
+    def cloned() -> None:
+        m.files.add_dir(ours / ".git")
+        m.files.add_file(ours / "Dockerfile", f"FROM {BASE_IMAGE}\n")
+
+    m.commands.run_returns(["git", "clone", "-q", REPO, str(ours)], 0, effect=cloned)
+    m.commands.run_returns(["git", "-C", str(ours), "fetch", "-q", "origin"], 0)
+    checkout = ["git", "-C", str(ours), "-c", "advice.detachedHead=false", "checkout", "-q", "--force", REF]
+    m.commands.run_returns(checkout, 0)
+    m.commands.answer(["grep", "-qF", f"FROM {BASE_IMAGE}", str(ours / "Dockerfile")])
+    answer_label(m, "")
+    m.commands.run_returns([*BUILD_ARGV, str(ours)], 0)
+
+    engine(m).install(BUILD)
+
+    assert m.commands.unused() == []
+    words = [word for call in m.commands.calls for word in getattr(call, "argv", [])]
+    assert [word for word in words if word == str(theirs) or word.startswith(f"{theirs}/")] == []
+    assert (m.files.read_text(theirs / "Dockerfile"), m.files.mtime_ns(theirs / "Dockerfile")) == (
+        f"FROM {BASE_IMAGE}\n",
+        7,
+    )
+    assert sorted(m.files.iterdir(theirs)) == [theirs / ".git", theirs / "Dockerfile"]
+
+
+# The recipe_ref at which blazux-hf/, which both tools use, was checked to hold a layout both read (review of fix round
+# 2, M6), against the Bash tool's 01731a1: `git diff 01731a1 26370b8 -- tools scripts profiles` is empty, so the fp8
+# converter (tools/fp8_convert.py) and scripts/serve.sh, which reads the cache's snapshots, are the same; the
+# Dockerfile's patches touch neither.
+CACHE_CHECKED_AT = "26370b82b603ef12f5714393d551de0b223ed6e6"
+
+
+def test_the_shared_cache_layout_was_checked_at_this_recipe_ref() -> None:
+    # Moving recipe_ref: diff tools/, scripts/ and profiles/ with the Bash tool's 01731a1, record what was found in
+    # differences.toml (vllm-flash-recipe-checkout) and here, and only then move CACHE_CHECKED_AT
+    assert SPEC.pins["recipe_ref"] == CACHE_CHECKED_AT, "recipe_ref moved: recheck that blazux-hf/ stays valid (M6)"
 
 
 FAILURES = {
@@ -472,7 +538,8 @@ def test_a_failing_install_step_is_the_oracles(failure: str, tmp_path: Path) -> 
 
     assert str(raised.value) == FAILURES[failure].format(base=BASE_IMAGE, logs=logs)
     assert status == 1
-    assert "\n".join(filter(None, [rendered(m.console.lines), f"error: {raised.value}"])) == oracle
+    said = "\n".join(filter(None, [rendered(m.console.lines), f"error: {raised.value}"]))
+    assert said == as_package(oracle, tmp_path)
     assert not m.files.exists(hyb(tmp_path) / ".prepared")
 
 
@@ -534,7 +601,7 @@ def test_dry_run_start_is_the_oracles(installed: bool, env: dict[str, str], tmp_
     )
 
     assert status == 0
-    assert rendered(m.console.lines) == oracle
+    assert rendered(m.console.lines) == as_package(oracle, tmp_path)
     assert "+ env -C " in oracle and "scripts/serve.sh" in oracle
     assert not m.files.exists(base(tmp_path) / ".api_key")  # a dry run never reads (or makes) the key
     assert not m.files.exists(base(tmp_path) / "vllm-auth")
@@ -554,7 +621,7 @@ def test_a_home_with_white_space_is_refused_after_stop_all(dry_run: bool, tmp_pa
     m.files.add_file(cache / "snapshots" / "local" / "config.json", "{}")
     m.files.add_file(cache / "snapshots" / "local-fp8hybrid" / ".prepared")
     m.files.add_file(home / ".api_key", f"sk-local-{secrets.token_hex(16)}\n", mode=0o600)
-    m.commands.answer(["git", "-C", str(home / "blazux"), "rev-parse", "HEAD"], f"{REF}\n")
+    m.commands.answer(["git", "-C", str(home / SPEC.paths["recipe"]), "rev-parse", "HEAD"], f"{REF}\n")
     answer_label(m, "v0.33")
     m.commands.answer(["docker", "info"])
     m.commands.answer(PS_ALL, "llm-old\n")
@@ -597,7 +664,8 @@ def test_a_unicode_space_in_the_home_is_refused_as_the_oracle_does(char: str, lo
 
     assert (raised is not None) == (locale == "en_US.UTF-8") and status == int(raised is not None)
     error = [] if raised is None else [f"error: {raised}"]
-    assert "\n".join(filter(None, [rendered(m.console.lines), *error])) == oracle
+    moved = Moved(str(home / "blazux"), str(home / SPEC.paths["recipe"]))
+    assert "\n".join(filter(None, [rendered(m.console.lines), *error])) == moved.forward(oracle)
     assert m.commands.unused() == []
 
 

@@ -47,12 +47,6 @@ class VeloGB10(Engine):
         """vg_bin: the release's server, which is also the engine's marker (VG_MARK)."""
         return self.folder / "velogb10" / "gb10_inference"
 
-    def installed(self) -> bool:
-        """The pinned release is unpacked: its binary, with its tarball beside it. The binary's path names no version,
-        so the tarball, which names it and stays after the install, says which release is there; the Bash tool read any
-        binary as VG_VERSION's (differences.toml, velogb10-release-version)."""
-        return self.ctx.files.is_executable(self.binary) and self.ctx.files.is_file(self.folder / self.tarball)
-
     def port(self) -> str:
         """VG_PORT, as text."""
         return self.setting("VG_PORT")
@@ -89,9 +83,9 @@ class VeloGB10(Engine):
         return context
 
     def missing(self, build: Build) -> list[str]:
-        """missing_for: the weights, the release (installed()), auth-proxy.py and the python3 it runs on."""
+        """missing_for: the weights, the release, auth-proxy.py and the python3 it runs on."""
         found = weights_missing(self.ctx, self.model_dir(build))
-        if not self.installed():
+        if not self.ctx.files.is_executable(self.binary):
             found.append(f"veloGB10 {self.version}")
         found += self.proxy().missing()
         if system_python3(self.ctx) is None:
@@ -99,10 +93,10 @@ class VeloGB10(Engine):
         return found
 
     def install(self, build: Build) -> None:
-        """vg_install: nothing when the release is there (installed()); else curl and sha256sum must be, and the
-        pinned tarball is fetched, checked against its SHA-256 and unpacked over what is there (Downloads.release)."""
+        """vg_install: nothing when the release is there; else curl and sha256sum must be, and the pinned tarball is
+        fetched, checked against its SHA-256 and unpacked (Downloads.release)."""
         console = self.ctx.console
-        if self.installed():
+        if self.ctx.files.is_executable(self.binary):
             console.say(f"veloGB10 {self.version} already installed")
             return
         downloads = Downloads(self.ctx)

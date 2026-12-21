@@ -18,12 +18,11 @@ from tests.unit.test_downloads.helpers import (
 
 # ---------------------------------------------------------------- pinned release tarballs
 
-# the URLs of the oracle at the package's pins (tests/unit/oracle_shell.py): veloGB10's repository is now VeloEngine
 RELEASES = {
     "tensorfold": ("tf_install", "TF_DIR", "TF_VERSION", "TF_SHA256", "tensorfold-{v}-linux-aarch64.tar.gz",
                    "https://github.com/ashhart/TensorFold/releases/download/v{v}", "TensorFold"),
     "velogb10": ("vg_install", "VG_DIR", "VG_VERSION", "VG_SHA256", "{VG_TARBALL}",
-                 "https://github.com/sf-stav/VeloEngine/releases/download/{v}", "veloGB10"),
+                 "https://github.com/sf-stav/veloGB10/releases/download/{v}", "veloGB10"),
 }  # fmt: skip
 
 

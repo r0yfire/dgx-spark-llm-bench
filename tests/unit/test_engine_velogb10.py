@@ -58,23 +58,13 @@ def base(tmp_path: Path) -> Path:
     return tmp_path / "spark-llm"
 
 
-VERSION = registry().engines["velogb10"].pins["version"]
-
-
-def tarball(tmp_path: Path, version: str = VERSION) -> Path:
-    """VG_TARBALL, which the install keeps beside the release it unpacked."""
-    return base(tmp_path) / "velogb10" / f"velogb10-{version}-gb10-sm121.tar.gz"
-
-
 def install(m: Machine, tmp_path: Path, *, weights: bool = True, engine: bool = True, proxy: bool = True) -> None:
-    """The build's weights and the release (its binary, and its tarball beside it, as the install leaves them), on
-    disk (for the oracle) and in the fakes (the package)."""
+    """The build's weights and the release's binary, on disk (for the oracle) and in the fakes (the package)."""
     files = []
     if weights:
         files.append((base(tmp_path) / "models" / BUILD.folder / "config.json", b"{}", 0o644))
     if engine:
         files.append((base(tmp_path) / "velogb10" / "velogb10" / "gb10_inference", b"elf", 0o755))
-        files.append((tarball(tmp_path), b"tgz", 0o644))
     for path, data, mode in files:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -187,41 +177,6 @@ def test_install_is_vg_install(installed: bool, tmp_path: Path) -> None:
 
     assert status == 0
     assert rendered(m.console.lines) == oracle
-
-
-@pytest.mark.parametrize("left", ["another release", "no tarball"])
-def test_a_binary_another_release_left_is_not_the_pinned_release(left: str, tmp_path: Path) -> None:
-    # differences.toml, velogb10-release-version: the binary's path names no version, so the oracle reads any binary
-    # there as VG_VERSION's; the package reads it as the pinned release only beside that release's tarball, so a
-    # bumped version (Task 31) is installed over the Bash tool's, and a start never runs the old one as the new
-    m = home_machine(tmp_path, dry_run=True, which={"curl": "/usr/bin/curl", "sha256sum": "/usr/bin/sha256sum"})
-    install(m, tmp_path)
-    m.files.remove(tarball(tmp_path))
-    if left == "another release":
-        m.files.add_file(tarball(tmp_path, "v0.8.1"), b"tgz")
-    folder = base(tmp_path) / "velogb10"
-
-    assert engine(m).missing(BUILD) == [f"veloGB10 {VERSION}"]
-    engine(m).install(BUILD)
-
-    assert m.console.texts("say") == [f"Installing veloGB10 {VERSION} (native, GB10 only)"]
-    assert m.console.texts("info")[1:] == [
-        f"+ curl -fsSL -o {tarball(tmp_path)} {registry().engines['velogb10'].pins['releases']}/{VERSION}/"
-        f"{tarball(tmp_path).name}",
-        f"+ check sha256 of {tarball(tmp_path)} is {registry().engines['velogb10'].pins['tarball_sha256']}",
-        f"+ tar -xzf {tarball(tmp_path)} -C {folder}",
-    ]
-
-
-def test_the_pinned_release_beside_its_tarball_is_installed(tmp_path: Path) -> None:
-    m = home_machine(tmp_path, dry_run=True, which={"curl": "/usr/bin/curl", "sha256sum": "/usr/bin/sha256sum"})
-    install(m, tmp_path, weights=False)
-    m.files.add_file(tarball(tmp_path, "v0.8.1"), b"tgz")  # an older release's tarball changes nothing
-
-    assert engine(m).missing(BUILD) == [f"weights ({base(tmp_path) / 'models' / BUILD.folder})"]
-    engine(m).install(BUILD)
-
-    assert m.console.texts("say") == [f"veloGB10 {VERSION} already installed"]
 
 
 def test_install_needs_curl_and_sha256sum(tmp_path: Path) -> None:

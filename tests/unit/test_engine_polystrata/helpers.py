@@ -21,6 +21,7 @@ IDS = [build.model for build in BUILDS]
 STRATA = [build for build in BUILDS if build.options["engine_program"] == "strata"]
 POLY = [build for build in BUILDS if build.options["engine_program"] == "poly"]
 REF = registry().setting("PS_REF").default
+FOLDER = registry().engines["polystrata"].paths["folder"]  # the package's own checkout (polystrata-checkout)
 REPO = registry().setting("PS_REPO").default
 WHEELS = registry().engines["polystrata"].pins["cuda_wheels"].split()
 # What each build's folder holds when installed: its GGUF shards, as the model files' include patterns name them.
@@ -65,8 +66,14 @@ PIP = """#!/bin/bash
 # Docker nothing); df has 900 GB free; git answers rev-parse with HEAD_SHA; `env` (ps_cli's) does what PolyStrata's
 # CLI would: the update installs an engine (unless NO_ENGINE), the drafter fetch fetches it (unless NO_DRAFTER), the
 # packer makes its --out folder; cmake's build makes strata-poly, failing the first BUILD_FAILS times; python3 -m venv
-# makes the environment, any other python3 is the real one (the oracle's heredocs).
-PRELUDE = r"""
+# makes the environment, any other python3 is the real one (the oracle's heredocs). First, the oracle's checkout is
+# moved where the package keeps its own (PS_DIR and what spark-llm.sh 58-70 builds from it), so both name one folder:
+# where the package never writes the Bash tool's checkout is test_install's own test (differences.toml,
+# polystrata-checkout).
+PRELUDE = (
+    f'PS_DIR="$BASE/{FOLDER}"\n'
+    + r"""PS_STORE="$PS_DIR/${PS_STORE#"$BASE/polystrata/"}"
+PS_PROJECTION_FILE="$PS_DIR/${PS_PROJECTION_FILE#"$BASE/polystrata/"}"
 calls(){ printf '%s\n' "$*" >> "$CALLS"; }
 native_launch(){ printf 'launch %s %s %s:' "$PWD" "$1" "$2"; shift 2; printf ' <%s>' "$@"; printf '\n'; }
 need(){ :; }
@@ -110,6 +117,7 @@ python3(){
   command python3 "$@"
 }
 """
+)
 
 NVCC_LINE = "nvcc=/usr/local/cuda/bin/nvcc;"
 
@@ -119,7 +127,8 @@ def base(tmp_path: Path) -> Path:
 
 
 def ps_dir(tmp_path: Path) -> Path:
-    return base(tmp_path) / "polystrata"
+    """The package's checkout, where the oracle here keeps its own too (PRELUDE)."""
+    return base(tmp_path) / FOLDER
 
 
 def terminal(tmp_path: Path) -> Path:

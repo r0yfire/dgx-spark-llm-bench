@@ -17,7 +17,9 @@ recipe_repo = "https://github.com/blazux/qwen3.8-Flash-DGX.git"
 # a recipe whose Dockerfile does not start FROM images.base.
 # 26370b8 (Task 31; the results used the Bash tool's commit, tests/parity/differences.toml, bumped-engines): its patch
 # 25 fixes a parser alignment bug that could hide an answer already generated; patch 26 is opt-in. The Dockerfile's
-# FROM, serve.sh and the fp8 converter are unchanged.
+# FROM, serve.sh and the fp8 converter are unchanged. Bumping it also means diffing tools/, scripts/ and profiles/
+# with the Bash tool's 01731a1, since blazux-hf/ is shared (differences.toml, vllm-flash-recipe-checkout;
+# test_engine_vllm_flash.py, CACHE_CHECKED_AT, fails until then).
 recipe_ref = "26370b82b603ef12f5714393d551de0b223ed6e6"
 
 [images]
@@ -29,7 +31,11 @@ built_prefix = "qwen38-flash-dgx:v0.33"
 base = "held: the recipe's Dockerfile at recipe_ref names it (FROM, as the install checks): it moves with recipe_ref"
 
 [paths]  # under the state folder
-recipe = "blazux"  # the recipe's checkout
+# The package's own checkout of the recipe: the Bash tool's is blazux/, where the package never writes (an install at
+# another commit would move it under the Bash tool's image: differences.toml, vllm-flash-recipe-checkout). The cache
+# layout is the one both use (each lays out or converts only what is missing, with the same converter). The name
+# sorts where blazux/ does, before blazux-hf/, so cleanup lists the state folder in the Bash tool's order.
+recipe = "blazux-checkout"
 hf_cache = "blazux-hf"  # the Hugging Face cache layout its serve.sh reads
 
 [[env]]

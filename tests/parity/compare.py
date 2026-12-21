@@ -5,6 +5,7 @@ The report names every record one side has and the other does not ("queries one 
 then, when both have the same records in another order, the first place they part.
 """
 
+import dataclasses
 import difflib
 import fnmatch
 import functools
@@ -44,7 +45,20 @@ def differences() -> list[dict[str, Any]]:
     items = list(tomllib.loads(DIFFERENCES.read_text())["difference"])
     for item in items:
         _check(item)
+    _check_order(items)
     return items
+
+
+def _check_order(items: Sequence[Mapping[str, Any]]) -> None:
+    """ValueError for a move after a bump, in a later entry or in the same one: the pins are read in the file's order,
+    entry by entry and within an entry, and a move reads the package's own folder, whose name may hold a value a bump
+    reads as the oracle's (a version or a commit)."""
+    bumped = False
+    for item in items:
+        for spec in (item.get("tolerates") or {}).get("pins", []):
+            if bumped and "move" in spec:
+                raise ValueError(f"{DIFFERENCES.name}, {item['id']}: a move must come before the bumps")
+            bumped = bumped or "bump" in spec
 
 
 def _check(item: Mapping[str, Any]) -> None:
@@ -64,8 +78,10 @@ def _check(item: Mapping[str, Any]) -> None:
         raise ValueError(f"{where}: side must be one of {', '.join(_SIDES)}, not {tolerates.get('side')!r}")
     if "pins" in tolerates and tolerates.get("side") != "package":
         raise ValueError(f"{where}: pins map the package's pinned form back to the oracle's: side must be package")
-    if any("bump" in spec for spec in tolerates.get("pins", [])) and (actions is not None or dry_run is not None):
-        raise ValueError(f"{where}: a bump is the machine's (bumps.py), in every case: no actions or dry_run scope")
+    machine = any("bump" in spec or "move" in spec for spec in tolerates.get("pins", []))
+    if machine and (actions is not None or dry_run is not None):
+        raise ValueError(f"{where}: a bump or move is the machine's (bumps.py), in every case: no actions or dry_run "
+                         "scope")  # fmt: skip
     for spec in tolerates.get("pins", []):
         try:
             resolve_pin(spec)
@@ -97,6 +113,12 @@ def _check(item: Mapping[str, Any]) -> None:
 # the oracle's, `oracle`, written in the spec (and found in the oracle):
 #   { bump = "<SETTING>" | "<engine>:<pin>", oracle = "<old value>" }   a setting's default, or an engine's pin
 #   { bump = "<engine>:<pin>", chars = <n>, oracle = "<old value>" }     its first n characters (a built image's tag)
+# A folder the package keeps elsewhere than the oracle (R31-11: the package lives beside v1.0.0 on the same state, so it
+# never writes a folder the Bash tool uses) maps the package's folder back to the oracle's, `oracle`, a folder the
+# oracle names under its state folder (`$BASE/<oracle>`):
+#   { move = "<engine>:<path>", oracle = "<folder>" }                  the engine's paths.<path>
+# Moves come before the bumps in differences.toml, within an entry too: a moved folder's name may hold a bumped value.
+# Where the package names the oracle's own folder, it stays apart and fails the case (Moved.guard, OWN_FOLDER).
 
 
 @functools.cache
@@ -214,7 +236,49 @@ class BumpPin:
         return self.text(text)
 
 
-type Pin = RevisionPin | ImagePin | ToolPin | BumpPin
+# what a moved folder's path may be followed by: `/` and what lies below it, or a character no file name here holds
+_FOLDER_END = r"(?![\w.+@~-])"
+# What follows the oracle's own folder where the package names it (Moved.guard): the package never writes or runs
+# anything in v1.0.0's checkout, and such a path must never read as the package's moved one (review of fix round 2, M3).
+OWN_FOLDER = "<v1.0.0's own folder, which the package never names>"
+
+
+@dataclass(frozen=True)
+class Moved:
+    """`new`, a folder of the package's own under the state folder, wherever the package writes it (as `BumpPin` reads
+    a value), read as `old`, the oracle's folder: both exact, and only as a whole path or the start of one (followed by
+    `/` or by a character no file name here holds), so `{BASE}/blazux` is never read in `{BASE}/blazux-hf`. The world
+    gives the package the oracle's machine with `old` read as `new` the same way (`forward`, bumps.py)."""
+
+    old: str
+    new: str
+
+    def text(self, text: str) -> str:
+        return re.sub(re.escape(self.new) + _FOLDER_END, lambda _: self.old, text)
+
+    def guard(self, text: str) -> str:
+        """`text` with the oracle's own folder, where the package names it, marked (OWN_FOLDER): read before `text`,
+        so it stays apart from the package's folder read as the oracle's, and the comparison shows it."""
+        return re.sub(re.escape(self.old) + _FOLDER_END, lambda _: self.old + OWN_FOLDER, text)
+
+    def forward(self, text: str) -> str:
+        return re.sub(re.escape(self.old) + _FOLDER_END, lambda _: self.new, text)
+
+    def under(self, home: str) -> Moved:
+        """The same move under the state folder `home` written out (the unit tests' oracle runs at a real path)."""
+        return Moved(self.old.replace("{BASE}", home), self.new.replace("{BASE}", home))
+
+    def argv(self, argv: list[str]) -> list[str]:
+        return [self.text(word) for word in argv]
+
+    def line(self, line: str) -> str:
+        return self.text(line)
+
+    def content(self, path: str, text: str) -> str:
+        return self.text(text)
+
+
+type Pin = RevisionPin | ImagePin | ToolPin | BumpPin | Moved
 
 
 @functools.cache
@@ -239,17 +303,36 @@ def _bump(registry: Registry, spec: Mapping[str, Any]) -> BumpPin:
     return BumpPin(old, new)
 
 
+def _move(registry: Registry, spec: Mapping[str, Any]) -> Moved:
+    """The Moved a `move` spec names: ValueError unless its `oracle` folder is one the oracle names under its state
+    folder (`$BASE/<folder>`, as a whole path) and the package's is another one, which the oracle never names."""
+    engine, _, key = str(spec["move"]).partition(":")
+    folder = registry.engines[engine].paths[key]
+    old = spec.get("oracle")
+    if not isinstance(old, str) or not old or not re.search(re.escape(f"$BASE/{old}") + _FOLDER_END, _oracle_text()):
+        raise ValueError("oracle must be a folder the oracle names under its state folder, as it writes it")
+    if folder == old or f"$BASE/{folder}" in _oracle_text():
+        raise ValueError(f"not a folder the package moved from the oracle's: {folder!r}")
+    return Moved(f"{{BASE}}/{old}", f"{{BASE}}/{folder}")
+
+
 def resolve_pin(spec: Mapping[str, Any]) -> Pin:
     """The pin a differences.toml spec names, with its values read from the declarations: KeyError for a name they do
     not declare, ValueError for one that is not pinned or a spec of the wrong shape."""
     registry = _registry()
-    kinds = [key for key in ("build", "setting", "image", "tool", "bump") if key in spec]
-    allowed = {*kinds, "oracle", "chars"} if kinds == ["bump"] else {*kinds, "files", "requirement"}
+    kinds = [key for key in ("build", "setting", "image", "tool", "bump", "move") if key in spec]
+    allowed = (
+        {*kinds, "oracle", "chars"} if kinds == ["bump"]
+        else {*kinds, "oracle"} if kinds == ["move"]
+        else {*kinds, "files", "requirement"}
+    )  # fmt: skip
     if len(kinds) != 1 or set(spec) - allowed:
-        raise ValueError("a pin spec names one of build, setting, image, tool or bump (with an image's files, a "
-                         "tool's requirement, a bump's oracle value and chars)")  # fmt: skip
+        raise ValueError("a pin spec names one of build, setting, image, tool, bump or move (with an image's files, "
+                         "a tool's requirement, a bump's oracle value and chars, a move's oracle folder)")  # fmt: skip
     if kinds == ["bump"]:
         return _bump(registry, spec)
+    if kinds == ["move"]:
+        return _move(registry, spec)
     files = tuple(spec.get("files", ()))
     if files and kinds[0] not in ("image", "setting"):
         raise ValueError("only an image's pin has files")
@@ -294,15 +377,31 @@ def bumps() -> tuple[BumpPin, ...]:
     return tuple(sorted((pin for pin in found if isinstance(pin, BumpPin)), key=lambda pin: -len(pin.old)))
 
 
+def moves() -> tuple[Moved, ...]:
+    """Every folder differences.toml says the package keeps elsewhere than the oracle (R31-11)."""
+    found = [resolve_pin(spec) for item in differences() for spec in (item.get("tolerates") or {}).get("pins", [])
+             if "move" in spec]  # fmt: skip
+    return tuple(pin for pin in found if isinstance(pin, Moved))
+
+
+def in_oracle_folders(text: str, home: str) -> str:
+    """`text` with each folder the package keeps elsewhere read as the oracle's, under the state folder `home` written
+    out: how a declared path the package moved compares with the oracle's constant (tests/unit)."""
+    for move in moves():
+        text = move.under(home).text(text)
+    return text
+
+
 def oracle_form(value: object) -> object:
     """`value` (a text, or a list or mapping of them, as deep as it goes) with every bumped value read as the
     oracle's: how a declaration the package moved compares with the oracle's constant (tests/unit)."""
     return _texts(value, bumps())
 
 
-def _texts(value: object, bumped: Sequence[BumpPin]) -> object:
+def _texts(value: object, bumped: Sequence[BumpPin | Moved]) -> object:
     if isinstance(value, str):
-        for pin in sorted(bumped, key=lambda pin: -len(pin.new)):
+        ordered = sorted(bumped, key=lambda pin: (not isinstance(pin, Moved), -len(pin.new)))
+        for pin in ordered:
             value = pin.text(value)
         return value
     if isinstance(value, list):
@@ -312,11 +411,32 @@ def _texts(value: object, bumped: Sequence[BumpPin]) -> object:
     return value
 
 
+def _guarded(value: object, moved: Sequence[Moved]) -> object:
+    """`value` (as deep as it goes) with the oracle's own folder of each move, where the package names it, marked
+    (Moved.guard)."""
+    if isinstance(value, str):
+        for move in moved:
+            value = move.guard(value)
+        return value
+    if isinstance(value, list):
+        return [_guarded(item, moved) for item in value]
+    if isinstance(value, dict):
+        return {_guarded(key, moved): _guarded(item, moved) for key, item in value.items()}
+    return value
+
+
 def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]], str, str, Tree]:
     """`result`'s records, output and tree with each pin mapped back to the oracle's form (a bump's in every text of a
     record, and in the tree's paths and links too). A tree change that is no change once mapped (a file the package
-    rewrote only to pin it) is dropped."""
-    bumped = [pin for pin in pins if isinstance(pin, BumpPin)]
+    rewrote only to pin it) is dropped. The oracle's own folder of a move, where the package names it, stays apart
+    (Moved.guard), and two tree paths read as one fail the case (ParityMismatch): nothing collapses."""
+    bumped = [pin for pin in pins if isinstance(pin, BumpPin | Moved)]
+    moved = [pin for pin in pins if isinstance(pin, Moved)]
+    if moved:
+        guarded = _guarded({"records": result.records, "stdout": result.stdout, "stderr": result.stderr,
+                            "tree": result.tree}, moved)  # fmt: skip
+        assert isinstance(guarded, dict)
+        result = dataclasses.replace(result, **guarded)
     records = []
     for record in result.records:
         record = dict(record)
@@ -350,7 +470,10 @@ def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]]
                 same = {key: value for key, value in change.items() if key != "change"}
                 if change.get("change") == "changed" and _texts(result.before.get(path), bumped) == same:
                     continue
-        tree[str(_texts(path, bumped))] = change
+        key = str(_texts(path, bumped))
+        if key in tree:
+            raise ParityMismatch(f"two of the package's tree paths read as one oracle path, {key}: nothing collapses")
+        tree[key] = change
     return records, text(result.stdout), text(result.stderr), tree
 
 

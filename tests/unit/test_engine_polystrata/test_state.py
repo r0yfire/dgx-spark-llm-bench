@@ -29,6 +29,7 @@ from tests.unit.test_engine_polystrata.helpers import (
     home_machine,
     installed,
     oracle,
+    ps_dir,
     put,
     store,
 )
@@ -74,7 +75,7 @@ def test_stop_is_native_stop_and_status_is_native_status(tmp_path: Path) -> None
 
     assert m.processes.stops == [StopCall(pid_file, "PolyStrata", marker)]
     assert polystrata.status_lines() == ["PolyStrata: not running"]
-    assert polystrata.owned_dirs() == [base(tmp_path) / "polystrata", data(tmp_path)]  # status's du (1641)
+    assert polystrata.owned_dirs() == [ps_dir(tmp_path), data(tmp_path)]  # status's du (1641)
     assert polystrata.weight_dirs() == [data(tmp_path)]  # cleanup weights (1850)
     assert (polystrata.images(), polystrata.extra(), polystrata.container_name(STRATA[0])) == ({}, "", "llm-flashnext")
 
@@ -119,7 +120,7 @@ def test_active_json_is_write_actives(build: Build, env: str, config: str, tmp_p
         put(m, cfg, json.dumps({"exe": str(exe), "args": []}, indent=1) + "\n")
     elif CONFIGS[config] is None:
         put(m, cfg, json.dumps({"exe": str(tmp_path / "elsewhere" / "strata")}))
-    head = ["git", "-C", str(base(tmp_path) / "polystrata"), "rev-parse", "HEAD"]
+    head = ["git", "-C", str(ps_dir(tmp_path)), "rev-parse", "HEAD"]
     m.commands.answer(head, "feedc0de\n")
     oracle_state = tmp_path / "oracle-state"
     polystrata = engine(m)
@@ -166,7 +167,7 @@ def test_the_engine_version_is_what_the_oracles_python_prints(text: str, tmp_pat
     put(m, store(tmp_path) / "engine" / "0.3.1-cuda" / "BUILD.json", ODD_BUILD_JSON[text])
     cfg = config_path(tmp_path, build)
     put(m, cfg, json.dumps({"exe": str(store(tmp_path) / "engine" / "0.3.1-cuda" / "strata")}))
-    m.commands.answer(["git", "-C", str(base(tmp_path) / "polystrata"), "rev-parse", "HEAD"])
+    m.commands.answer(["git", "-C", str(ps_dir(tmp_path)), "rev-parse", "HEAD"])
     [(_, said)] = oracle(tmp_path, [f"ps_engine_version {cfg}"])
 
     assert engine(m).run_config(build, Prepared("262144"), Launch())["ps_engine_version"] == said

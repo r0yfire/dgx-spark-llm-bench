@@ -159,7 +159,8 @@ def test_refusal_projection_matches_oracle(registry: Registry) -> None:
     }
     assert all(f"{b.model} on {b.engine}" in output for b in carriers for output in refused)
     assert projections == ["on" if b in carriers else "off" for b in on(registry, "polystrata")]
-    assert {f"{BASE}/{folder}/{b.options['refusal_projection_file']}" for b in carriers} == {projection_file}
+    declared = {f"{BASE}/{folder}/{b.options['refusal_projection_file']}" for b in carriers}
+    assert {compare.in_oracle_folders(path, BASE) for path in declared} == {projection_file}  # polystrata-checkout
 
 
 def test_tensorfold_options_match_oracle(registry: Registry) -> None:
@@ -486,14 +487,14 @@ def test_engine_constants_match_oracle(registry: Registry) -> None:
 
     for name, (engine, table, key) in PINS.items():
         assert getattr(registry.engines[engine], table)[key] == values[name], name
-    for name, (engine, key) in PATHS.items():
-        assert f"{BASE}/{registry.engines[engine].paths[key]}" == values[name], name
+    for name, (engine, key) in PATHS.items():  # a folder the package keeps elsewhere read as the oracle's
+        assert compare.in_oracle_folders(f"{BASE}/{registry.engines[engine].paths[key]}", BASE) == values[name], name
     for name, (engine, field) in CONTEXTS.items():
         assert str(getattr(registry.engines[engine], field)) == values[name], name
     for name, compute in COMPUTED.items():
         assert compute(registry) == values[name], name
     for name, gather in BUILD_OPTIONS.items():
-        assert gather(registry) == {values[name]}, name
+        assert {compare.in_oracle_folders(value, BASE) for value in gather(registry)} == {values[name]}, name
     assert registry.engines["strata"].default_ctx == registry.engines["strata"].max_ctx  # ST_CTX is both
     assert all(engine.default_ctx is None for engine in engines(registry) if engine.name != "strata")
     assert all(not engine.max_ctx for engine in engines(registry) if (engine.name, "max_ctx") not in CONTEXTS.values())
@@ -505,7 +506,7 @@ def test_release_urls_match_oracle(registry: Registry) -> None:
     assert releases == {
         "strata": "https://github.com/Niko1221/Strata/releases/download",
         "tensorfold": "https://github.com/ashhart/TensorFold/releases/download",
-        "velogb10": "https://github.com/sf-stav/VeloEngine/releases/download",  # renamed from veloGB10 (R30-11)
+        "velogb10": "https://github.com/sf-stav/veloGB10/releases/download",  # GitHub redirects it (R31-12)
     }
     assert f'u="{releases["strata"]}/$ST_TAG/$ST_PKG"' in oracle_function("st_engine_install")
     assert f'u="{releases["tensorfold"]}/v$TF_VERSION"' in oracle_function("tf_install")

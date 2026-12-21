@@ -18,6 +18,7 @@ from tests.unit.half_drafter import declarations
 from tests.unit.machine import Machine, registry
 from tests.unit.test_engine_polystrata.helpers import (
     BUILDS,
+    ENGINE_VERSION,
     IDS,
     NVCC,
     PIECES,
@@ -408,3 +409,60 @@ def test_the_drafter_line_names_the_model_the_drafter_was_tuned_for(tmp_path: Pa
         engine(m).install(loaded.resolve(STRATA[1].model, STRATA[1].engine))
 
         assert f"Fetching the DFlash2 drafter (PolyStrata's tuned one for {model})" in m.console.texts("say")
+
+
+@pytest.mark.parametrize("build", [POLY[0], STRATA[0]], ids=["poly", "strata"])
+def test_the_install_runs_nothing_in_the_bash_tools_checkout(build: Build, tmp_path: Path) -> None:
+    # R31-11: the package lives beside the Bash tool on one state folder. Its checkout is its own
+    # (polystrata-checkout), so the Bash tool's (polystrata/, at its own commit, with its environment, strata-poly and
+    # engine store) is never checked out, installed into or built in, and stays as it is; the data folder is the one
+    # both use
+    m = home_machine(tmp_path, {"PATH": os.environ["PATH"]})
+    lay_out(m, tmp_path, build, ["weights", "drafter", "pack"])
+    theirs = base(tmp_path) / "polystrata"
+    files = {".git/HEAD": "0" * 40 + "\n", "terminal/.venv/bin/python": "#!/bin/sh\n",
+             "terminal/.venv/bin/pip": "#!/bin/sh\n", "build-poly-spark/strata-poly": "elf",
+             "build-poly-spark/.built-from": "0" * 40 + "\n", "terminal/requirements.txt": "numpy\n",
+             f"terminal/engine-feed/engine/{ENGINE_VERSION}/strata": "elf"}  # fmt: skip
+    for name, text in files.items():
+        m.files.add_file(theirs / name, text, mode=0o755, mtime_ns=5)
+    store_glob = ps_dir(tmp_path) / "terminal" / "engine-feed" / "engine" / ENGINE_VERSION / "strata"
+    if build in STRATA:
+        m.commands.run_returns(["env", "-C", str(terminal(tmp_path)), "-u", "STRATA_NO_ACQUIRE",
+                                f"STRATA_COMPONENTS_DIR={store(tmp_path)}", "STRATA_ENGINE_BACKEND=cuda",
+                                str(ps_py(tmp_path)), "strata.py", "update", "--no-control", "--yes"], 0,
+                               effect=lambda: m.files.add_file(store_glob, b"elf", mode=0o755))  # fmt: skip
+    m.commands.run_returns(["python3", "-m", "venv", str(terminal(tmp_path) / ".venv")], 0,
+                           effect=lambda: m.files.add_file(ps_py(tmp_path), b"", mode=0o755))  # fmt: skip
+    configure = ["cmake", "-G", "Ninja", "-S", "engine", "-B", "build-poly-spark", "-DCMAKE_BUILD_TYPE=Release",
+                 "-DGGML_CCACHE=OFF", "-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_BUILD_TESTS=OFF", "-DSTRATA_PORTABLE=OFF",
+                 "-DCMAKE_CUDA_ARCHITECTURES=121-real;121-virtual", f"-DCMAKE_CUDA_COMPILER={NVCC}"]  # fmt: skip
+    if build in POLY:
+        m.commands.run_returns(configure, 0, cwd=ps_dir(tmp_path),
+                               effect=lambda: m.files.add_dir(ps_dir(tmp_path) / "build-poly-spark"))  # fmt: skip
+
+    engine(m).install(build)
+
+    assert m.commands.unused() == []
+    named = [Path(word.split("=", 1)[-1]) for run in m.commands.runs for word in run.argv if "/" in word]
+    named += [run.cwd for run in m.commands.runs if run.cwd is not None]
+    assert [path for path in named if path == theirs or path.is_relative_to(theirs)] == []
+    assert ps_dir(tmp_path) != theirs and any(path.is_relative_to(ps_dir(tmp_path)) for path in named)
+    for name, text in files.items():
+        assert (m.files.read_text(theirs / name), m.files.mtime_ns(theirs / name)) == (text, 5), name
+
+
+# The PS_REF at which polystrata-data/, which both tools use, was checked to hold packs both read (review of fix round
+# 2, M6), against the Bash tool's 34e454b: the packer is byte-identical (terminal/tools/iq_pack.py and the helpers it
+# loads: gguf_reader.py, _paths.py, strata_gguf.py, strata_quants.py, exit_with_parent.py; the vendored
+# engine/third_party/strata-gguf-py/gguf/), the tokenizer export (terminal/tools/strata_tokenizer.py) only gained
+# formats and writes the same files for these builds' gpt2 BPE tokenizers, the drafter's pin
+# (terminal/strata_control/drafting.py) is identical, and strata-poly's expert profile (Engine::save_profile) keeps its
+# `layer expert count` lines. A pack's stamp names no commit, so each tool takes the other's pack without asking.
+DATA_CHECKED_AT = "12448999b7fa0197296f225e4db0bdead3cb8fa7"
+
+
+def test_the_shared_data_folder_was_checked_at_this_ps_ref() -> None:
+    # Moving PS_REF: compare those files at the new commit with the Bash tool's 34e454b, record what was found in
+    # differences.toml (polystrata-checkout) and here, and only then move DATA_CHECKED_AT
+    assert REF == DATA_CHECKED_AT, "PS_REF moved: recheck that polystrata-data/ stays valid for both tools (M6)"

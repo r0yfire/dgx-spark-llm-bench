@@ -234,7 +234,9 @@ def test_collect_names_where_each_pin_is_declared() -> None:
     assert found["strata pins.tag"] == Pin("release", "strata pins.tag", "Niko1221/Strata", "v0.2.13", "latest", held)
     assert found["tensorfold TF_VERSION"] == Pin("release", "tensorfold TF_VERSION", "ashhart/TensorFold",
                                                  reg.setting("TF_VERSION").default, "latest")  # fmt: skip
-    assert found["velogb10 pins.version"].source == "sf-stav/VeloEngine"  # veloGB10 renamed (R30-11)
+    velo_held = reg.engines["velogb10"].tracks["version"].removeprefix("held: ")  # R31-12, renamed (R30-11)
+    assert found["velogb10 pins.version"] == Pin("release", "velogb10 pins.version", "sf-stav/VeloEngine", "v0.8.1",
+                                                 "latest", velo_held)  # fmt: skip
     assert found["tools.toml huggingface_hub"] == Pin("pypi", "tools.toml huggingface_hub", "huggingface_hub",
                                                       reg.tools["huggingface_hub"], "latest")  # fmt: skip
     wheels = [pin for pin in found.values() if pin.name.startswith("polystrata pins.cuda_wheels")]
@@ -352,9 +354,11 @@ HELD_MODEL_PINS = STRATA_FIXES + PS_FIXES
 def test_the_held_pins_are_the_ones_the_files_say_must_not_move() -> None:
     # Strata's release (the last that runs DeepSeek-V4.1-Flash) and the seven model revisions it fixes (review of Task
     # 25, F3), the CUDA wheels PolyStrata's setup.py names at PS_REF, and vllm-flash's base image, which the recipe's
-    # Dockerfile at recipe_ref names (review of checkpoint 6, F5): a `held: <reason>` track beside each in its file
+    # Dockerfile at recipe_ref names (review of checkpoint 6, F5), and veloGB10's release, held at the Bash tool's
+    # while v1.0.0 shares the state folder (R31-12): a `held: <reason>` track beside each in its file
     reg = registry()
     strata = reg.engines["strata"].tracks["tag"]
+    velo = reg.engines["velogb10"].tracks["version"]
     wheels = reg.engines["polystrata"].tracks["cuda_wheels"]
     base = reg.engines["vllm-flash"].tracks["base"]
     fixed = reg.resolve("deepseek41", "strata").tracks["revision"]
@@ -367,7 +371,9 @@ def test_the_held_pins_are_the_ones_the_files_say_must_not_move() -> None:
         "strata pins.tag": strata.removeprefix("held: "),
         "polystrata pins.cuda_wheels nvidia-cublas": wheels.removeprefix("held: "),
         "polystrata pins.cuda_wheels nvidia-cuda-runtime": wheels.removeprefix("held: "),
+        "velogb10 pins.version": velo.removeprefix("held: "),
     }
+    assert "v1.0.0" in velo and "v0.8.6" in velo and "R31-12" in velo
     assert "DeepSeek" in strata and "PS_REF" in wheels and "recipe_ref" in base and "Dockerfile" in base
     assert "Strata v0.2.13" in fixed and "PS_REF" in ps_fixed and "setup.py" in ps_fixed
     for build in (reg.resolve("deepseek41", "strata"), reg.resolve("deepseek41-abl", "strata")):
@@ -842,6 +848,25 @@ def test_a_release_repo_that_moved_is_unknown_and_its_redirect_is_not_followed(s
         "move the pin to its new name (no redirect is followed)"
     )
     assert len(http.requests) == 1
+
+
+def test_a_release_is_looked_up_under_its_repos_new_name_while_the_download_keeps_the_old_url() -> None:
+    # R30-11 and R31-12: veloGB10 stays at the Bash tool's release and URL (GitHub redirects the old name's download to
+    # the new one, and curl follows it); pins check asks GitHub's API under the repo's name now (renamed_to), which
+    # it answers without the redirect pins check does not follow
+    velogb10 = registry().engines["velogb10"]
+    [pin] = [pin for pin in every_pin() if pin.name == "velogb10 pins.version"]
+    http = FakeHttp()
+    http.answer("GET", "https://api.github.com/repos/sf-stav/VeloEngine/releases/latest", 200,
+                json.dumps({"tag_name": "v0.8.6"}))  # fmt: skip
+
+    [found] = pins.check([pin], http, FakeCommands(), {}, folder=FOLDER)
+
+    assert velogb10.pins["releases"] == "https://github.com/sf-stav/veloGB10/releases/download"  # the Bash tool's
+    assert (found.state, found.latest) == ("held", "v0.8.6")
+    assert [request.url for request in http.requests] == [
+        "https://api.github.com/repos/sf-stav/VeloEngine/releases/latest"
+    ]
 
 
 @pytest.mark.parametrize(

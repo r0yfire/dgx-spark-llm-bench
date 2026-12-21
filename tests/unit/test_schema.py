@@ -290,6 +290,23 @@ def test_a_held_track_needs_a_reason_and_a_pin(tracks: dict[str, str], problem: 
         EngineSpec.model_validate({**ENGINE, "pins": {"tag": "v1", "releases": RELEASES}, "tracks": tracks})
 
 
+@pytest.mark.parametrize(
+    ("pins", "problem"),
+    [
+        ({"version": "v1", "renamed_to": "o/new"}, "no GitHub `releases`"),
+        ({"version": "v1", "releases": "https://example.com/o/r/releases/download", "renamed_to": "o/new"},
+         "no GitHub `releases`"),
+        ({"version": "v1", "releases": RELEASES, "renamed_to": "new"}, "<owner>/<repo>"),
+        ({"version": "v1", "releases": RELEASES, "renamed_to": "https://github.com/o/new"}, "<owner>/<repo>"),
+    ],
+)  # fmt: skip
+def test_renamed_to_is_the_new_name_of_the_github_repo_releases_names(pins: dict[str, str], problem: str) -> None:
+    # R30-11, R31-12: pins check reads a release under its repo's name now; the downloads keep `releases`
+    with pytest.raises(ValidationError, match=f"pins.renamed_to: .*{re.escape(problem)}"):
+        EngineSpec.model_validate({**ENGINE, "pins": pins})
+    assert EngineSpec.model_validate({**ENGINE, "pins": {"version": "v1", "releases": RELEASES, "renamed_to": "o/new"}})
+
+
 # Each kind of pin pins check reads from an engine's or benchmark's file, and the name it is held by (pins.collect)
 HOLDABLE = [
     ({"images": {"server": f"org/image@{DIGEST}"}}, "server"),  # an image pinned by digest

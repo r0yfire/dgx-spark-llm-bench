@@ -90,6 +90,9 @@ HELD = "held: "
 COMMIT_KEY_ENDS = ("ref", "commit")
 # A model file a build fetches from another repo (Strata's file_sources): `<repo>@<commit>`.
 HF_FILE_SOURCE = re.compile(r"(?P<repo>[\w.-]+/[\w.-]+)@(?P<revision>[0-9a-f]{40})")
+# A GitHub `releases` URL, and the repository it names: what pins check asks GitHub's API about (pins._releases).
+GITHUB_RELEASES = re.compile(r"https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/releases/download/?")
+GITHUB_REPO = re.compile(r"[\w.-]+/[\w.-]+")
 
 
 def pinned_images(images: Mapping[str, str], env: list[EnvSetting]) -> dict[str, str]:
@@ -108,6 +111,20 @@ def release_key(pins: Mapping[str, str], env: list[EnvSetting]) -> str | None:
         if key in pins:
             return key
     return next((setting.name for setting in env if setting.name.endswith("_VERSION")), "releases")
+
+
+def check_renamed(pins: Mapping[str, str]) -> None:
+    """`renamed_to`: the GitHub repository a `releases` URL names, under its name now (`<owner>/<repo>`). pins check
+    asks GitHub's API about the release there, since GitHub answers the old name with a redirect it does not follow
+    (R30-11); the downloads keep `releases`, which GitHub redirects to the new name (veloGB10 keeps the Bash tool's
+    URL: R31-12)."""
+    if "renamed_to" not in pins:
+        return
+    if GITHUB_RELEASES.fullmatch(pins.get("releases", "")) is None:
+        raise ValueError("pins.renamed_to: the new name of the repo a GitHub `releases` URL names, and there is no "
+                         "GitHub `releases` here")  # fmt: skip
+    if GITHUB_REPO.fullmatch(pins["renamed_to"]) is None:
+        raise ValueError(f"pins.renamed_to: {pins['renamed_to']!r} is not <owner>/<repo>")
 
 
 def pin_keys(images: Mapping[str, str], pins: Mapping[str, str], env: list[EnvSetting]) -> list[str]:
@@ -364,6 +381,7 @@ class EngineSpec(_Schema):
     def _consistent(self) -> Self:
         check_image_tags(self.image_tags, self.images, self.env)
         check_tracks(self.tracks, self.image_tags, self.images, self.pins, self.env)
+        check_renamed(self.pins)
         if self.default_ctx is not None and self.max_ctx is not None and self.default_ctx > self.max_ctx:
             raise ValueError(f"default_ctx {self.default_ctx} is above max_ctx {self.max_ctx}")
         names = [option.name for option in self.options]
@@ -398,6 +416,7 @@ class BenchmarkSpec(_Schema):
     def _consistent(self) -> Self:
         check_image_tags(self.image_tags, self.images, self.env)
         check_tracks(self.tracks, self.image_tags, self.images, self.pins, self.env)
+        check_renamed(self.pins)
         return self
 
 

@@ -64,7 +64,8 @@ class VllmFlash(vllm.VllmEngine):
 
     @property
     def recipe_dir(self) -> Path:
-        """VF_DIR: the recipe's checkout."""
+        """VF_DIR's counterpart: the package's own checkout of the recipe. The Bash tool's (blazux/) is never written:
+        an install at another commit would move it (differences.toml, vllm-flash-recipe-checkout)."""
         return self.path("recipe")
 
     @property

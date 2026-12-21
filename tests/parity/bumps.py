@@ -6,8 +6,10 @@ The machine must hold the same at both: what the oracle's machine has at the ora
 a folder named by its version, a checkout at a commit, a build stamped with it, an image tagged with it), the
 package's has at the package's. So the package's side gets the case's scenario and world with each bumped value the
 oracle has read as the package's, exactly (the values differences.toml writes, never a pattern), in every path,
-content, link target, image and container name, server, answer and HTTP answer. The machine's environment is left as
-it is: a setting the user set is used as given by both.
+content, link target, image and container name, server, answer and HTTP answer. A folder the package keeps elsewhere
+than the oracle (a move: PolyStrata's and blazux's checkouts, R31-11) is read the same way, as a
+whole path, before the bumps. The machine's environment is left as it is: a setting the user set is used as given by
+both.
 """
 
 from collections.abc import Sequence
@@ -15,15 +17,19 @@ from collections.abc import Sequence
 from tests.parity import compare, world
 from tests.parity import scenario as scenarios
 
-type Pairs = Sequence[compare.BumpPin]
+type Pairs = Sequence[compare.BumpPin | compare.Moved]
+
+
+def _every() -> tuple[compare.BumpPin | compare.Moved, ...]:
+    return (*compare.moves(), *compare.bumps())
 
 
 def _new(value: object, pairs: Pairs) -> object:
-    """`value` (a text, or a list, tuple or mapping of them, as deep as it goes) with each bumped value the oracle
-    has read as the package's, the longest first (a full commit before its first characters)."""
+    """`value` (a text, or a list, tuple or mapping of them, as deep as it goes) with each moved folder the oracle has
+    read as the package's, then each bumped value, the longest first (a full commit before its first characters)."""
     if isinstance(value, str):
-        for pin in sorted(pairs, key=lambda pin: -len(pin.old)):
-            value = value.replace(pin.old, pin.new)
+        for pin in sorted(pairs, key=lambda pin: (not isinstance(pin, compare.Moved), -len(pin.old))):
+            value = pin.forward(value) if isinstance(pin, compare.Moved) else value.replace(pin.old, pin.new)
         return value
     if isinstance(value, list | tuple):
         return type(value)(_new(item, pairs) for item in value)
@@ -39,9 +45,9 @@ def at_package_pins(text: str, pairs: Pairs | None = None) -> str:
 
 
 def machine(scenario: scenarios.Scenario, pairs: Pairs | None = None) -> scenarios.Scenario:
-    """The package's side of `scenario`: its whole tree (the kits' entries taken in) and images, with each bumped
-    value read as the package's; the kits it names are already in."""
-    pairs = compare.bumps() if pairs is None else pairs
+    """The package's side of `scenario`: its whole tree (the kits' entries taken in) and images, with each moved
+    folder and bumped value read as the package's; the kits it names are already in."""
+    pairs = _every() if pairs is None else pairs
     if not pairs:
         return scenario
     data = scenario.model_dump(exclude={"env"})
@@ -55,8 +61,8 @@ def machine(scenario: scenarios.Scenario, pairs: Pairs | None = None) -> scenari
 
 def answers(found: world.World, pairs: Pairs | None = None) -> world.World:
     """The package's side of a case's world: every rule's argv, folder, input and responses (what they print and
-    what they make or remove), and every HTTP answer, with each bumped value read as the package's."""
-    pairs = compare.bumps() if pairs is None else pairs
+    what they make or remove), and every HTTP answer, with each moved folder and bumped value read as the package's."""
+    pairs = _every() if pairs is None else pairs
     if not pairs:
         return found
     moved = world.World()

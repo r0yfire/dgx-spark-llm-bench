@@ -24,7 +24,7 @@ from spark_llm import cli
 from spark_llm.environment import Environment
 from spark_llm.ports import Files
 from spark_llm.settings import Settings
-from tests.parity import cases, harness, materialize, package_runner, world
+from tests.parity import bumps, cases, compare, harness, materialize, package_runner, world
 from tests.parity import scenario as scenarios
 from tests.parity.stubs import helpers
 from tests.parity.test_harness_writers import oracle_script, state
@@ -80,6 +80,12 @@ def package_refuses(
 def _wrote(ports: cli.Ports, side: materialize.Side, outside: Path) -> Path:
     ports.files.write_text(side.work / "s", script(outside), mode=0o755)
     return side.work / "s"
+
+
+def on_package_side(side: materialize.Side, path: str) -> Path:
+    """`path` ({BASE}/...) where the package's machine has it: a folder the package keeps elsewhere is there
+    (compare.Moved, differences.toml: polystrata-checkout, vllm-flash-recipe-checkout)."""
+    return Path(side.resolve(bumps.at_package_pins(path, compare.moves())))
 
 
 def _node(side: materialize.Side) -> Path:
@@ -169,7 +175,7 @@ def test_the_package_side_still_runs_its_stubs_tools_and_stub_nodes(
         side = materialize.Side(settings.home.parent, settings.home.name, package_runner.PACKAGE_REPO)
         commands = ports(settings).commands
         for argv_, cwd in (
-            (["env", "-C", str(side.base / "blazux"), "IMAGE=x", "NAME=y", "scripts/serve.sh"], None),
+            (["env", "-C", str(on_package_side(side, "{BASE}/blazux")), "IMAGE=x", "NAME=y", "scripts/serve.sh"], None),
             (["timeout", "21600", "./run.sh", "cfg"], side.base / "myllmbox/recipe"),
             (["cat", str(side.work / "x1.txt")], None),  # an allowed tool: the harness's own link
             (["touch", str(side.work / "new")], None),  # a guarded tool: the harness's guard

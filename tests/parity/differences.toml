@@ -11,7 +11,9 @@
 #                  back to the oracle's unpinned form in argv, output and the named files (compare.resolve_pin); or
 #                  a pin the package moved and the oracle keeps (Task 31, a `bump`): the declared value read as the
 #                  oracle's, written in the spec, everywhere; the package's machine holds it where the oracle's holds
-#                  the old one (bumps.py), so a bump's entry has no scope
+#                  the old one (bumps.py), so a bump's entry has no scope; or a folder the package keeps elsewhere
+#                  (R31-11, a `move`, listed before every bump): the package's folder read as the oracle's, as a
+#                  whole path, where a path in the oracle's own folder fails the case (compare.Moved)
 #   output         lines of that side's output read as the other side's: { stream = "stdout" or "stderr", line = that
 #                  side's whole line, other = the other side's }, the whole line equal or nothing (compare._swap_line)
 # An entry with none of them tolerates nothing: it documents a difference the cases avoid, and says how. Two optional
@@ -609,13 +611,60 @@ pins = [
 ]
 
 [[difference]]
+id = "polystrata-checkout"
+reason = """The package builds PolyStrata in a checkout of its own, polystrata-checkout/ (paths.folder): the git \
+checkout of PS_REF, PolyStrata's Python environment in it (terminal/.venv: its requirements, ninja and the CUDA \
+wheels), the strata-poly build (build-poly-spark/, stamped with PS_REF), the Strata engine's store \
+(terminal/engine-feed) and the refusal projection's file. The oracle (ps_install 313-333, ps_build_poly 335-351, \
+ps_strata_install 381-413) keeps them all in polystrata/ (PS_DIR), which the package never writes: an install at the \
+package's PS_REF would otherwise check the Bash tool's checkout out at another commit, change its environment's \
+packages and rebuild its strata-poly in place (R31-11). The data folder, polystrata-data/ (PS_DATA: packs, run \
+configs, the drafter), stays the one both use. A pack either tool made is valid for both, as checked at the two \
+commits (34e454b, 1244899): the packer is byte-identical (terminal/tools/iq_pack.py, the helpers it loads and the \
+vendored strata-gguf-py/gguf/), the tokenizer export (strata_tokenizer.py) only gained formats and writes the same \
+files for these builds' gpt2 BPE tokenizers, the drafter's pin (strata_control/drafting.py) is identical, and \
+strata-poly's expert profile (Engine::save_profile) keeps its format. A pack's stamp names no commit (ps_pack_want), \
+which is why each tool takes the other's, so a PS_REF bump checks this again \
+(tests/unit/test_engine_polystrata/test_install.py, DATA_CHECKED_AT). The PID file's marker (PS_MARK, the run \
+configs' `$PS_DATA/strata-`) is in it too, so each tool's stop finds a server either started. The checkout's name sorts where polystrata/ does among the state folder's names \
+(before polystrata-data/, by byte and with punctuation ignored), so cleanup's `du -sh "$BASE"/*` lists them in the \
+oracle's order. The comparator reads each path the package writes under polystrata-checkout as the oracle's under \
+polystrata, as a whole path (compare.Moved: never polystrata-data), and the package's machine is the oracle's with the \
+checkout there (bumps.py), in every case. tests/unit/test_engine_polystrata/test_install.py checks that the install \
+runs nothing in the oracle's checkout."""
+[difference.tolerates]
+side = "package"
+pins = [{ move = "polystrata:folder", oracle = "polystrata" }]
+
+[[difference]]
+id = "vllm-flash-recipe-checkout"
+reason = """The package keeps blazux's recipe in a checkout of its own, blazux-checkout/ (paths.recipe), at \
+recipe_ref: it fetches and checks out there, checks the Dockerfile there, builds the image from it, mounts its tools/ \
+for the fp8 conversion and runs its scripts/serve.sh from it. The oracle (vf_install 1105-1133, vf_start 1139-1158) \
+keeps its checkout in blazux/ (VF_DIR), which the package never writes: an install at the package's commit would \
+otherwise check the Bash tool's checkout out at another commit, and the Bash tool's next start would run that commit's \
+serve.sh with its own image (R31-11). The image needs nothing here: each commit builds one of its own, tagged with the \
+commit's first 8 characters (bumped-engines). The cache layout, blazux-hf/ (VF_HF: the `local` snapshot and the fp8 \
+side layers), stays the one both use: each tool lays out or converts only what is not there yet, and `git diff \
+01731a1 26370b8 -- tools scripts profiles` is empty, so the converter (tools/fp8_convert.py) and the serve.sh that \
+reads the cache are the same at both commits; a recipe_ref bump checks this again \
+(tests/unit/test_engine_vllm_flash.py, CACHE_CHECKED_AT). The checkout's name sorts where blazux/ does among the state folder's names (before \
+blazux-hf/, by byte and with punctuation ignored), so cleanup's `du -sh "$BASE"/*` lists them in the oracle's order. \
+The comparator reads each path the package writes under blazux-checkout as the oracle's under blazux, as a whole path \
+(compare.Moved: never blazux-hf), and the package's machine is the oracle's with the checkout there (bumps.py), in \
+every case. tests/unit/test_engine_vllm_flash.py checks that the install runs nothing in the oracle's checkout."""
+[difference.tolerates]
+side = "package"
+pins = [{ move = "vllm-flash:recipe", oracle = "blazux" }]
+
+[[difference]]
 id = "bumped-engines"
 reason = """Task 31 moved engines the oracle (v1.0.0) keeps where they were, each for its own reason: PolyStrata to \
 upstream simplexai-labs/PolyStrata at a commit that serves Qwen4 and builds on aarch64 itself (the oracle: r0yfire's \
 fork at 34e454b; the title stays v1.0.0's, as printed), TensorFold to its latest release, 1.4.7, with CUDA fixes for \
-Flash-Next and FP8 KV (1.3.6), veloGB10 to v0.8.6 from its renamed repo sf-stav/VeloEngine, where the pin had to move \
-(v0.8.1 from sf-stav/veloGB10, R30-11), and blazux's recipe to 26370b8 for its fix of a parser bug that could hide an \
-answer already generated (01731a1), the image built from it named by its first 8 characters. Each value the package \
+Flash-Next and FP8 KV (1.3.6), and blazux's recipe to 26370b8 for its fix of a parser bug that could hide an \
+answer already generated (01731a1), the image built from it named by its first 8 characters. veloGB10 stays at the \
+oracle's release and URL (R31-12: v1.0.0 finds its server by that release's path). Each value the package \
 writes (in an argv, an output line, any text of a record, a tree path, a file, a link) is read as the oracle's, \
 exactly: the declared value, and the oracle's as written here (compare.BumpPin). The package's machine is the oracle's \
 with each such value of the oracle's read as the package's (bumps.py: an engine unpacked into the folder its version \
@@ -630,23 +679,9 @@ pins = [
   { bump = "PS_REF", oracle = "34e454bbefe03ddd0cd449bce85c1fd2f8ba4029" },
   { bump = "TF_VERSION", oracle = "1.3.6" },
   { bump = "tensorfold:tarball_sha256", oracle = "7f9790480e0a0f4baef73eaf0a5168ffee6d0ddb0e8f11102908f7894d14eb32" },
-  { bump = "velogb10:version", oracle = "v0.8.1" },
-  { bump = "velogb10:tarball_sha256", oracle = "109a53c41e0d79e0b740bf0bb4efee074026275750fc9ba7c4f373c8c92d635b" },
-  { bump = "velogb10:releases", oracle = "https://github.com/sf-stav/veloGB10/releases/download" },
   { bump = "vllm-flash:recipe_ref", oracle = "01731a10c93dfab07ec6fabf6a30cde7f4bfc25d" },
   { bump = "vllm-flash:recipe_ref", chars = 8, oracle = "01731a10" },
 ]
-
-[[difference]]
-id = "velogb10-release-version"
-reason = """veloGB10's release unpacks to velogb10/gb10_inference, a path that names no version, so the oracle \
-(vg_install, missing_for) reads any binary there as VG_VERSION's. The package reads it as the pinned release only with \
-that release's tarball (velogb10-<version>-gb10-sm121.tar.gz, which the install keeps) beside it: otherwise `missing` \
-names the release and `install` fetches, checks and unpacks it over the binary there (velogb10/engine.py, installed). \
-So the version Task 31 moved to (bumped-engines) reaches a machine the Bash tool installed, and a start never runs the \
-older binary as the new release (.active.json's vg_version). tests/unit/test_engine_velogb10.py runs both. Nothing is \
-tolerated: every case's machine holds the binary and its tarball, or neither (kits.toml, vg-engine)."""
-[difference.tolerates]
 
 [[difference]]
 id = "menu-number-leading-zero"

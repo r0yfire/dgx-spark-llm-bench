@@ -4,7 +4,7 @@ Version 1.0.0 of this repository was two Bash scripts, `spark-llm.sh` and `aider
 
 ## What stays the same
 
-- The state folder (`SPARK_LLM_HOME`, default `~/spark-llm`), with every file name and format: nothing is downloaded again, and results written by either tool read the same ([The state folder](files.md)).
+- The state folder (`SPARK_LLM_HOME`, default `~/spark-llm`), with every file name and format: the weights are not downloaded again, and results written by either tool read the same ([The state folder](files.md)). Two engines spark-llm builds at newer commits than the Bash tool, in checkouts of its own, so their first install downloads and builds again: PolyStrata's clones upstream into `polystrata-checkout/`, builds `strata-poly` (about 10 minutes) and installs the Strata engine there (the Bash tool's checkout is 2.7 GB on the Spark), and `vllm-flash`'s clones blazux's recipe into `blazux-checkout/` and builds its image from it. TensorFold `1.4.7` is a download too, unpacked beside the Bash tool's `1.3.6` in `tensorfold/`.
 - Every setting the README documents, with its name, default, check, message and exit status. Two defaults are pinned now, and three moved with the engines (below).
 - What is measured and how: `speedtest.py` and `auth-proxy.py` are the Bash tool's files, unchanged, run the same way, and the Cybench and Aider subsets, patches and settings are the same.
 - The containers, PID files and process markers each engine runs under, so a server either tool started can be reported and stopped by the other.
@@ -21,7 +21,7 @@ The two images the Bash tool pulled by tag are pinned by digest now, to the imag
 
 [Settings](../README.md#settings) has the package's defaults. Setting either variable runs that image as given, as before. The other downloads the Bash tool left floating are pinned too ([What is pinned](../README.md#what-is-pinned)).
 
-Some engines moved past the Bash tool's pins, each for its own reason ([bumped-engines](../tests/parity/INTENTIONAL_DIFFERENCES.md#bumped-engines)): PolyStrata's upstream serves Qwen4 and now builds on aarch64 itself, TensorFold `1.4.7` is its latest release, with CUDA fixes for Flash-Next and FP8 KV, veloGB10's pin had to move to its repository's new name, and blazux's recipe fixes a parser bug that could hide an answer already generated. PolyStrata's title still says "(r0yfire fork)", as v1.0.0 printed it. The results were measured with the Bash tool's:
+Some engines moved past the Bash tool's pins, each for its own reason ([bumped-engines](../tests/parity/INTENTIONAL_DIFFERENCES.md#bumped-engines)): PolyStrata's upstream serves Qwen4 and now builds on aarch64 itself, TensorFold `1.4.7` is its latest release, with CUDA fixes for Flash-Next and FP8 KV, and blazux's recipe fixes a parser bug that could hide an answer already generated. PolyStrata's title still says "(r0yfire fork)", as v1.0.0 printed it. The results were measured with the Bash tool's:
 
 | Setting | Default in the Bash tool | Purpose |
 |---|---|---|
@@ -32,7 +32,7 @@ Some engines moved past the Bash tool's pins, each for its own reason ([bumped-e
 |---|---|---|
 | [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | GGUF mixture-of-experts models | native: `strata-poly` built from [our fork](https://github.com/r0yfire/PolyStrata/tree/spark-aarch64) (CyberTiel), the Strata engine's signed release (Qwen3.8-Flash-Next) |
 
-The Bash tool also installed veloGB10 `v0.8.1` (the package: `v0.8.6`, from the repository's new name, sf-stav/VeloEngine) and built `vllm-flash`'s image from blazux's recipe at `01731a1` (the package: `26370b8`). Neither is a setting.
+The Bash tool also built `vllm-flash`'s image from blazux's recipe at `01731a1` (the package: `26370b8`), which is not a setting. veloGB10 stays at the Bash tool's `v0.8.1`, in the Bash tool's folder: the Bash tool finds a running veloGB10 server by that release's path, so spark-llm moves to `v0.8.6`, its latest, only once the Bash tool no longer shares the state folder ([veloGB10](engines/velogb10.md)).
 
 ## What the Bash tool pinned
 

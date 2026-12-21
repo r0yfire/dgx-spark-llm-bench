@@ -31,6 +31,7 @@ from spark_llm.registry import Registry
 from spark_llm.schema import (
     COMMIT,
     COMMIT_KEY_ENDS,
+    GITHUB_RELEASES,
     HELD,
     HF_FILE_SOURCE,
     BenchmarkSpec,
@@ -67,7 +68,6 @@ MANIFESTS = (
     "application/vnd.docker.distribution.manifest.v2+json",
 )
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-_GITHUB_RELEASES = re.compile(r"https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/releases/download/?")
 _VERSION = re.compile(r"v?(?P<numbers>[0-9]+(?:\.[0-9]+)*)")
 _CHALLENGE_PARAM = re.compile(r'(\w+)="([^"]*)"')
 
@@ -189,8 +189,9 @@ def _releases(owner: str, spec: EngineSpec | BenchmarkSpec) -> list[Pin]:
     key = release_key(spec.pins, spec.env)  # its tag or version pin, its *_VERSION setting, or `releases` itself
     if key is None:
         return []
-    match = _GITHUB_RELEASES.fullmatch(spec.pins["releases"])
-    source = match["repo"] if match else spec.pins["releases"]
+    match = GITHUB_RELEASES.fullmatch(spec.pins["releases"])
+    # the repo under its name now when it was renamed (schema.check_renamed): GitHub's API redirects the old one
+    source = spec.pins.get("renamed_to") or (match["repo"] if match else spec.pins["releases"])
     settings = {setting.name: setting.default for setting in spec.env}
     if key in settings:
         current, where = settings[key], key
@@ -245,7 +246,8 @@ def _path(name: str) -> str:
 
 # What a GitHub redirect means for a release pin: GitHub answers a renamed or transferred repository's API with a
 # redirect to /repositories/<id>/... (R30-11: sf-stav/veloGB10, now sf-stav/VeloEngine). No redirect is followed (the
-# Http port's rule); the pin moves to the new name in its file, where the downloads go too.
+# Http port's rule); the pin moves to the new name in its file, or names it in `renamed_to` where the downloads keep
+# the old URL, which GitHub redirects (veloGB10, at the Bash tool's release and URL: R31-12).
 MOVED = "the repository moved (renamed or transferred): move the pin to its new name (no redirect is followed)"
 _REDIRECTS = (301, 302, 307, 308)
 

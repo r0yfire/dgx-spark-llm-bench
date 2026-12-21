@@ -295,7 +295,7 @@ def test_a_target_knows_its_engine_folders(tmp_path: Path) -> None:
 
     assert by_id["flashnext-abl:velogb10"].engine_trees(tmp_path) == [tmp_path / "velogb10"]
     assert by_id["flashnext:polystrata"].engine_trees(tmp_path) == [
-        tmp_path / "polystrata",
+        tmp_path / "polystrata-checkout",  # the package's own checkout (differences.toml, polystrata-checkout)
         tmp_path / "polystrata-data",
     ]
     assert by_id["cybertiel:llamacpp"].engine_trees(tmp_path) == []

@@ -109,7 +109,9 @@ class PolyStrata(SingleNativeServer):
 
     @property
     def folder(self) -> Path:
-        """PS_DIR: the checkout of PS_REF."""
+        """PS_DIR's counterpart: the package's own checkout of PS_REF, with PolyStrata's environment, the strata-poly
+        build and the engine store in it. The Bash tool's checkout (polystrata/) is never written: an install at
+        another commit would move it (differences.toml, polystrata-checkout)."""
         return self.path("folder")
 
     @property
@@ -536,7 +538,7 @@ class PolyStrata(SingleNativeServer):
         return printed(f"{version}")
 
     def owned_dirs(self) -> list[Path]:
-        """status's du: PS_DIR and PS_DATA."""
+        """status's du: the package's checkout and PS_DATA, the data folder both tools use."""
         return [self.folder, self.data]
 
     def weight_dirs(self) -> list[Path]:

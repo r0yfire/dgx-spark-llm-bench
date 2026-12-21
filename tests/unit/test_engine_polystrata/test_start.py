@@ -36,6 +36,7 @@ from tests.unit.test_engine_polystrata.helpers import (
     oracle_heredoc,
     outcome,
     pack_dir,
+    ps_dir,
     ps_py,
     put,
     rendered,
@@ -305,7 +306,7 @@ def serving_machine(tmp_path: Path, build: Build) -> Machine:
     for route in serving.MUST_ROUTES + serving.MAY_ROUTES:
         for sent in (None, serving.WRONG_KEY):
             m.http.answer("POST", f"{url}{route}", 401, key=sent, repeat=True)
-    m.commands.answer(["git", "-C", str(base(tmp_path) / "polystrata"), "rev-parse", "HEAD"], "abc\n", repeat=True)
+    m.commands.answer(["git", "-C", str(ps_dir(tmp_path)), "rev-parse", "HEAD"], "abc\n", repeat=True)
     if build in STRATA:
         cfg = config_path(tmp_path, build)
         argv = [str(ps_py(tmp_path)), "-B", "-", "write", str(cfg), *strata_json_args(tmp_path, build)]

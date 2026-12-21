@@ -21,19 +21,26 @@ cuda_wheels = "nvidia-cublas==13.0.2.14 nvidia-cuda-runtime==13.0.96"
 cuda_wheels = "held: PolyStrata's setup.py names these at PS_REF (CUDA_WHEELS): they move with PS_REF, not on their own"
 
 [paths]  # under the state folder
-folder = "polystrata"  # the checkout of PS_REF
+# The package's own checkout of PS_REF, with PolyStrata's environment, the strata-poly build and the Strata engine's
+# store in it: the Bash tool's is polystrata/, where the package never writes (differences.toml, polystrata-checkout).
+# The data folder is the one both use (its packs' stamps name no commit; PS_MARK is in it). The name sorts where
+# polystrata/ does, before polystrata-data/, so cleanup lists the state folder in the Bash tool's order.
+folder = "polystrata-checkout"
 data = "polystrata-data"  # packs, run configs, the drafters
 pid_file = ".polystrata.pid"
-engine_store = "polystrata/terminal/engine-feed"  # the Strata engine, from `strata update --no-control`
+engine_store = "polystrata-checkout/terminal/engine-feed"  # the Strata engine, from `strata update --no-control`
 
 # Upstream at 1244899 (Task 31; the results used the fork's commit, as the Bash tool pinned it): it serves Qwen4-35B-A3B
-# on strata-poly and carries the aarch64 fix the fork existed for. The repo is cloned only when the checkout is missing:
-# an existing checkout keeps its own origin (a checkout of the fork fetches PS_REF through the fork's URL, which GitHub
-# serves from the fork network). The Bash tool keeps the fork and its commit (differences.toml, bumped-engines).
+# on strata-poly and carries the aarch64 fix the fork existed for. The repo is cloned only when the package's checkout
+# is missing: an existing one keeps its own origin. The Bash tool keeps the fork and its commit (differences.toml,
+# bumped-engines).
 [[env]]
 name = "PS_REPO"
 default = "https://github.com/simplexai-labs/PolyStrata.git"
 
+# Bumping it: compare terminal/tools/iq_pack.py (and what it imports), strata_tokenizer.py's export and
+# strata_control/drafting.py with the Bash tool's 34e454b, since polystrata-data/ is shared and its stamps name no
+# commit (differences.toml, polystrata-checkout; test_install.py, DATA_CHECKED_AT, fails until then).
 [[env]]
 name = "PS_REF"
 default = "12448999b7fa0197296f225e4db0bdead3cb8fa7"
