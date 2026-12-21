@@ -12,6 +12,7 @@ from spark_llm.engines.strata.engine import INSTALL_SCRIPT, Strata
 from spark_llm.schema import Build
 from tests.unit.machine import Machine, registry
 from tests.unit.test_engine_strata.helpers import (
+    ADDED,
     BUILDS,
     ENGINE_SUBDIR,
     IDS,
@@ -401,8 +402,12 @@ def test_the_engine_package_is_the_pinned_release(tmp_path: Path) -> None:
     assert ENGINE_SUBDIR in str(st_exe(tmp_path)) and registry().engines["strata"].pins["package_sha256"] == PKG_SHA
 
 
-def test_every_option_of_a_build_is_required() -> None:
+def test_every_option_of_a_build_but_the_engram_files_is_required() -> None:
     # engine.toml requires each of them, so the registry refuses a build that lacks one when it loads: the engine
-    # never meets a build without its pinned files, their sources, the shared folder or the run config's arch
-    assert {option.name for option in SPEC.options if option.required} == {option.name for option in SPEC.options}
+    # never meets a build without its pinned files, their sources, the shared folder or the run config's arch. The
+    # Engram and its metadata are optional since v1.0.0 (Task 32, R32-8): a set whose shards hold them (1214's) names
+    # neither; the 1017 sets name both, as the oracle's do
+    optional = {"engram", "engram_meta"}
+    assert {option.name for option in SPEC.options if not option.required} == optional
     assert all(set(build.options) == {option.name for option in SPEC.options} for build in BUILDS)
+    assert all(set(build.options) == {option.name for option in SPEC.options} - optional for build in ADDED)

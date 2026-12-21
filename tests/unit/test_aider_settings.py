@@ -39,9 +39,10 @@ def test_effort_requires_thinking_on() -> None:
 
 def test_every_model_but_deepseeks_has_aider_settings_and_no_model_name_is_in_the_code() -> None:
     # The oracle's patterns (qwen27b*|flashnext*, inkling*, cybertiel*, and the `*) die` the DeepSeek models meet) are
-    # now each model's own field; the settings module names none
+    # now each model's own field; the settings module names none. DeepSeek-V4.1-Flash-1214 (added since, Task 32) has
+    # none either, as 1017's sets
     have = sorted(model for model, found in registry().models.items() if found.aider is not None)
-    assert have == sorted(set(registry().models) - {"deepseek41", "deepseek41-abl"})
+    assert have == sorted(set(registry().models) - {"deepseek41", "deepseek41-abl", "deepseek41-1214"})
     names = {name for model in registry().models.values() for name in (model.id, *model.aliases)}
     source = Path(settings.__file__).read_text()
     assert not [name for name in names if re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", source, re.IGNORECASE)]

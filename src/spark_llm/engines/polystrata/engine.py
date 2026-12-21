@@ -41,6 +41,9 @@ NINJA_PACKAGE = "ninja"  # installed into its venv from PyPI, at tools.toml's ve
 NO_SHARD = "<first GGUF shard>"  # ps_strata_json's stand-in for a shard that is not downloaded yet
 # what a build of the Strata engine carries
 STRATA_NEEDS = ("set_name", "ple_shard", "drafter_set", "drafter_file", "drafter_title")
+# strata-poly's run config options (added after v1.0.0, Task 32), which a build of the Strata engine may not carry
+POLY_RUN_CONFIG = ("arch", "expert_profile")
+PACK_PROFILE = "expert-profile.txt"  # the pack's expert profile, which strata-poly reads and updates (--expert-profile)
 TOKENIZER_PYTHONPATH = "../engine/third_party/strata-gguf-py"  # tools/strata_tokenizer.py's reader, from terminal/
 # cmake's configure of strata-poly for the GB10 (ps_build_poly 343-345), without the compiler, which comes last
 CONFIGURE = [
@@ -191,6 +194,17 @@ class PolyStrata(SingleNativeServer):
     def _check(self, build: Build) -> None:
         if self.is_strata(build):
             self.strata(build)
+            if "ple_table" in build.options:
+                raise SparkLlmError(
+                    f"the {build.engine} build of {build.model} runs the Strata engine (engine_program strata), which "
+                    "reads its PLE table from a shard (ple_shard): the option ple_table is strata-poly's"
+                )
+            for option in POLY_RUN_CONFIG:
+                if option in build.options:
+                    raise SparkLlmError(
+                        f"the {build.engine} build of {build.model} runs the Strata engine (engine_program strata), "
+                        f"whose run config PolyStrata writes: the option {option} is strata-poly's"
+                    )
 
     def pack_args(self, build: Build) -> list[str]:
         """ps_pack_args: tools/iq_pack.py's options for the build's pack (none when it has no option pack_args)."""
@@ -219,9 +233,34 @@ class PolyStrata(SingleNativeServer):
         """PS_PROJECTION_FILE: the build's projection, in the checkout."""
         return self.folder / str(build.options["refusal_projection_file"])
 
+    def ple_table(self, build: Build) -> Path | None:
+        """The GGUF in the build's folder that holds its PLE (n-gram) table in place of its split's last shard (the
+        option ple_table, strata-poly's --ple-gguf), or None: the table is in the split, where strata-poly finds it."""
+        table = build.options.get("ple_table")
+        return None if table is None else self.model_dir(build) / str(table)
+
     def first(self, build: Build) -> Path | None:
-        """first_gguf of the build's folder."""
-        return first_gguf(self.ctx.files, self.model_dir(build))
+        """first_gguf of the build's folder, never its PLE table (ple_table), which may sort first."""
+        table = self.ple_table(build)
+        return first_gguf(self.ctx.files, self.model_dir(build), but=() if table is None else (table,))
+
+    def _missing_weights(self, build: Build, first: Path | None) -> list[str]:
+        """missing_for's GGUF lines: the weights when there is no first shard, else each shard not there or empty
+        (missing_shards); with a PLE table (ple_table), never the split's last shard, which strata-poly then reads
+        the table in place of (its Shards, allow_missing_tail), and the table when it is not there or empty."""
+        files = self.ctx.files
+        table = self.ple_table(build)
+        if first is None:
+            found = [f"GGUF weights ({self.model_dir(build)})"]
+        elif table is None:
+            found = missing_shards(files, first)
+        else:
+            shards = gguf_shards(first)
+            found = [f"GGUF shard {shard.name}" for shard in shards[: max(1, len(shards) - 1)]
+                     if not has_content(files, shard)]  # fmt: skip
+        if table is not None and not has_content(files, table):
+            found.append(f"GGUF PLE table {build.options['ple_table']}")
+        return found
 
     def ple_gguf(self, build: Build, shard: str) -> str:
         """ps_ple_gguf: the shard that holds the PLE table, the first one or (gguf_shards | tail -1) the last."""
@@ -303,8 +342,7 @@ class PolyStrata(SingleNativeServer):
         the drafter, the pack and (when on) the projection; strata-poly's the build; both PolyStrata's environment."""
         self._check(build)
         files = self.ctx.files
-        first = self.first(build)
-        found = missing_shards(files, first) if first is not None else [f"GGUF weights ({self.model_dir(build)})"]
+        found = self._missing_weights(build, self.first(build))
         if self.is_strata(build):
             if not self.engine_installed():
                 found.append(f"the Strata engine ({self.store})")
@@ -471,13 +509,20 @@ class PolyStrata(SingleNativeServer):
             # a program that writes (the pack's tokenizer), so a run: `>/dev/null || die` (review of Task 19, F1)
             if ctx.cmd.run(argv, cwd=self.terminal, env=env, quiet=Quiet.STDOUT, check=False) != 0:
                 raise SparkLlmError("tokenizer export failed")
+        profile = pack / PACK_PROFILE
+        shipped = build.options.get("expert_profile")
+        if isinstance(shipped, str) and not ctx.files.exists(profile):  # prepare_expert_profile: seeded once
+            ctx.cmd.run(["cp", str(self.terminal / "data" / shipped), str(profile)])
+        table = self.ple_table(build)
+        arch = build.options.get("arch")
         run_config = {
             "exe": f"{self.folder}/{BUILD_DIR}/strata-poly",
-            "args": ["--model", str(first), "--max-context", context, "--expert-profile",
-                     f"{pack}/expert-profile.txt", "--prompt-batch", "2048"],
+            "args": ["--model", str(first), *([] if table is None else ["--ple-gguf", str(table)]), "--max-context",
+                     context, "--expert-profile", str(profile), "--prompt-batch", "2048"],
             "cwd": f"{self.folder}/terminal",
             "tokenizer": f"{pack}/tokenizer",
             "model_name": build.served,
+            **({} if arch is None else {"arch": arch}),
             "log": str(self.model_log(build)),
         }  # fmt: skip
         ctx.files.write_text(config, json.dumps(run_config, indent=1))

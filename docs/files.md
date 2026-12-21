@@ -9,7 +9,7 @@ Each tool's `status` measures its own checkouts only: spark-llm's lists `polystr
 ├── .api_key            # random bearer key (mode 600)
 ├── .active             # which model and engine are running, and the address it listens on
 ├── .active.json        # the running engine's configuration (recorded in spark-llm speed results)
-├── models/             # downloaded weights, one folder per model and format (DeepSeek: deepseek41/<set>/ with its pack, and shared/)
+├── models/             # downloaded weights, one folder per model and format (DeepSeek: deepseek41/<set>/ with its pack, and shared/; 1214's in deepseek41-1214/ the same way)
 ├── polystrata/         # the Bash tool's PolyStrata checkout, at its commit: spark-llm never writes it
 ├── polystrata-checkout/ # spark-llm's PolyStrata checkout, its strata-poly build and the Strata engine (terminal/engine-feed)
 ├── polystrata-data/    # packs, run configs and the DFlash2 drafter (dflash2/), for both tools

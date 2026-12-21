@@ -13,11 +13,16 @@ ones (each `SHA-256 size name`), where a file is downloaded from when not from t
 Engram, metadata and drafter files the pack reads, the pack's drafter settings and expert profile, the run config's
 arch, end-of-text token, drafter confidence floor and routed experts, and the model the CTX check names; the sets
 beside it are the folders beside the build's own (`models/<the folder of the build's folder>/*/`). No model id or
-model fact is here."""
+model fact is here.
+
+Since v1.0.0 (Task 32, ruling R32-8), a set whose own shards hold the Engram table and its metadata names neither
+(DeepSeek-V4.1-Flash-1214's): its pack reads all its shards. A set's shards may be in a folder of their own inside the
+set's (1214's IQ2_XXS/), which the pack is given as the model's folder. A file above huggingface_hub's plain-HTTP limit
+is the one fetched by curl, as the 1017 sets' Engram is (the only one of theirs above it)."""
 
 import json
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from spark_llm.core.checkouts import checkout_head
 from spark_llm.core.downloads import Downloads
@@ -39,6 +44,12 @@ PACKER = "tools/dsv41/pack_gguf.py"  # in the checkout
 PACKED_PROFILE = "expert-profile.bin"  # the copy of the build's expert profile in the pack
 # Where the build's options go in the run config's script, each as a JSON string (the option it comes from).
 SCRIPT_OPTIONS = {"@ARCH@": "arch", "@EOS@": "eos_token", "@DSPARK_CONF@": "dspark_conf", "@EXPERTS@": "routed_experts"}
+# huggingface_hub's MAX_HTTP_DOWNLOAD_SIZE (constants.py at 2.4.0, tools.toml's version): `hf download` refuses a
+# larger file over plain HTTP (file_download.py's http_get), so such a file is fetched by curl from the Hub, resumably
+# (st_curl)
+HF_HTTP_LIMIT = 50 * 1000 * 1000 * 1000
+# pack_gguf's Engram files, each passed when the build names it (its option, its flag)
+ENGRAM_READS = (("engram", "--engram"), ("engram_meta", "--engram-meta"))
 
 # The run config of a set, written (or printed, for a dry run) by Strata's own interpreter from its checkout: st_json's
 # here-document, byte for byte once the build's arch, end-of-text token, drafter confidence floor and routed experts
@@ -220,10 +231,24 @@ class Strata(SingleNativeServer):
         check_max_ctx(context, limit, f"CTX={context}: {build.options['model_title']} reads at most {limit} tokens")
         return context
 
+    def shards_folder(self, build: Build) -> PurePosixPath:
+        """The one folder, relative to the set's, that holds its shards (`.` for the 1017 sets): Strata's pack tool
+        reads the shards of one folder (pack_gguf --model) and records each by its file name. A set whose shards are in
+        more than one is refused."""
+        folders = sorted({PurePosixPath(pinned.name).parent for pinned in self.pinned_files(build)})
+        if len(folders) != 1:
+            raise SparkLlmError(
+                f"the {build.engine} build of {build.model} names its shards in more than one folder "
+                f"({', '.join(map(str, folders))}): Strata's pack tool reads the shards of one folder"
+            )
+        return folders[0]
+
     def need_gb(self, build: Build) -> int:
         """st_need_gb: the bytes of each of the set's files whose size is found neither in its folder nor in any
         folder of the sets (`stat -L`: through a link, any file of that size), plus each shared file not in the shared
-        folder at its size, in whole GB, plus 5 for Strata and its engine. It reads the disk in every mode."""
+        folder at its size, in whole GB, plus 5 for Strata and its engine. It reads the disk in every mode. A set whose
+        shards its pack cannot read is refused first (shards_folder): need_gb is an install's first step."""
+        self.shards_folder(build)
         missing = 0
         for pinned in self.pinned_files(build):
             places = [Path(f"{self.model_dir(build)}/{pinned.name}")]
@@ -269,7 +294,9 @@ class Strata(SingleNativeServer):
     def install(self, build: Build) -> None:
         """st_install: git, curl, sha256sum and python3; the checkout of the tag (cloned when missing; refused when
         it is another commit); Strata's environment and its requirements; the engine package; each shared file, then
-        each of the set's, linked or fetched; then each checked against its pin (the shared ones first); the pack."""
+        each of the set's, linked or fetched; then each checked against its pin (the shared ones first); the pack. A
+        set whose shards its pack cannot read is refused before anything runs."""
+        self.shards_folder(build)
         ctx = self.ctx
         files, downloads = ctx.files, Downloads(ctx)
         downloads.need("git", "curl", "sha256sum")
@@ -299,10 +326,11 @@ class Strata(SingleNativeServer):
 
     def _fetch(self, build: Build, folder: Path, pinned: Pinned) -> None:
         """st_fetch: the file put in place unless it is there, linked from a set beside it that holds it, else
-        downloaded from its source (the Engram by curl, resumable: it is above huggingface_hub's 50 GB limit)."""
+        downloaded from its source; a file above huggingface_hub's 50 GB limit by curl, resumably (HF_HTTP_LIMIT: the
+        oracle's rule names the Engram, the 1017 sets' one file above it)."""
         Downloads(self.ctx).link_or_fetch(
             folder, pinned.name, pinned.sha256, pinned.size, source=self.source_of(build, pinned.name),
-            siblings=self.sets(build), resume=pinned.name == build.options["engram"],
+            siblings=self.sets(build), resume=pinned.size > HF_HTTP_LIMIT,
         )  # fmt: skip
 
     def _install_engine(self) -> None:
@@ -340,7 +368,9 @@ class Strata(SingleNativeServer):
         """st_pack: nothing when the pack's stamp is current; else the pack made again with Strata's pack tool (the
         build's drafter settings) and the build's expert profile, which the release ships; then (not under --dry-run)
         the engine must find every tensor of it (--pack-info, into its log), and the stamp is written last. The stamp
-        is the oracle's (st_pack_want): the drafter settings and the profile are not in it."""
+        is the oracle's (st_pack_want): the drafter settings and the profile are not in it. The pack reads the folder
+        that holds the shards (shards_folder: the set's own for the 1017 sets) and each shard by its file name, then the
+        Engram files the build names (the 1017 sets name both, 1214's neither), then the drafter."""
         ctx = self.ctx
         pack, shared, source = self.pack_dir(build), self.shared_dir(build), self.source
         if self.pack_ok(build):
@@ -348,11 +378,13 @@ class Strata(SingleNativeServer):
             return
         ctx.console.say(f"Packing {build.model} for Strata's DeepSeek engine ({PACKER}, a few seconds)")
         ctx.cmd.run(["rm", "-rf", str(pack)])
-        reads = [f"{shared}/{build.options[option]}" for option in ("engram", "engram_meta", "dspark")]
+        engram = [word for option, flag in ENGRAM_READS if option in build.options
+                  for word in (flag, f"{shared}/{build.options[option]}")]  # fmt: skip
         ctx.cmd.run([
-            "env", "-C", str(source), str(self.python), PACKER, "--model", str(self.model_dir(build)),
-            "--shards", *(pinned.name for pinned in self.pinned_files(build)),
-            "--engram", reads[0], "--engram-meta", reads[1], "--dspark-gguf", reads[2],
+            "env", "-C", str(source), str(self.python), PACKER,
+            "--model", str(self.model_dir(build) / self.shards_folder(build)),
+            "--shards", *(PurePosixPath(pinned.name).name for pinned in self.pinned_files(build)),
+            *engram, "--dspark-gguf", f"{shared}/{build.options['dspark']}",
             *(str(arg) for arg in self._list(build, "drafter_args")), "--out", str(pack),
         ])  # fmt: skip
         ctx.cmd.run(["cp", str(source / str(build.options["expert_profile"])), str(pack / PACKED_PROFILE)])

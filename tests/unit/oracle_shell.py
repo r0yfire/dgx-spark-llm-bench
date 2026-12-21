@@ -5,7 +5,10 @@ followed by its own commands: the constants get their values exactly as the scri
 `disk_gb` or `ps_kind` answers for any model. Nothing here retypes a value from the oracle.
 
 The oracle-comparison tests ask only about what the oracle knows (its MODELS rows, the engines its start_model wires,
-the variables its constants block reads), so a new engine folder or model file does not make them fail.
+the variables its constants block reads), so a new engine folder or model file does not make them fail: a test that
+compares builds with the oracle takes those with a row there (is_oracle_build), and one that compares a whole table
+(the menu, the legacy container names) the registry cut down to them (oracle_registry). A build added since v1.0.0
+is tested on its own terms, where its engine's tests say what it runs.
 
 The oracle runs here at the package's pins: each value the package moved and the oracle (v1.0.0) keeps (Task 31,
 differences.toml's `bump` pins: an engine's version, its tarball's SHA-256, a commit, a repository) is read as the
@@ -15,6 +18,7 @@ oracle then act on the same machine. The parity tier runs the oracle as it is an
 package's own.
 """
 
+import dataclasses
 import functools
 import os
 import re
@@ -186,3 +190,20 @@ def oracle_settings() -> dict[str, str]:
 def oracle_builds(registry: Registry) -> list[Build]:
     """The registry's builds of the oracle's MODELS rows, in the oracle's order (a missing one fails the test)."""
     return [registry.resolve(row[0], row[1]) for row in oracle_rows()]
+
+
+def is_oracle_build(build: Build) -> bool:
+    """Whether the oracle's MODELS table has a row for the build. A build added after v1.0.0 (Task 32's Qwen4 builds)
+    has none, so the oracle cannot answer for it: the tests that compare a build with the oracle take the oracle's."""
+    return (build.model, build.engine) in {(row[0], row[1]) for row in oracle_rows()}
+
+
+def oracle_registry(registry: Registry) -> Registry:
+    """`registry` with only the builds the oracle has a row for, and only the models with one: what the package shows
+    where a test compares a whole table with the oracle's (the menu, the legacy container names)."""
+    models = {}
+    for name, model in registry.models.items():
+        builds = [build for build in model.builds if is_oracle_build(build)]
+        if builds:
+            models[name] = model.model_copy(update={"builds": builds})
+    return dataclasses.replace(registry, models=models)

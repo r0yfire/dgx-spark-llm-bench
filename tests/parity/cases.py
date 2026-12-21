@@ -589,8 +589,13 @@ def _menu() -> list[Case]:
     """The menu as the oracle runs it, each action a new run of the script (harness.py, the SELF wrapper): every
     letter, a build's number on a machine that has the build (a start only), on one that misses its image (an install,
     then the start), with an install that fails (no start) and with a start that fails, each failure returning to the
-    menu; in real runs and dry runs, with --yes and without; and what is no choice."""
+    menu; in real runs and dry runs, with --yes and without; and what is no choice. The number past the last build is
+    past the package's last (it declares builds the oracle has no row for: builds-added-since-v1), so it is no choice
+    on either side."""
+    from spark_llm.registry import Registry
+
     running = "bash-server-running"
+    past = str(len(Registry.load().builds()) + 1)
     return [
         menu_case("installed", ("t",), ("q",)),
         menu_case("installed", ("s",)),  # then the input ends
@@ -611,7 +616,7 @@ def _menu() -> list[Case]:
         menu_case("installed", ("x", "3", "n"), ("q",), yes=False),
         menu_case("installed", ("x", "4"), dry_run=True),
         menu_case("installed", ("x",)),  # the level prompt finds the end of the input: cleanup fails
-        menu_case("installed", ("0",), ("20",), ("abc",), ("",), ("1a",), ("S",), ("Q",), locale="C"),
+        menu_case("installed", ("0",), (past,), ("abc",), ("",), ("1a",), ("S",), ("Q",), locale="C"),
     ]
 
 

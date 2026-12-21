@@ -1,0 +1,56 @@
+# DeepSeek-V4.1-Flash-1214, DeepSeek's refresh of 1017: the same architecture, geometry, tokenizer, Engram hashing
+# and prompt format (deepseek-ai's 1017 and 1214 config.json and inference/model.py are byte for byte the same), with
+# every weight new, the Engram table's included. Its card names 1017's sampling (temperature 1.0, top_p 1.0) and its
+# chat template takes enable_thinking, as 1017's does.
+#
+# AtomicChat's GSQ-RCO IQ2_XXS set, whose routed experts take ISTA-DASLab's 1017 allocation (2.00 bpw), on Strata
+# v0.2.13 like the 1017 sets. Its layout is not theirs: seven shards in IQ2_XXS/, the Engram table (IQ4_NL, 110.6 GB)
+# is shard 3 and the Engram's metadata and token map are in shard 1, so the pack reads all seven and takes no --engram
+# and no --engram-meta (Strata v0.2.13's tools/dsv41/pack_gguf.py: main, engram_is_last_shard). The drafter is
+# Unsloth's 1214 DSpark (Q8_0, 8 GB), in a shared folder of 1214's own (1017's files cannot be reused); the pack's
+# drafter settings, the run config's and the expert profile are 1017's 2.00 bpw set's, as the geometry and the expert
+# allocation are the same (the profile is refined on the Spark before it is measured: docs/engines/strata.md).
+#
+# Strata pins none of these (its setup.py names 1017's files only), so the build is pinned to each repo's main on
+# 2026-12-21 (the Hugging Face revision API), with the Hub's SHA-256 of every file at that revision, which the engine
+# checks; `spark-llm pins check` follows both repos. Added after the Bash tool and not measured yet. No Cybench
+# sampling, as for 1017's sets. disk_gb is the default: the strata engine computes what an install still downloads.
+
+[[models]]
+id = "deepseek41-1214"
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+
+[[models.builds]]
+engine = "strata"
+title = "DeepSeek-V4.1-Flash-1214 IQ2_XXS (GSQ-RCO)"
+repo = "AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"
+revision = "9186e7a54f02a25b8853b21ce8af438806eaf36f"
+include = ["IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-0000?-of-00007.gguf"]
+folder = "deepseek41-1214/atomic-iq2xxs"
+served = "DeepSeek-V4.1-Flash-1214"
+
+[models.builds.options]
+files = [
+    "6dc8ea53ac8d2a3db43aee954b80b13f6e43c3cc2ed6f33d0bdf8fad1c7f8fff 5779232 IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf",
+    "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84 455086304 IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00002-of-00007.gguf",
+    "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93 110595290592 IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00003-of-00007.gguf",
+    "fe767d9528510fe33c1b41b0580cfbb66cfdbb8c1cae5c203542ca7bcc02fc09 37857465952 IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00004-of-00007.gguf",
+    "fedaafc99b59a9366ea97a25bc9bc00e5c8e117fa1f6ce939f4921e0781f9417 37282531776 IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00005-of-00007.gguf",
+    "94fe94bf30a2060355cec24645aa635e69752cea93a301b1b2160b635233a0e3 36755743168 IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00006-of-00007.gguf",
+    "5b00bbff550918c9e641b0260678b601293c1c344ab7e3bb3cc1fe261d45f50e 26039645760 IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00007-of-00007.gguf",
+]
+shared_files = [
+    "adb95a4eaf057dfbf5b7431e6479e56eaa83ca83af2587675de6d2f0d974c887 7976914912 dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf",
+]
+shared_folder = "deepseek41-1214/shared"
+dspark = "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
+arch = "deepseek41"
+drafter_args = ["--dspark-noise-token", "128799", "--dspark-markov-rank", "256"]
+expert_profile = "data/dsv41/profile-2.00.bin"
+eos_token = "1"
+dspark_conf = "0.65"
+routed_experts = "6"
+model_title = "DeepSeek-V4.1-Flash"
+
+[models.builds.options.file_sources]
+"dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf" = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF@d84dcdef7b153330554f89c54070152486b12b8f"

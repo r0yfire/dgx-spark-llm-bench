@@ -14,14 +14,17 @@ from spark_llm.engines.strata.engine import Strata
 from spark_llm.schema import Build
 from tests.fakes import QueryCall, RunCall
 from tests.unit.machine import Machine, machine, registry
-from tests.unit.oracle_shell import definitions, run_bash
+from tests.unit.oracle_shell import definitions, is_oracle_build, run_bash
 from tests.unit.test_downloads.helpers import STAT, STAT_ENV
 from tests.unit.test_engine_polystrata.helpers import outcome, rendered
 
 __all__ = ["outcome", "rendered"]
 
-BUILDS = [build for build in registry().builds() if build.engine == "strata"]
+# The oracle's builds (the 1017 sets), which the tests compare with the oracle, and the builds added since (Task 32,
+# ruling R32-8: DeepSeek-V4.1-Flash-1214), which test_added.py tests on their own terms.
+BUILDS = [build for build in registry().builds() if build.engine == "strata" and is_oracle_build(build)]
 IDS = [build.model for build in BUILDS]
+ADDED = [build for build in registry().builds() if build.engine == "strata" and not is_oracle_build(build)]
 SPEC = registry().engines["strata"]
 TAG, REF, REPO = SPEC.pins["tag"], SPEC.pins["ref"], SPEC.pins["repo"]
 VERSION, PKG_SHA = SPEC.pins["engine_version"], SPEC.pins["package_sha256"]

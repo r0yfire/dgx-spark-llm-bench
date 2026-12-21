@@ -281,6 +281,13 @@ Both tier folders must exist: a missing one fails the gate. The Mac's own test r
   An image pin moved since the Spark was recorded keeps the image ID its tag has there in `world.BUMPED_IMAGE_IDS`.
   A message the package words differently on purpose is an `output` tolerance: one side's whole line, exactly, read
   as the other side's (`compare._swap_line`; Task 27's `aider-model-settings-message`).
+  A build the package has and the oracle lacks (Task 32: a model added since v1.0.0) is an `added` pin,
+  `{added = "<model>:<engine>"}` in `builds-added-since-v1`: the comparator drops the package's `spark-llm list` row
+  and menu row for that build (`compare.AddedBuild`), and nothing else, so every other line of a list or menu is still
+  compared. The build must be in the registry under its model's id (not an alias) and in no oracle row, and the
+  pins go in registry order (model files by name, then models and builds as each file lists them), all checked by
+  `tests/parity/test_harness_added.py`. The menu's last case reads one past the registry's last build
+  (`cases._menu`).
 - **The package's command line**: `Case.package_argv` maps each action to the design's `spark-llm` commands (global
   options first). The task that adds a command adjusts it if its options differ.
 

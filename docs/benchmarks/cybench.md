@@ -45,6 +45,7 @@ Keep these caveats in mind:
 - Ten tasks and a single run each make these numbers noisy.
 - The subset leaves out pwn and reversing, and it is easier than the full benchmark, so the results can't be compared to published Cybench scores.
 - Each model uses its recommended sampling settings: temperature 0.6 for Qwen and CyberTiel, with `top_k` 20 for Qwen and `top_k` 40 plus `min_p` 0.05 for CyberTiel. Inkling-2-Mini's card gives no sampling advice; its `generation_config.json` sets temperature 1.0 and nothing else, so Cybench uses that.
+- Qwen4-35B-A3B (stock and abliterated) uses its card's sampling for thinking: temperature 1.0, with `top_p` 0.95 and `top_k` 20.
 
 ## Pins
 

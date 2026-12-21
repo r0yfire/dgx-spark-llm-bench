@@ -5,6 +5,7 @@ Measured on one DGX Spark with the Bash tool this package replaces ([Moving from
 - [Single prompts](#single-prompts)
 - [Agent loop](#agent-loop)
 - [Quality: Cybench and Aider Polyglot](#quality-cybench-and-aider-polyglot)
+- [Not yet measured](#not-yet-measured)
 
 ## Single prompts
 
@@ -105,3 +106,17 @@ What these show:
 - On Aider, the three Flash-Next builds are within 5 points of each other on the first try (41.7-46.7%) and 7 points apart after the second (80.0-86.7%, 48 to 52 exercises). Each produced one malformed edit. They wrote about 3,400 (hibrid48) to 4,000 output tokens per exercise and took 66-75 s per exercise. Inkling-2-Mini heretic solved far fewer, took more than twice as long and ran out of context on one exercise.
 - TensorFold's 5 of 10 includes three very easy tasks, while its Aider score is close to hibrid48's. One run cannot tell whether the engine, the 4-bit build or chance is behind it; it was not investigated.
 - The Flash-Next builds are different quantizations of the same abliterated weights, so each row compares a build and its engine together.
+
+## Not yet measured
+
+Builds added after these measurements, which no run here has measured yet, each named apart from the rows above:
+
+| Model, build | Engine | Single prompts | Agent loop | Cybench | Aider Polyglot |
+|---|---|---|---|---|---|
+| Qwen4-35B-A3B (stock) UD-Q4_K_XL | llama.cpp, MTP | not yet measured | not yet measured | not yet measured | not yet measured |
+| Qwen4-35B-A3B (stock) UD-Q8_K_XL | llama.cpp, MTP | not yet measured | not yet measured | not yet measured | not yet measured |
+| Qwen4-35B-A3B (stock) NVFP4 | vLLM (AEON), MTP | not yet measured | not yet measured | not yet measured | not yet measured |
+| Qwen4-35B-A3B (stock) IQ3_XXS (GSQ-RCO) | PolyStrata (strata-poly), MTP | not yet measured | not yet measured | not yet measured | not yet measured |
+| Qwen4-35B-A3B abliterated Mix-33G | llama.cpp, MTP | not yet measured | not yet measured | not yet measured | not yet measured |
+| Qwen4-35B-A3B abliterated Mix-31G | llama.cpp, MTP | not yet measured | not yet measured | not yet measured | not yet measured |
+| DeepSeek-V4.1-Flash-1214 IQ2_XXS (GSQ-RCO) | Strata (its DeepSeek engine), DSpark | not yet measured | not yet measured | not yet measured | not yet measured |

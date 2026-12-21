@@ -317,6 +317,11 @@ class Downloads:
                 continue
             if self.verified(sibling, name, sha256, size):
                 ctx.console.say(f"Linking {name} from {sibling.name} (the same file)")
+                # Known limit, kept as the oracle's st_fetch has it (spark-llm.sh 631-635): the link is relative to
+                # <model_dir>, right only for a `name` with no folder in it. For one in a subfolder (the 1214 set's
+                # `IQ2_XXS/<shard>`) it would need one `../` more per folder, and dangles as written. No build links
+                # such a file today (deepseek41-1214 has one set); a second 1214 set that shares its shards needs this
+                # fixed first (docs/engines/strata.md).
                 ctx.cmd.run(["ln", "-s", f"../{sibling.name}/{name}", str(target)])
                 return
         repo, revision = split_source(source)

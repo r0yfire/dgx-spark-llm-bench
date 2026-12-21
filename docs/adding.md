@@ -1,6 +1,6 @@
 # Adding an engine, a model or a benchmark
 
-Engines, models and benchmarks are folders and files inside the package, found by folder when spark-llm starts (`src/spark_llm/registry.py`). Adding one touches no shared code. Every file is checked against its schema (`src/spark_llm/schema.py`) when the registry loads, and an error names the file and the field.
+Engines, models and benchmarks are folders and files inside the package, found by folder when spark-llm starts (`src/spark_llm/registry.py`). Adding one touches no shared code, though a model added since v1.0.0 needs a few lines in the tests that compare spark-llm with the Bash tool ([The tests](#the-tests)). Every file is checked against its schema (`src/spark_llm/schema.py`) when the registry loads, and an error names the file and the field.
 
 ```
 src/spark_llm/
@@ -16,14 +16,45 @@ A folder's name is the engine's or benchmark's name with `-` as `_` (`vllm-flash
 
 ## A model build
 
-A build is a model on one engine. Add a `[[models.builds]]` table to the model's family file, or a new `[[models]]` table (with its `id`, `thinking_off` and at least one build) for a new model. A model's first build is its default engine. A build holds:
+A build is a model on one engine. Add a `[[models.builds]]` table to the model's family file, or a new `[[models]]` table for a new model, in the family's file or a new `models/<NN-family>.toml` (`NN` places it in `spark-llm list` and the menu, after the files before it). The fields are those of `Model` and `Build` in `src/spark_llm/schema.py`.
 
-- `engine`, `title`, `folder` (under `models/` in the state folder), `served` (the served model name) and `disk_gb`;
-- `repo` and `revision`: the Hugging Face repo and the commit to download it at. Every build needs a revision; `tests/unit/test_pins.py::test_every_download_is_pinned` fails on one without;
-- `include`: the `--include` patterns of the download, when the build reads only some of the repo's files;
-- `options`: what the engine needs to know about this model, as the engine's `[[options]]` declare them (its server's flags, a drafter, a context limit). Engine code holds no model names (`tests/unit/test_engine_contract.py::test_no_model_names_in_engine_code`), so whatever is particular to a model goes here.
+A model holds:
+
+- `id`, the name every command takes, and `aliases`, other names for it;
+- `thinking_off`, the request field that turns its thinking off (`{ chat_template_kwargs = { enable_thinking = false } }` for a Qwen chat template);
+- `cybench_temperature` and `cybench_extra` (the sampling Cybench sends, together or neither), and `[models.aider]` (Aider's: its sampling, the template's thinking switch, and the `reasoning_effort` words it takes, `efforts`, with the `effort_message` any other `AIDER_EFFORT` gets). Without them the model can be started and measured for speed, but `spark-llm cybench run` and `spark-llm aider run` refuse it. Take the sampling from the model card ([Cybench](benchmarks/cybench.md), [Aider Polyglot](benchmarks/aider.md)). A model left without `[models.aider]` on purpose, as the DeepSeek models are, is named in `tests/unit/test_aider_settings.py`, which checks that every other model has it;
+- its builds, at least one. The first is its default engine: `spark-llm start <model>` without `--engine` runs it.
+
+A model has one build per engine. Two builds on one engine (two sizes of a GGUF, say) are two models, each with its own `id`, as `qwen4` and `qwen4-q8` are.
+
+A build holds:
+
+- `engine`, `title`, `folder` (under `models/` in the state folder) and `served` (the served model name), and `disk_gb`, the free space its install needs (80 GB when left out);
+- `repo` and `revision`: the Hugging Face repo and the commit to download it at. Every build needs a revision; `tests/unit/test_pins.py::test_every_download_is_pinned` fails on one without. Take the full commit SHA of the revision you install, which for the repo's head is `sha` in `https://huggingface.co/api/models/<repo>/revision/main` (a gated repo answers it without a token). `spark-llm pins check` then reports whether the repo has moved on;
+- `include`: the `--include` patterns of the download, when the build reads only some of the repo's files. Most engines serve the first GGUF in the build's folder (by name, as `ls` sorts it), so a folder holds one build's files only, and a split GGUF's shards all;
+- `options`: what the engine needs to know about this model, as the engine's `[[options]]` declare them (its server's flags, a drafter, a context limit); an option the engine does not declare fails the registry load. Engine code holds no model names (`tests/unit/test_engine_contract.py::test_no_model_names_in_engine_code`), so whatever is particular to a model goes here. The engine's `[[options]]` say what each option is for, and its page what its builds have needed so far.
 
 `spark-llm list` shows the new build, and `spark-llm --dry-run install <model> --engine <engine>` what its install would do.
+
+### The tests
+
+spark-llm's tests compare it with the Bash tool it replaces, `tests/oracle/spark-llm.sh`, whose `MODELS` table has the v1.0.0 builds only. A build added since has no row there, so:
+
+- the unit tests that compare a build with the Bash tool take its builds only (`is_oracle_build` in `tests/unit/oracle_shell.py`), and those that compare whole tables the registry cut to them (`oracle_registry`). Test the new build's download (its `include` against the repo's files), what its install finds missing and how it starts in the engine's own test module, as `tests/unit/test_engine_llamacpp.py` and `test_engine_vllm.py` do for Qwen4: their `ADDED_SERVES` say, by model and engine, what each build added since installs and serves with, so a new build adds its entry there;
+- the parity tests compare `spark-llm list` and the menu with the Bash tool's: add the build to the `pins` of `builds-added-since-v1` in `tests/parity/differences.toml` (`{ added = "<model>:<engine>" }`), in registry order (model files by name, then models and builds as each file lists them: `tests/parity/test_harness_added.py` checks it), and regenerate `tests/parity/INTENTIONAL_DIFFERENCES.md` ([Adding to it](../tests/parity/README.md#adding-to-it));
+- the Spark tier (`tests/spark`) checks every build of the registry on the Spark, so it fails on a build that is not installed there, until it is (or `SPARK_LLM_SPARK_BUILDS` names the builds to check).
+
+`tests/unit/test_pins_check.py` counts the Hugging Face pins from the registry, so a new build needs nothing there.
+
+### The docs
+
+A new model shows in:
+
+- the README: the model table, the stock models in the warning under it, the gated repos under Requirements, the served names under API, a `Commands` example if it needs one, and the Acknowledgements. `tools/readme_numbers.py` holds every table row of the Bash tool's README, and every sentence of it with a number in it, unchanged (the engines table, the warning and the served names among them), so name a new model in a sentence or row of its own beside them, never inside one of theirs;
+- [Results](results.md): a row under [Not yet measured](results.md#not-yet-measured), named apart from every measured build, until a run measures it. Measured numbers are never edited: `tools/readme_numbers.py` holds each one. Its `UNMEASURED_ROWS` pins that table row by row (the build's cell and the engine's, exactly, with `not yet measured` in each result's cell), so a new build's row goes there too. The engine's cell may hold no number, so a version is left out of it (`Strata (its DeepSeek engine), DSpark`), and the build's cell may not start with a measured row's. The tool refuses any other new table or line in `docs/results.md`, so recording a build's first measured numbers starts with a change to the tool: its row leaves `UNMEASURED_ROWS`, and the tool holds the new numbers as it holds the old ones;
+- each engine's page, for what is particular to the build there;
+- the README's [What is pinned](../README.md#what-is-pinned): its table holds only the pins the package added over the Bash tool (`tests/unit/test_docs_pins.py`), so list a new build's revision under it, as the Qwen4 list does;
+- [What is pinned](security.md#what-is-pinned), for its revision, and `CHANGELOG.md`.
 
 ## An engine
 

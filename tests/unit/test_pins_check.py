@@ -169,6 +169,11 @@ def every_pin() -> list[Pin]:
     return pins.collect(registry())
 
 
+# The Hugging Face pins the files declare: 26 at v1.0.0's builds, and one more for each build added since that is
+# pinned to a revision (Task 32: Qwen4's six)
+HF_PINS = len([pin for pin in every_pin() if pin.kind == "hf"])
+
+
 # ---------------------------------------------------------------- what the files pin
 
 
@@ -404,7 +409,7 @@ def test_the_held_model_revisions_let_pins_check_exit_0(fakes: Fakes) -> None:
 
     lines = fakes.console.texts("info")
     assert len([line for line in lines if line.startswith("held      hf ")]) == len(HELD_MODEL_PINS) == 9
-    assert "hf: 26 pins, 17 current, 0 outdated, 9 held, 0 unknown" in lines
+    assert f"hf: {HF_PINS} pins, {HF_PINS - 9} current, 0 outdated, 9 held, 0 unknown" in lines
 
 
 def test_held_model_revisions_whose_lookup_fails_stay_out_of_the_exit_status(fakes: Fakes) -> None:
@@ -414,7 +419,7 @@ def test_held_model_revisions_whose_lookup_fails_stay_out_of_the_exit_status(fak
     fakes.upstream.fail(fixed)
 
     assert cli.main(["pins", "check"], env=ENV, ports=fakes.ports) == 0
-    assert "hf: 26 pins, 17 current, 0 outdated, 0 held, 9 unknown" in fakes.console.texts("info")
+    assert f"hf: {HF_PINS} pins, {HF_PINS - 9} current, 0 outdated, 0 held, 9 unknown" in fakes.console.texts("info")
 
 
 def test_the_held_base_image_still_shows_the_tag_its_digest_was_read_from() -> None:

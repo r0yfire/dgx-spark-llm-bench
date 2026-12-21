@@ -14,9 +14,10 @@ from spark_llm.errors import SparkLlmError
 from spark_llm.schema import Build
 from tests.fakes import ConsoleLine
 from tests.unit.machine import Machine, machine, registry
-from tests.unit.oracle_shell import definitions, run_bash
+from tests.unit.oracle_shell import definitions, is_oracle_build, run_bash
 
-BUILDS = [build for build in registry().builds() if build.engine == "polystrata"]
+# The builds the oracle has a row for, which the tests compare with it (those added since: test_ple_table.py).
+BUILDS = [build for build in registry().builds() if build.engine == "polystrata" and is_oracle_build(build)]
 IDS = [build.model for build in BUILDS]
 STRATA = [build for build in BUILDS if build.options["engine_program"] == "strata"]
 POLY = [build for build in BUILDS if build.options["engine_program"] == "poly"]

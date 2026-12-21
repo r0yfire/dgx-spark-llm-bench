@@ -37,6 +37,14 @@ class ApiKey:
         self.ensure()
         return _WHITE_SPACE.split(self._ctx.files.read_text(self._ctx.paths.key_file), maxsplit=1)[0]
 
+    def existing(self) -> str | None:
+        """The key when the key file holds one, else None: read, never made, in a dry run too (container_env checks its
+        values against it before anything runs; a key made later is random, so no value written before holds it)."""
+        files, key_file = self._ctx.files, self._ctx.paths.key_file
+        if not files.is_file(key_file) or not has_content(files, key_file):
+            return None
+        return _WHITE_SPACE.split(files.read_text(key_file), maxsplit=1)[0] or None
+
     def env(self, name: str) -> dict[str, str]:
         """`{name: key}` for a server's environment; `{}` under --dry-run, where the key is never read (a launch
         reused as the dry-run preview shows the command without it, as vllm_start and vf_start do; engine map G7)."""

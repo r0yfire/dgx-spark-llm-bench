@@ -12,13 +12,13 @@ from typing import Any
 
 import pytest
 
-from spark_llm.core.containers import LABEL, Containers, legacy_names
+from spark_llm.core.containers import BASH_TOOL_MODELS, LABEL, Containers, legacy_names
 from spark_llm.errors import CommandFailed, EngineExited, SparkLlmError
 from spark_llm.ports import Quiet
 from tests.fakes import ConsoleLine, FakeCommands, RunCall
 from tests.integration.test_containers import BUSYBOX, OwnContainers
 from tests.unit.machine import Machine, machine, registry
-from tests.unit.oracle_shell import oracle_calls
+from tests.unit.oracle_shell import oracle_calls, oracle_registry
 
 ANSWERS = Path(__file__).resolve().parents[1] / "parity" / "scenarios" / "spark" / "answers.jsonl"
 DOCKER = {"docker": "/usr/bin/docker"}
@@ -60,8 +60,22 @@ def test_legacy_names_match_the_oracle() -> None:
     [(status, oracle)] = oracle_calls(["legacy_names"])
 
     assert status == 0
-    assert legacy_names(registry()) == oracle.split("\n")
-    assert legacy_names(registry())[:2] == ["llm-qwen", "llm-cybertiel"]
+    assert legacy_names() == oracle.split("\n")
+    assert legacy_names()[:2] == ["llm-qwen", "llm-cybertiel"]
+    assert sorted(BASH_TOOL_MODELS) == sorted(oracle_registry(registry()).models)  # the Bash tool's models, frozen
+
+
+def test_a_model_added_since_adds_no_legacy_name() -> None:
+    # Older versions of the script started only the Bash tool's models without the label (review of Task 32, I3): a
+    # model added since has no legacy name, so an unlabeled container of its name is someone else's, left alone.
+    added = sorted(set(registry().models) - set(BASH_TOOL_MODELS))
+    containers, m = docker_machine()
+    m.commands.answer(PS_ALL, "".join(f"llm-{model}\n" for model in added) + "llm-qwen27b\n")
+    m.commands.answer(PS_LABELED, "")
+
+    assert added  # the Qwen4 models of Task 32, at least
+    assert not {f"llm-{model}" for model in added} & set(legacy_names())
+    assert containers.ours() == ["llm-qwen27b"]
 
 
 def test_ours_includes_legacy_names() -> None:

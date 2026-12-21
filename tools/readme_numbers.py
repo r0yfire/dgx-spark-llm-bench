@@ -23,7 +23,12 @@ from its `Results` heading on, through every heading the old section has (at any
   docs/results.md each table too, by its header; the README's summary tables go where their captions are). So no
   result changes its wording, its numbers or its place.
 - Tables. Every table of the old section is in docs/results.md whole (its header and its rows, in order), and every
-  table there is one of them. The README's results hold only its summary's tables: under each caption SUMMARY names
+  table there is one of them, but for one table of builds added since, which no run has measured yet
+  (UNMEASURED_HEADER). That table comes after the last old table, directly under UNMEASURED_HEADING and
+  UNMEASURED_CAPTION, and its rows are exactly UNMEASURED_ROWS', in order: each pins a build's and an engine's cells,
+  with its reason, and every other cell is NOT_MEASURED. No pinned build starts with an old results row's first cell,
+  as GitHub shows it, and no pinned engine cell holds a number. The README's results hold only its summary's tables:
+  under each caption SUMMARY names
   (a line of NEW_RESULTS_LINES), the lines of the old README it names, in order (an old table's header, then the rows
   chosen). So the summary cannot drop, swap or add a row under a caption that says what its rows are.
 
@@ -56,7 +61,7 @@ import subprocess
 import sys
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 COMMIT_FILE = Path("tests") / "oracle" / "ORACLE_COMMIT"
@@ -76,6 +81,11 @@ RESULTS = "Results"  # the old section's heading text, and the README's
 # The captions of the README's summary tables (lines of NEW_RESULTS_LINES; SUMMARY pins the rows under each).
 FASTEST = "The build with the fastest decode for each model, and the recommended one:"
 QUALITY = "Quality, on the Cybench and Aider Polyglot subsets:"
+# The heading and caption the table of builds not yet measured sits directly under (lines of NEW_RESULTS_LINES).
+UNMEASURED_HEADING = "## Not yet measured"
+UNMEASURED_CAPTION = (
+    "Builds added after these measurements, which no run here has measured yet, each named apart from the rows above:"
+)
 # The lines of the new text's own in the results, by file and exact text (stripped), and why each is there. None holds
 # a number, none rewords an old line, and each must be in its place.
 NEW_RESULTS_LINES = {
@@ -103,6 +113,9 @@ NEW_RESULTS_LINES = {
         RESULTS_FILE,
         "- [Quality: Cybench and Aider Polyglot](#quality-cybench-and-aider-polyglot)",
     ): "the page's contents",
+    (RESULTS_FILE, "- [Not yet measured](#not-yet-measured)"): "the page's contents",
+    (RESULTS_FILE, UNMEASURED_HEADING): "the heading of the builds added since, which no run has measured yet",
+    (RESULTS_FILE, UNMEASURED_CAPTION): "the caption of the table of builds not yet measured (UNMEASURED_ROWS)",
 }
 # The README's summary: under each caption, the table it gives, as the lines of the old README it copies, in order
 # (the old table's header, then the rows chosen). The old results never change, so neither does the choice: a caption
@@ -111,6 +124,24 @@ SUMMARY = {
     FASTEST: (57, 61, 63, 65, 67, 73, 76, 77, 78, 79),  # each model's fastest decode, and hibrid48 (76), recommended
     QUALITY: (121, 123, 124, 125, 126, 127, 128),  # every row of the quality table
 }
+# The table of builds added after the old README (Task 32, ruling R32-3), which docs/results.md lists as not yet
+# measured: its header, cell by cell, and what each cell after a row's model and engine says. Its heading, caption and
+# contents line are NEW_RESULTS_LINES.
+UNMEASURED_HEADER = ("Model, build", "Engine", "Single prompts", "Agent loop", "Cybench", "Aider Polyglot")
+NOT_MEASURED = "not yet measured"
+# Its rows, in order, each a build's and an engine's cells exactly as written, and why it is there (review of Task 32,
+# I2: a row of free text could dress a number as a build's name). A build measured later leaves this table.
+QWEN4 = "Task 32: added after the old README, not yet installed or measured on the Spark (Task 33)"
+DEEPSEEK_1214 = "Task 32 (R32-8): added after the old README, not yet installed or measured on the Spark (Task 33)"
+UNMEASURED_ROWS = (
+    ("Qwen4-35B-A3B (stock) UD-Q4_K_XL", "llama.cpp, MTP", QWEN4),
+    ("Qwen4-35B-A3B (stock) UD-Q8_K_XL", "llama.cpp, MTP", QWEN4),
+    ("Qwen4-35B-A3B (stock) NVFP4", "vLLM (AEON), MTP", QWEN4),
+    ("Qwen4-35B-A3B (stock) IQ3_XXS (GSQ-RCO)", "PolyStrata (strata-poly), MTP", QWEN4),
+    ("Qwen4-35B-A3B abliterated Mix-33G", "llama.cpp, MTP", QWEN4),
+    ("Qwen4-35B-A3B abliterated Mix-31G", "llama.cpp, MTP", QWEN4),
+    ("DeepSeek-V4.1-Flash-1214 IQ2_XXS (GSQ-RCO)", "Strata (its DeepSeek engine), DSpark", DEEPSEEK_1214),
+)
 # Rows changed on purpose: (file, first cell) -> (the index of the one cell that differs from the old row, and why).
 PINNED_DEFAULT = "its default is pinned by digest (review of Task 24, F7); docs/from-the-bash-tool.md keeps the old row"
 BUMPED = (
@@ -378,12 +409,14 @@ class Check:
         *,
         own: Mapping[tuple[str, str], str] = NEW_RESULTS_LINES,
         summary: Mapping[str, tuple[int, ...]] = SUMMARY,
+        unmeasured: Sequence[tuple[str, str, str]] = UNMEASURED_ROWS,
     ) -> None:
         self.old = old
         self.old_lines = old.splitlines()
         self.new = new
         self.own = own
         self.summary = summary
+        self.unmeasured = unmeasured
         self.problems: list[str] = []
         self.changed_on_purpose: set[tuple[str, str]] = set()
         self.left_out: list[str] = []
@@ -480,7 +513,8 @@ class Check:
                 last = later[0] if later else last
 
     def results_tables(self) -> None:
-        """The old results tables whole in docs/results.md, and no other table there."""
+        """The old results tables whole in docs/results.md, and no other table there but the one of builds not yet
+        measured (unmeasured_table)."""
         old_tables = [[row for _, row in table] for table in self.old_tables]
         old_rows = {row for table in old_tables for row in table}
         written = [
@@ -490,8 +524,12 @@ class Check:
         for table, rows_ in zip(self.old_tables, old_tables, strict=True):
             if rows_ not in whole:
                 self.problem(f"the table at line {table[0][0]} of the old README is not whole in {RESULTS_FILE}")
+        unmeasured: list[Table] = []
         for table, rows_, header in written:
             if header and rows_ in old_tables:
+                continue
+            if header and rows_[0] == UNMEASURED_HEADER:
+                unmeasured.append(table)
                 continue
             self.problem(f"{RESULTS_FILE}:{table[0][0]}: a table that is no table of the old README's results, whole")
             self.problems += [
@@ -499,6 +537,60 @@ class Check:
                 for number, row in table
                 if row not in old_rows
             ]
+        if self.old_section and RESULTS_FILE in self.new:
+            last_old = max(
+                (table[-1][0] for table, rows_, header in written if header and rows_ in old_tables), default=0
+            )
+            self.unmeasured_table(unmeasured, last_old)
+
+    def unmeasured_table(self, found: list[Table], last_old: int) -> None:
+        """The table of builds not yet measured: none when UNMEASURED_ROWS pins none, else exactly one, after the last
+        old table (`last_old`, the line of its last row), directly under UNMEASURED_HEADING and UNMEASURED_CAPTION, its
+        rows exactly the pinned ones in order, each the pin's build and engine and NOT_MEASURED in every other cell (as
+        wide as its header). The pins themselves: no build starting with an old results row's first cell, as GitHub
+        shows it, no number in an engine cell, and each its reason."""
+        old_firsts = {plain(row[0]) for old in self.old_tables for _, row in old[1:]}
+        for build, engine, why in self.unmeasured:
+            if any(plain(build).startswith(first) for first in old_firsts):
+                self.problem(f"UNMEASURED_ROWS pins {build!r}, which starts with an old result's name: it may not")
+            if any(char.isdigit() for char in engine) or not why.strip():
+                self.problem(
+                    f"UNMEASURED_ROWS pins {build!r} with a number in its engine cell or no reason: it may not"
+                )
+        wanted = 1 if self.unmeasured else 0
+        if len(found) != wanted:
+            self.problem(
+                f"{RESULTS_FILE}: {plural(len(found), 'table')} with the header of builds not yet measured, where the "
+                f"tool takes {'one table of builds not yet measured' if wanted else 'none (UNMEASURED_ROWS pins none)'}"
+            )
+        if len(found) != 1:
+            return
+        table = found[0]
+        start = table[0][0]
+        lines = self.new[RESULTS_FILE].splitlines()
+        above = [line.strip() for line in lines[: start - 1] if line.strip()][-2:]
+        if above != [UNMEASURED_HEADING, UNMEASURED_CAPTION]:
+            self.problem(
+                f"{RESULTS_FILE}:{start}: the table of builds not yet measured is not directly under "
+                f"{UNMEASURED_HEADING!r} and its caption"
+            )
+        if start < last_old:
+            self.problem(
+                f"{RESULTS_FILE}:{start}: the table of builds not yet measured comes before the last old table (line "
+                f"{last_old}): it goes after the last old one"
+            )
+        pinned = [
+            (build, engine, *[NOT_MEASURED] * (len(UNMEASURED_HEADER) - 2)) for build, engine, _ in self.unmeasured
+        ]
+        rows_ = table[1:]
+        for index, (number, row) in enumerate(rows_):
+            if index >= len(pinned) or row != pinned[index]:
+                self.problem(
+                    f"{RESULTS_FILE}:{number}: a row of builds not yet measured that is not the one UNMEASURED_ROWS "
+                    f"pins there (its build, its engine, then {NOT_MEASURED!r} in every other cell): {shown_row(row)}"
+                )
+        for build, _, _ in self.unmeasured[len(rows_) :]:
+            self.problem(f"{RESULTS_FILE}:{start}: the table of builds not yet measured has no row for {build!r}")
 
     def summary_tables(self) -> None:
         """Under each caption of SUMMARY in README.md, the table it names; no other table in the README's results."""

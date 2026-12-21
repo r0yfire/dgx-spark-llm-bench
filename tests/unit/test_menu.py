@@ -16,10 +16,11 @@ import pytest
 
 from spark_llm import menu
 from spark_llm.errors import SparkLlmError
+from spark_llm.registry import Registry
 from spark_llm.schema import Build
 from tests.fakes import FakeConsole
 from tests.unit.machine import HOME, machine, registry
-from tests.unit.oracle_shell import oracle_builds, run_oracle
+from tests.unit.oracle_shell import oracle_builds, oracle_registry, run_oracle
 
 # The oracle's flags for an action, as its menu passes them to `self`, and the package's command for it (design,
 # Command line).
@@ -143,10 +144,13 @@ def package_menu(
     failing: Mapping[str, int] | None = None,
     active: str | None = None,
     dies: frozenset[str] = frozenset(),
+    declared: Registry | None = None,
 ) -> MenuRun:
     """The package's menu on the same terms as oracle_menu: `run` records each action's command line and returns its
-    status from `failing`."""
+    status from `failing`. Its builds are those the oracle has a row for (oracle_registry), unless `declared` gives the
+    registry to show: a build added since v1.0.0 has no row there."""
     found = machine()
+    object.__setattr__(found.ctx, "registry", declared or oracle_registry(registry()))
     if active is not None:
         found.files.add_file(HOME / ".active", active)
     script(found.console, text)
@@ -190,6 +194,23 @@ def test_menu_lists_builds_in_order(tmp_path: Path) -> None:
         "   x) Clean up                 q) Quit",
     ]
     assert (found.status, found.runs) == (0, [])
+
+
+def test_menu_numbers_the_builds_added_since_after_the_oracles() -> None:
+    # Task 32's builds come last in the model files (60-qwen4.toml), so every build the oracle has keeps its number
+    declared = registry().builds()
+    oracle = oracle_builds(registry())
+    added = declared[len(oracle) :]
+    assert declared[: len(oracle)] == oracle and added
+
+    shown = package_menu(f"{len(declared)}\n{len(declared) + 1}\n", declared=registry())
+
+    lines = shown.stdout.splitlines()
+    assert lines[2 + len(oracle) : 2 + len(declared)] == [
+        f"  {number:2d}) {build.title:<48} {build.engine}" for number, build in enumerate(added, len(oracle) + 1)
+    ]
+    assert shown.runs == [["start", added[-1].model, "--engine", added[-1].engine]]  # then one past the last: ?
+    assert shown.stdout.count("?\n") == 1
 
 
 def test_menu_shows_the_active_model(tmp_path: Path) -> None:

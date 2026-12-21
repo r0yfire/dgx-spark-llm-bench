@@ -6,13 +6,19 @@ vLLM's own key check guards only some routes, so the server also loads the key-c
 module a real start writes before it stops what serves; the key reaches the container by name only (`-e
 VLLM_API_KEY`), from the docker client's environment. Everything else a start computes comes after stop_all, in
 `launch`, which is also the dry run's preview: the config.json correction, the image's own PYTHONPATH, the speculative
-decoding settings (VLLM_SPEC: unset is the MTP default, empty is off) and the DFlash2 drafter a dflash spec needs."""
+decoding settings (VLLM_SPEC: unset is the MTP default, empty is off) and the DFlash2 drafter a dflash spec needs.
+
+Since v1.0.0 (Task 32), a build may give its container variables of its own (the option container_env), and a dflash
+spec on a build with no DFlash2 drafter is refused at once, where vLLM would refuse it only once the container runs."""
+
+import re
 
 from spark_llm.core import vllm
 from spark_llm.core.apikey import ApiKey
 from spark_llm.core.containers import LABEL, Containers
 from spark_llm.core.engine import ExtraDownload, ImageRole, Launch, Prepared, dflash2_drafter, weights_missing
 from spark_llm.environment import Environment
+from spark_llm.errors import SparkLlmError
 from spark_llm.ports import has_content
 from spark_llm.schema import Build
 
@@ -24,6 +30,23 @@ GB10_ENV = [
     "-e", "TORCH_CUDA_ARCH_LIST=12.1a", "-e", "CUTE_DSL_ARCH=sm_121a",
     "-e", "VLLM_USE_FLASHINFER_SAMPLER=1", "-e", "VLLM_ENABLE_CUDA_COMPATIBILITY=0",
 ]  # fmt: skip
+# The variables the start sets itself, which a build's container_env may not: the key's, the middleware's PYTHONPATH and
+# the GB10's.
+ENGINE_SETS = (vllm.KEY_VARIABLE, "PYTHONPATH", *(word.split("=", 1)[0] for word in GB10_ENV[1::2]))
+VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A name for a credential, which container_env refuses: its value would be on docker's command line. A heuristic, a list
+# of words, and no guarantee (docs/engines/vllm.md): some refused anywhere in a name (SECRET, PASSWORD or PASSWD,
+# PASSPHRASE, CREDENTIAL, AUTHORIZATION, BEARER, AUTHKEY), the rest only as a whole word between underscores or the
+# name's ends (TOKEN, KEY, APIKEY, PWD, COOKIE, PAT). So TOKENIZERS_PARALLELISM and KEYBOARD_LAYOUT pass.
+CREDENTIAL = re.compile(
+    r"SECRET|PASSW(?:OR)?D|PASSPHRASE|CREDENTIAL|AUTHORIZATION|BEARER|AUTH_?KEY"
+    r"|(?:^|_)(?:TOKENS?|(?:API_?|ACCESS_?|PRIVATE_?)?KEYS?|PWD|COOKIES?|PAT)(?:$|_)",
+    re.IGNORECASE,
+)
+NO_DRAFTER = (
+    "VLLM_SPEC names dflash, but the {engine} build of {model} has no DFlash2 drafter (the options drafter and "
+    "drafter_repo): set VLLM_SPEC to an MTP spec, or empty for none"
+)
 
 
 class Vllm(vllm.VllmEngine):
@@ -45,9 +68,54 @@ class Vllm(vllm.VllmEngine):
 
     def drafter(self, build: Build) -> ExtraDownload | None:
         """The build's DFlash2 drafter when VLLM_SPEC names dflash, else None (a build with half a drafter is refused
-        either way: dflash2_drafter)."""
+        either way: dflash2_drafter). A dflash spec for a build with no drafter is refused (NO_DRAFTER)."""
         drafter = dflash2_drafter(self.ctx, build)
-        return drafter if DFLASH in self.speculative() else None
+        if DFLASH not in self.speculative():
+            return None
+        if drafter is None:
+            raise SparkLlmError(NO_DRAFTER.format(engine=build.engine, model=build.model))
+        return drafter
+
+    def container_env(self, build: Build) -> dict[str, str]:
+        """The build's option container_env, its variables in order, each name checked: a variable name, none the
+        engine sets itself (ENGINE_SETS) and none for a credential (CREDENTIAL); then each value: none that holds the
+        API key, when the key file holds one (read, never made: ApiKey.existing). {} without the option."""
+        variables = build.options.get("container_env", {})
+        assert isinstance(variables, dict)  # the option's declared type (engine.toml), checked when the registry loads
+        where = f"the {build.engine} build of {build.model}"
+        for name in variables:
+            if not VARIABLE_NAME.fullmatch(name):
+                raise SparkLlmError(f"{where} has {name!r} in its option container_env, which is no variable name")
+            if name in ENGINE_SETS:
+                raise SparkLlmError(f"{where} sets {name} in its option container_env, which the engine sets itself")
+            if CREDENTIAL.search(name):
+                raise SparkLlmError(
+                    f"{where} sets {name} in its option container_env, a name for a credential: a secret never goes "
+                    "on a command line"
+                )
+        key = ApiKey(self.ctx).existing() if variables else None
+        for name, value in variables.items():
+            if key is not None and key in str(value):
+                raise SparkLlmError(
+                    f"{where} sets {name} in its option container_env to a value that holds the API key: the key "
+                    "never goes on a command line"
+                )
+        return {str(name): str(value) for name, value in variables.items()}
+
+    def _check(self, build: Build) -> None:
+        """What a build of this engine is refused for, at an install's or a start's first step of the engine's
+        (need_gb, context), before the lock, Docker or any download: a dflash spec with no drafter, and a container
+        variable it may not set or whose value holds the key."""
+        self.drafter(build)
+        self.container_env(build)
+
+    def need_gb(self, build: Build) -> int:
+        self._check(build)
+        return super().need_gb(build)
+
+    def context(self, build: Build) -> str:
+        self._check(build)
+        return super().context(build)
 
     # ---------------------------------------------------------------- the contract
 
@@ -81,11 +149,14 @@ class Vllm(vllm.VllmEngine):
     def launch(self, build: Build, prepared: Prepared) -> Launch:
         """vllm_start, after stop_all: the config.json correction (dry-run aware: its path is still mounted, nothing is
         written), the image's PYTHONPATH, the say line, then `docker run -d` the server with the middleware, the
-        weights, the correction and the drafter mounted read-only, and the key in the docker client's environment
-        only (none under --dry-run, where `run` prints the command: this is also the preview)."""
+        weights, the correction and the drafter mounted read-only, the build's own variables after the engine's, and
+        the key in the docker client's environment only (none under --dry-run, where `run` prints the command: this is
+        also the preview). The build's variables are checked again (container_env): a start has refused any that
+        holds the key at its first step, when the key file held one."""
         ctx = self.ctx
         spec = self.speculative()
         drafter = self.drafter(build)
+        variables = self.container_env(build)
         fix = vllm.config_fix(ctx, build)
         pythonpath = vllm.image_pythonpath(ctx, self.image())
         ctx.console.say(
@@ -97,7 +168,9 @@ class Vllm(vllm.VllmEngine):
         argv = [
             "docker", "run", "-d", "--name", name, "--label", LABEL, "--gpus", "all", "--ipc=host",
             "-p", f"{settings.bind}:{settings.port}:8000", *GB10_ENV,
-            "-e", vllm.KEY_VARIABLE, "-e", vllm.pythonpath_env(pythonpath), "-v", vllm.auth_volume(ctx),
+            "-e", vllm.KEY_VARIABLE, "-e", vllm.pythonpath_env(pythonpath),
+            *(word for variable, value in variables.items() for word in ("-e", f"{variable}={value}")),
+            "-v", vllm.auth_volume(ctx),
             "-v", f"{self.model_dir(build)}:/model:ro",
             *([] if fix is None else ["-v", f"{fix}:/model/config.json:ro"]),
             *([] if drafter is None else ["-v", f"{drafter.local_dir}:/drafter:ro"]),

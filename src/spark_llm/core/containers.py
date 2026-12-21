@@ -12,7 +12,6 @@ from collections.abc import Callable
 from spark_llm.core.context import Ctx
 from spark_llm.errors import CommandFailed, EngineExited, SparkLlmError
 from spark_llm.ports import Quiet, collation_key
-from spark_llm.registry import Registry
 
 # Every container the tool starts carries this label (docker run --label spark-llm=1); with legacy_names it is how
 # both tools find each other's containers.
@@ -20,10 +19,19 @@ LABEL = "spark-llm=1"
 LOG_TAIL = 60  # docker logs --tail 60 of a container found gone while a start waits for it
 
 
-def legacy_names(registry: Registry) -> list[str]:
+# The models of the Bash tool (v1.0.0's MODELS table), frozen: older versions of the script started their containers
+# without the label, as `llm-<model>`. A model added since never had such a container, so it adds no legacy name, and
+# an unlabeled container of its name is someone else's (review of Task 32, I3).
+BASH_TOOL_MODELS = (
+    "cybertiel", "cybertiel-q8", "deepseek41", "deepseek41-abl", "flashnext", "flashnext-abl", "inkling2mini-heretic",
+    "qwen27b", "qwen27b-abl",
+)  # fmt: skip
+
+
+def legacy_names() -> list[str]:
     """The containers older versions of the script started without the label (legacy_names): `llm-qwen`, then
-    `llm-<model>` for every model the registry declares, in `sort -u` order."""
-    return ["llm-qwen", *(f"llm-{model}" for model in sorted(registry.models, key=collation_key))]
+    `llm-<model>` for every model of the Bash tool's (BASH_TOOL_MODELS), in `sort -u` order."""
+    return ["llm-qwen", *(f"llm-{model}" for model in sorted(BASH_TOOL_MODELS, key=collation_key))]
 
 
 def _captured(stdout: str) -> str:
@@ -54,7 +62,7 @@ class Containers:
         if listed.returncode != 0:
             return []
         labeled = self._ctx.cmd.query(["docker", "ps", "-a", "--filter", f"label={LABEL}", "--format", "{{.Names}}"])
-        legacy = set(legacy_names(self._ctx.registry))
+        legacy = set(legacy_names())
         named = [name for name in _captured(listed.stdout).split("\n") if name in legacy]  # grep -Fxf
         # The callers take the names as words ($(our_containers) unquoted): no empty ones, no blanks.
         return sorted({*labeled.stdout.split(), *named}, key=collation_key)

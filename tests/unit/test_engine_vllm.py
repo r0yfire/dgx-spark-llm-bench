@@ -16,17 +16,19 @@ from spark_llm.core.lifecycle import Lifecycle
 from spark_llm.core.state import ActiveState
 from spark_llm.engines.vllm.engine import Vllm
 from spark_llm.errors import EngineExited, SparkLlmError
+from spark_llm.registry import Registry
 from spark_llm.schema import Build
 from tests.fakes import ConsoleLine
 from tests.fakes.http import HiddenKey
-from tests.unit.half_drafter import Lock, half_a_drafter
+from tests.unit.half_drafter import Lock, declarations, half_a_drafter
 from tests.unit.machine import Machine, registry
-from tests.unit.oracle_shell import call, oracle_calls
+from tests.unit.oracle_shell import call, is_oracle_build, oracle_calls
 from tests.unit.test_engine_llamacpp import home_machine, oracle_env, ready, rendered
 
 IMAGE = registry().setting("VLLM_IMAGE").default  # pinned by digest (Task 24): the oracle is given it (oracle_env)
 CUSTOM = "registry.example/vllm:custom"
-BUILDS = [build for build in registry().builds() if build.engine == "vllm"]
+# The builds the oracle has a row for, which the tests below compare with it; those added since are tested below.
+BUILDS = [build for build in registry().builds() if build.engine == "vllm" and is_oracle_build(build)]
 IDS = [build.model for build in BUILDS]
 MTP = '{"method":"mtp","num_speculative_tokens":4}'
 DFLASH = '{"method":"dflash","num_speculative_tokens":8}'
@@ -241,14 +243,15 @@ def test_dry_run_start_is_the_oracles(build: Build, installed: bool, env: dict[s
 # ---------------------------------------------------------------- a real start
 
 
-def real_start_machine(tmp_path: Path, model: str = "qwen27b", env: dict[str, str] | None = None) -> tuple[
-    Machine, str, list[str]
-]:  # fmt: skip
-    """A machine where `model` on vllm is installed, a container of ours (llm-old) runs, and the new server answers
-    with the key; with the key, and the docker run the start makes."""
+def real_start_machine(
+    tmp_path: Path, model: str = "qwen27b", env: dict[str, str] | None = None, config: str | None = None
+) -> tuple[Machine, str, list[str]]:
+    """A machine where `model` on vllm is installed (its config.json CONFIGS', or `config`), a container of ours
+    (llm-old) runs, and the new server answers with the key; with the key, and the docker run the start makes (for an
+    oracle build)."""
     build = registry().resolve(model, "vllm")
     m = home_machine(tmp_path, {"BIND": "127.0.0.1", "PATH": "/usr/bin", **(env or {})})
-    install(m, tmp_path, build.folder)
+    install(m, tmp_path, build.folder, config)
     install(m, tmp_path, DRAFTER)
     base = tmp_path / "spark-llm"
     key = f"sk-local-{secrets.token_hex(16)}"
@@ -479,20 +482,247 @@ def test_a_build_with_half_a_drafter_is_refused_at_install_and_start(
             hook(lone)
 
 
-def test_a_build_without_a_drafter_downloads_and_mounts_none(tmp_path: Path) -> None:
-    # A vllm build that declares no drafter (none does today) gets none, even with VLLM_SPEC naming dflash: the
-    # oracle's one drafter folder belongs to the 27B family, which the model files say through the option.
-    m, _, _ = real_start_machine(tmp_path, env={"VLLM_SPEC": DFLASH})
-    build = BUILDS[1]
-    bare = build.model_copy(
-        update={"options": {k: v for k, v in build.options.items() if k not in ("drafter", "drafter_repo")}}
-    )
+@pytest.mark.parametrize("spec", ["default", "off"])
+def test_a_build_without_a_drafter_downloads_and_mounts_none(spec: str, tmp_path: Path) -> None:
+    # A vllm build that declares no drafter gets none: the oracle's one drafter folder belongs to the 27B family, which
+    # the model files say through the option. With VLLM_SPEC naming dflash it is refused (the next test).
+    m, _, _ = real_start_machine(tmp_path, env=spec_env(SPECS[spec]))
+    bare = without_drafter(BUILDS[1])
     vllm_engine = engine(m)
 
     assert vllm_engine.extra_downloads(bare) == []
     m.files.remove(tmp_path / "spark-llm" / "models" / DRAFTER / "config.json")
     assert vllm_engine.missing(bare) == []
     vllm_engine.launch(bare, Prepared("262144", vllm_engine.model_args(bare)))
+    assert "/drafter:ro" not in " ".join(m.commands.runs[-1].argv)
+
+
+def without_drafter(build: Build) -> Build:
+    return build.model_copy(
+        update={"options": {k: v for k, v in build.options.items() if k not in ("drafter", "drafter_repo")}}
+    )
+
+
+NO_DRAFTER = (
+    "VLLM_SPEC names dflash, but the vllm build of {model} has no DFlash2 drafter (the options drafter and "
+    "drafter_repo): set VLLM_SPEC to an MTP spec, or empty for none"
+)
+
+
+@pytest.mark.parametrize("action", ["install", "start", "dry-install", "dry-start"])
+def test_dflash_on_a_build_without_a_drafter_is_refused_at_once(action: str, tmp_path: Path) -> None:
+    # vLLM itself would refuse a dflash spec with no draft model only once the container runs (review of Task 32,
+    # M8): the install and the start refuse it first, before Docker, the lock, a download or anything stopped. No
+    # oracle build lacks a drafter, so no oracle behavior changes.
+    [build] = [build for build in registry().builds() if build.engine == "vllm" and "drafter" not in build.options]
+    m = home_machine(tmp_path, spec_env(DFLASH), dry_run=action.startswith("dry"))
+    lock = Lock()
+
+    with pytest.raises(SparkLlmError) as raised:
+        getattr(Lifecycle(m.ctx, app.engines(m.ctx), lock=lock), action.removeprefix("dry-"))(build.model, "vllm")
+
+    assert str(raised.value) == NO_DRAFTER.format(model=build.model)
+    assert (m.commands.calls, m.console.lines, lock.taken) == ([], [], 0)
+    for hook in (engine(m).extra_downloads, engine(m).missing):
+        with pytest.raises(SparkLlmError, match=r"^VLLM_SPEC names dflash, but "):
+            hook(build)
+    with pytest.raises(SparkLlmError, match=r"^VLLM_SPEC names dflash, but "):
+        engine(m).launch(build, Prepared("262144", []))
+
+
+# ---------------------------------------------------------------- the builds added since v1.0.0 (Task 32)
+
+ADDED = [build for build in registry().builds() if build.engine == "vllm" and not is_oracle_build(build)]
+# NVIDIA's ModelOpt checkpoint's config.json, as far as the start reads it: its quantization groups record no actorder
+NVIDIA_CONFIG = json.dumps({
+    "architectures": ["Qwen4MoeForConditionalGeneration"],
+    "quantization_config": {
+        "quant_method": "modelopt", "quant_algo": "MIXED_PRECISION",
+        "config_groups": {
+            "group_0": {"weights": {"num_bits": 4, "type": "float", "group_size": 16}},
+            "group_1": {"weights": {"num_bits": 8, "type": "float"}},
+        },
+    },
+})  # fmt: skip
+# What each build added since serves with, by (model, engine): its config.json, as far as the start reads it, its
+# flags, and the variables its container gets after the engine's own (the option container_env). A build added later
+# adds its entry here (review of Task 32, M4).
+ADDED_SERVES = {
+    ("qwen4", "vllm"): (
+        NVIDIA_CONFIG,
+        # Qwen4's parsers and the n-gram table read from the checkpoint's own files, as AEON's single-Spark Qwen4
+        # recipe on the pinned image serves it
+        ["--reasoning-parser", "qwen4", "--enable-auto-tool-choice", "--tool-call-parser", "qwen4",
+         "--engram-config", '{"disk_offload": true}'],
+        ["-e", "AEON_PLE_FILE_DIR="],  # the image's file-backed table under /ple, off
+    ),
+}  # fmt: skip
+
+
+def test_every_added_build_says_what_it_serves_with() -> None:
+    assert sorted((build.model, build.engine) for build in ADDED) == sorted(ADDED_SERVES)
+
+
+def added_run(tmp_path: Path, build: Build, key_env: list[str], container_env: list[str], args: list[str]) -> list[str]:
+    base = tmp_path / "spark-llm"
+    return [
+        "docker", "run", "-d", "--name", f"llm-{build.model}", "--label", "spark-llm=1", "--gpus", "all", "--ipc=host",
+        "-p", "127.0.0.1:8000:8000", "-e", "TORCH_CUDA_ARCH_LIST=12.1a", "-e", "CUTE_DSL_ARCH=sm_121a",
+        "-e", "VLLM_USE_FLASHINFER_SAMPLER=1", "-e", "VLLM_ENABLE_CUDA_COMPATIBILITY=0", *key_env,
+        "-e", "PYTHONPATH=/opt/spark-llm-auth:/workspace/lib", *container_env,
+        "-v", f"{base}/vllm-auth:/opt/spark-llm-auth:ro", "-v", f"{base}/models/{build.folder}:/model:ro",
+        "--entrypoint", "vllm", IMAGE, "serve", "/model", "--served-model-name", build.served,
+        "--speculative-config", MTP, "--gpu-memory-utilization", "0.70", "--max-model-len", "262144",
+        "--max-num-seqs", "4", "--trust-remote-code", *args,
+        "--middleware", "spark_llm_auth.RequireApiKey", "--host", "0.0.0.0", "--port", "8000",
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("build", ADDED, ids=[build.model for build in ADDED])
+def test_an_added_build_serves_with_its_flags_container_variables_and_mtp_head(build: Build, tmp_path: Path) -> None:
+    # The default VLLM_SPEC drafts with the checkpoint's own MTP head, and no VLLM_SPEC but dflash (refused) fetches
+    # a drafter for it; its variables go after the engine's own, its flags after the engine's
+    config, args, container_env = ADDED_SERVES[(build.model, build.engine)]
+    m, key, _ = real_start_machine(tmp_path, build.model, config=config)
+
+    assert engine(m).model_args(build) == args
+    app.lifecycle(m.ctx).start(build.model, "vllm")  # a real start: nothing missing
+
+    docker_run = m.commands.runs[-1]
+    assert docker_run.argv == added_run(tmp_path, build, ["-e", "VLLM_API_KEY"], container_env, args)
+    assert not any(key in word for word in docker_run.argv)
+    assert "/vllm-config/" not in " ".join(docker_run.argv)  # nothing in its config.json to correct
+    for spec in ("default", "off"):
+        assert engine(home_machine(tmp_path / spec, spec_env(SPECS[spec]))).extra_downloads(build) == []
+
+
+# ---------------------------------------------------------------- the option container_env (Task 32)
+
+
+def with_container_env(m: Machine, tmp_path: Path, variables: str) -> Build:
+    """Give the machine the registry loaded from a copy of the model files in which the qwen4 vllm build's
+    container_env is `variables` (TOML inline-table text); returns that build."""
+    root = declarations(tmp_path)
+    path = root / "models" / "60-qwen4.toml"
+    text = path.read_text()
+    line = 'container_env = { AEON_PLE_FILE_DIR = "" }'
+    assert text.count(line) == 1
+    path.write_text(text.replace(line, f"container_env = {variables}"))
+    loaded = Registry.load(root)
+    object.__setattr__(m.ctx, "registry", loaded)
+    return loaded.resolve("qwen4", "vllm")
+
+
+def test_container_env_goes_after_the_engines_own_variables_in_order(tmp_path: Path) -> None:
+    m, _, _ = real_start_machine(tmp_path, "qwen4", config=NVIDIA_CONFIG)
+    build = with_container_env(m, tmp_path / "declarations-copy", '{ B_SECOND = "2", A_FIRST = "one two", EMPTY = "" }')
+
+    assert (engine(m).need_gb(build), engine(m).context(build)) == (80, "262144")  # the checks pass such a build
+    engine(m).launch(build, Prepared("262144", engine(m).model_args(build)))
+
     argv = m.commands.runs[-1].argv
-    assert "/drafter:ro" not in " ".join(argv)
-    assert argv[argv.index("--speculative-config") + 1] == DFLASH  # the spec itself is passed on as given
+    at = argv.index("PYTHONPATH=/opt/spark-llm-auth:/workspace/lib") + 1
+    assert argv[at : at + 6] == ["-e", "B_SECOND=2", "-e", "A_FIRST=one two", "-e", "EMPTY="]
+    assert argv[at + 6] == "-v"
+
+
+ENGINE_SETS = ["VLLM_API_KEY", "PYTHONPATH", "TORCH_CUDA_ARCH_LIST", "CUTE_DSL_ARCH", "VLLM_USE_FLASHINFER_SAMPLER",
+               "VLLM_ENABLE_CUDA_COMPATIBILITY"]  # fmt: skip
+CREDENTIALS = ["HF_TOKEN", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "GITHUB_TOKEN", "AUTHORIZATION",
+               "BEARER", "PASSPHRASE", "AUTHKEY", "DB_PWD", "COOKIE", "GH_PAT", "hf_token"]  # fmt: skip
+# Names the screen lets through (a list of words, not a guarantee: docs/engines/vllm.md): a credential word only as a
+# part of another word, or none
+NOT_CREDENTIALS = ["TOKENIZERS_PARALLELISM", "KEYBOARD_LAYOUT", "MONKEY", "LD_LIBRARY_PATH", "AEON_DRAFT_LMHEAD_FP8",
+                   "AEON_PLE_FILE_DIR"]  # fmt: skip
+NOT_NAMES = ["1ST", "A-B", "A B", "A=B"]
+
+
+def refusal(name: str) -> str:
+    if name in ENGINE_SETS:
+        return f"the vllm build of qwen4 sets {name} in its option container_env, which the engine sets itself"
+    if name in CREDENTIALS:
+        return (
+            f"the vllm build of qwen4 sets {name} in its option container_env, a name for a credential: a secret "
+            "never goes on a command line"
+        )
+    return f"the vllm build of qwen4 has {name!r} in its option container_env, which is no variable name"
+
+
+@pytest.mark.parametrize("action", ["install", "start", "dry-install", "dry-start"])
+@pytest.mark.parametrize("name", [*ENGINE_SETS, *CREDENTIALS, *NOT_NAMES])
+def test_a_container_variable_the_engine_sets_names_a_credential_or_is_no_name_is_refused_at_once(
+    name: str, action: str, tmp_path: Path
+) -> None:
+    m = home_machine(tmp_path, dry_run=action.startswith("dry"))
+    build = with_container_env(m, tmp_path, f'{{ "{name}" = "x" }}')
+    lock = Lock()
+
+    with pytest.raises(SparkLlmError) as raised:
+        getattr(Lifecycle(m.ctx, app.engines(m.ctx), lock=lock), action.removeprefix("dry-"))("qwen4", "vllm")
+
+    assert str(raised.value) == refusal(name)
+    assert (m.commands.calls, m.console.lines, lock.taken) == ([], [], 0)
+    with pytest.raises(SparkLlmError):
+        engine(m).launch(build, Prepared("262144", []))
+
+
+@pytest.mark.parametrize("name", NOT_CREDENTIALS)
+def test_a_name_with_no_credential_word_is_passed_on(name: str, tmp_path: Path) -> None:
+    m, _, _ = real_start_machine(tmp_path, "qwen4", config=NVIDIA_CONFIG)
+    build = with_container_env(m, tmp_path / "copy", f'{{ {name} = "1" }}')
+
+    assert engine(m).need_gb(build) == 80 and engine(m).container_env(build) == {name: "1"}
+    engine(m).launch(build, Prepared("262144", engine(m).model_args(build)))
+
+    assert f"{name}=1" in m.commands.runs[-1].argv
+
+
+HOLDING_REFUSAL = (
+    "the vllm build of qwen4 sets HOLDS in its option container_env to a value that holds the API key: the key never "
+    "goes on a command line"
+)
+
+
+@pytest.mark.parametrize("action", ["start", "dry-start", "install", "dry-install"])
+def test_a_container_variable_holding_the_key_is_refused_before_anything_runs(action: str, tmp_path: Path) -> None:
+    # The key is the state folder's, there before the start reads it: the value check runs with the name checks, at
+    # the engine's first step (context, need_gb), before the lock, Docker or any download, so a start stops nothing
+    # (llm-old runs) and a dry run prints nothing that holds it. Without a key file, no value can hold the key yet.
+    m, key, _ = real_start_machine(tmp_path, "qwen4", config=NVIDIA_CONFIG)
+    object.__setattr__(m.ctx.settings, "dry_run", action.startswith("dry"))
+    with_container_env(m, tmp_path / "copy", f'{{ HOLDS = "prefix-{key}" }}')
+    lock = Lock()
+
+    with pytest.raises(SparkLlmError) as raised:
+        getattr(Lifecycle(m.ctx, app.engines(m.ctx), lock=lock), action.removeprefix("dry-"))("qwen4", "vllm")
+
+    assert str(raised.value) == HOLDING_REFUSAL
+    assert (m.commands.calls, m.console.lines, lock.taken) == ([], [], 0)
+
+
+def test_without_a_key_file_no_value_holds_the_key(tmp_path: Path) -> None:
+    m, key, _ = real_start_machine(tmp_path, "qwen4", config=NVIDIA_CONFIG)
+    build = with_container_env(m, tmp_path / "copy", f'{{ HOLDS = "prefix-{key}" }}')
+    m.files.remove(tmp_path / "spark-llm" / ".api_key")
+
+    passed = engine(m).container_env(build) == {"HOLDS": f"prefix-{key}"}  # a bool, not the key
+    assert passed  # checked again at launch, once the start has made the key (a random one)
+    assert not m.files.exists(tmp_path / "spark-llm" / ".api_key")  # read, never made, by the check
+
+
+def test_a_container_variable_holding_the_key_is_refused_before_the_container_runs(tmp_path: Path) -> None:
+    # The values are the model file's, as written; one that holds the key (by mistake) would put it on docker's
+    # command line, so the launch refuses it, naming the variable and not its value
+    m, key, _ = real_start_machine(tmp_path, "qwen4", config=NVIDIA_CONFIG)
+    build = with_container_env(m, tmp_path / "copy", f'{{ HOLDS = "prefix-{key}" }}')
+
+    with pytest.raises(SparkLlmError) as raised:
+        engine(m).launch(build, Prepared("262144", engine(m).model_args(build)))
+
+    assert str(raised.value) == (
+        "the vllm build of qwen4 sets HOLDS in its option container_env to a value that holds the API key: the key "
+        "never goes on a command line"
+    )
+    assert not any(call.argv[:2] == ["docker", "run"] for call in m.commands.runs)
+    shown = key in str(raised.value) or any(key in line.text for line in m.console.lines)  # a bool, not the key
+    assert not shown

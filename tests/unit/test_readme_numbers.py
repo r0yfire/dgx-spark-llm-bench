@@ -74,7 +74,7 @@ def test_every_row_and_number_moved_whole_passes(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith("readme_numbers: the README in ")
     assert done.stdout.endswith(
-        ": its results line for line and in order in README.md and docs/results.md, with the 9 lines of their own the "
+        ": its results line for line and in order in README.md and docs/results.md, with the 12 lines of their own the "
         "tool names (none with a number); its 0 results tables whole in docs/results.md, and the README's summary the "
         "2 tables the tool pins; 3 table rows, each a row of README.md or docs/ cell by cell, and no row elsewhere "
         "that names what an old row names but differs from it; 7 numbers in 3 sentences, each on one line with its "
@@ -220,9 +220,10 @@ def tool() -> ModuleType:
 def problems(
     tool: ModuleType, old: str, files: dict[str, str], summary: dict[str, tuple[int, ...]], own: dict[str, str]
 ) -> list[str]:
-    """The tool's problems with `files` against `old`, with `summary` as its SUMMARY and `own` (the README's lines of
-    its own there: the captions) as its NEW_RESULTS_LINES."""
-    check = tool.Check(old, files, own={("README.md", line): why for line, why in own.items()}, summary=summary)
+    """The tool's problems with `files` against `old`, with `summary` as its SUMMARY, `own` (the README's lines of
+    its own there: the captions) as its NEW_RESULTS_LINES, and no table of builds not yet measured."""
+    own_lines = {("README.md", line): why for line, why in own.items()}
+    check = tool.Check(old, files, own=own_lines, summary=summary, unmeasured=())
     check.run()
     return list(check.problems)
 
@@ -470,6 +471,142 @@ def test_a_copy_of_a_row_elsewhere_changed_behind_a_formatting_change_fails(tool
     ), found
 
 
+# Builds added after the old README (Task 32, ruling R32-3; its review's I2 pinned the rows): docs/results.md lists
+# them in one table of their own, after the last old table, directly under the tool's heading and caption, each row
+# one the tool pins (a build named apart from every old result, its engine, and NOT_MEASURED in every other cell).
+NM = " not yet measured |" * 4
+STOCK = ("Qwen4-35B-A3B (stock) UD-Q4_K_XL", "llama.cpp, MTP")
+ABLITERATED = ("Qwen4-35B-A3B abliterated Mix-33G", "llama.cpp, MTP")
+PINNED = ((*STOCK, "the stock build"), (*ABLITERATED, "the abliterated build"))
+
+
+def row(build: str, engine: str, cells: str = NM) -> str:
+    return f"| {build} | {engine} |{cells}"
+
+
+ROWS_PINNED = [row(*STOCK), row(*ABLITERATED)]
+
+
+def unmeasured(tool: ModuleType, rows: list[str], *, header: str = "", before: str = "") -> dict[str, str]:
+    """with_summary(), with docs/results.md ending in the tool's heading, caption and table of builds not yet measured
+    (its header, or `header`), holding `rows`; `before` is put between the caption and the table."""
+    files = with_summary()
+    head = header or "| " + " | ".join(tool.UNMEASURED_HEADER) + " |"
+    lines = ["", tool.UNMEASURED_HEADING, "", tool.UNMEASURED_CAPTION, "", *([before, ""] if before else [])]
+    files["docs/results.md"] += "\n".join([*lines, head, "|---|---|---|---|---|---|", *rows]) + "\n"
+    return files
+
+
+def unmeasured_problems(
+    tool: ModuleType, files: dict[str, str], pinned: tuple[tuple[str, str, str], ...] = PINNED
+) -> list[str]:
+    own = {
+        ("README.md", QUALITY): "the summary's caption",
+        ("docs/results.md", tool.UNMEASURED_HEADING): "the heading",
+        ("docs/results.md", tool.UNMEASURED_CAPTION): "the caption",
+    }
+    check = tool.Check(TABLES_OLD, files, own=own, summary=TABLES_SUMMARY, unmeasured=pinned)
+    check.run()
+    return list(check.problems)
+
+
+def test_the_tools_table_of_builds_not_yet_measured_is_pinned_row_by_row(tool: ModuleType) -> None:
+    assert tool.UNMEASURED_HEADER == (
+        "Model, build",
+        "Engine",
+        "Single prompts",
+        "Agent loop",
+        "Cybench",
+        "Aider Polyglot",
+    )
+    assert tool.NOT_MEASURED == "not yet measured"
+    for line in (tool.UNMEASURED_HEADING, tool.UNMEASURED_CAPTION):
+        assert ("docs/results.md", line) in tool.NEW_RESULTS_LINES
+    assert tool.UNMEASURED_ROWS and all(len(pin) == 3 and pin[2] for pin in tool.UNMEASURED_ROWS)  # each its reason
+
+
+def test_builds_not_yet_measured_may_be_listed_in_the_results_page(tool: ModuleType) -> None:
+    assert unmeasured_problems(tool, unmeasured(tool, ROWS_PINNED)) == []
+
+
+OLD_NAME = "Qwen3.8-Flash-Next Uncensored hibrid48"  # an old results row's first cell in TABLES_OLD
+
+
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        ([ROWS_PINNED[0].replace("not yet measured |", "97.2 / 87.6 / 85.9 |", 1), ROWS_PINNED[1]], ""),  # measured
+        ([ROWS_PINNED[0].replace("not yet measured |", "not run |", 1), ROWS_PINNED[1]], ""),  # another word
+        ([ROWS_PINNED[0].replace("llama.cpp, MTP", "llama.cpp, MTP 2 drafts"), ROWS_PINNED[1]], ""),  # engine number
+        ([ROWS_PINNED[0] + " not yet measured |", ROWS_PINNED[1]], ""),  # a cell past the header's
+        ([*ROWS_PINNED, row(OLD_NAME, "vLLM")], ""),  # an old result's name
+        ([*ROWS_PINNED, row(f"**{OLD_NAME}**", "vLLM")], ""),  # the same, bold
+        ([*ROWS_PINNED, row("UD-Q4_K_XL, decode 97.2 / 87.6 / 85.9 tok/s", "llama.cpp")], ""),  # review probe 3
+        ([*ROWS_PINNED, row(f"{OLD_NAME} re-run (decode 79.9 tok/s, Cybench 10/10)", "vLLM")], ""),  # probe 4
+        ([*ROWS_PINNED, row(f"{OLD_NAME}, re-run", "vLLM")], ""),  # probe 5c
+        ([ROWS_PINNED[0]], ""),  # a pinned row left out
+        ([ROWS_PINNED[1], ROWS_PINNED[0]], ""),  # out of the pinned order
+        ([*ROWS_PINNED, ROWS_PINNED[0]], ""),  # one twice
+        (ROWS_PINNED, "| Model, build | Engine | Decode | Agent loop | Cybench | Aider Polyglot |"),  # another table
+    ],
+    ids=[
+        "measured", "other-word", "engine-number", "extra-cell", "old-result", "old-result-bold",
+        "probe-3-number-in-name", "probe-4-old-name-rerun", "probe-5c-old-name-prefix", "row-left-out",
+        "rows-reordered", "row-twice", "other-header",
+    ],
+)  # fmt: skip
+def test_a_row_of_builds_not_yet_measured_is_only_a_pinned_one(tool: ModuleType, rows: list[str], header: str) -> None:
+    assert unmeasured_problems(tool, unmeasured(tool, rows, header=header))
+
+
+def test_a_pinned_row_named_after_an_old_result_or_with_a_number_beside_its_engine_fails(tool: ModuleType) -> None:
+    for pinned in (
+        ((f"{OLD_NAME}, re-run", "vLLM", "an old result's name, extended"), *PINNED[1:]),
+        ((STOCK[0], "llama.cpp, MTP 2 drafts", "a number beside the engine"), *PINNED[1:]),
+    ):
+        rows = [row(build, engine) for build, engine, _ in pinned]
+        assert unmeasured_problems(tool, unmeasured(tool, rows), pinned), pinned
+
+
+def test_a_second_table_of_builds_not_yet_measured_inside_an_old_section_fails(tool: ModuleType) -> None:
+    # review probe 6: the table again, in an old section, with no heading or caption of its own
+    files = unmeasured(tool, ROWS_PINNED)
+    head = "| " + " | ".join(tool.UNMEASURED_HEADER) + " |"
+    extra = row("Qwen3.8-27B Uncensored, MTP 8 drafts (decode 22.0 tok/s)", "vLLM")
+    second = f"{T[9]}\n\n{head}\n|---|---|---|---|---|---|\n{extra}"
+    assert files["docs/results.md"].count(T[9]) == 1
+    files["docs/results.md"] = files["docs/results.md"].replace(T[9], second)
+
+    found = unmeasured_problems(tool, files)
+
+    assert any("one table of builds not yet measured" in text for text in found), found
+
+
+@pytest.mark.parametrize("where", ["no-caption", "text-between", "before-the-last-old-table"])
+def test_the_table_of_builds_not_yet_measured_sits_under_its_heading_and_caption_after_the_old_ones(
+    tool: ModuleType, where: str
+) -> None:
+    files = unmeasured(tool, ROWS_PINNED, before="Some words." if where == "text-between" else "")
+    text = files["docs/results.md"]
+    if where == "no-caption":
+        text = text.replace(f"{tool.UNMEASURED_CAPTION}\n\n", "")
+    if where == "before-the-last-old-table":
+        start = text.index(f"\n{tool.UNMEASURED_HEADING}\n")
+        section, text = text[start:], text[:start]
+        text = text.replace("\n### Quality\n", section + "\n### Quality\n")
+    files["docs/results.md"] = text
+
+    assert any(
+        "directly under" in problem or "after the last old" in problem for problem in unmeasured_problems(tool, files)
+    )
+
+
+def test_no_table_of_builds_not_yet_measured_where_the_tool_pins_rows_fails(tool: ModuleType) -> None:
+    found = unmeasured_problems(tool, with_summary())
+
+    assert any("one table of builds not yet measured" in text for text in found), found
+
+
 def test_a_readme_without_its_results_heading_fails(tool: ModuleType) -> None:
     files = with_summary()
     files["README.md"] = files["README.md"].replace("## Results\n", "## Outcomes\n")
@@ -661,6 +798,13 @@ def quoted(prefix: str, text: str) -> str:
     return "".join(f"{prefix}{line}\n" for line in text.splitlines())
 
 
+# The table of builds not yet measured, as docs/results.md writes it (review of Task 32, I2's probes)
+Q4_STOCK = "Qwen4-35B-A3B (stock) UD-Q4_K_XL"
+HIBRID48 = "Qwen3.8-Flash-Next Uncensored hibrid48"
+NOT_YET = " not yet measured |" * 4
+UNMEASURED_HEAD = (
+    "| Model, build | Engine | Single prompts | Agent loop | Cybench | Aider Polyglot |\n|---|---|---|---|---|---|\n"
+)
 PROBES: dict[str, tuple[int, list[Probe]]] = {
     # review-28-f4c66ec, F1
     "F1-prose-number": (1, [sub(RESULTS, "99 of its 127 minutes", "99 of its 172 minutes")]),
@@ -787,6 +931,15 @@ PROBES: dict[str, tuple[int, list[Probe]]] = {
     "O1-nested-quote": (1, [add(POLYSTRATA, "\n" + quoted("> > ", SP_79))]),
     "O1-a-quoted-settings-row": (1, [add(CYBENCH, "\n" + quoted("> ", ITER_16))]),
     "O1-a-quoted-copy-as-it-was": (0, [add(POLYSTRATA, "\n> [!NOTE]\n" + quoted("> ", SP_TABLE + CYBERTIEL))]),
+    # review of Task 32, I2: a number dressed as a build not yet measured (probes 3, 4, 5c and 6)
+    "I2-3-a-number-in-a-pinned-name": (1, [row_of(RESULTS, f"| {Q4_STOCK} |", lambda line: line.replace(
+        Q4_STOCK, "UD-Q4_K_XL, decode 97.2 / 87.6 / 85.9 tok/s"))]),
+    "I2-4-an-old-name-re-run": (1, [add(RESULTS, f"| {HIBRID48} re-run (decode 79.9 tok/s, Cybench 10/10) | vLLM |"
+                                                 f"{NOT_YET}\n")]),
+    "I2-5c-an-old-name-and-more": (1, [add(RESULTS, f"| {HIBRID48}, re-run | vLLM |{NOT_YET}\n")]),
+    "I2-6-a-second-table-in-an-old-section": (1, [sub(RESULTS, "\n## Agent loop\n", f"\n{UNMEASURED_HEAD}| Qwen3.8-27B "
+                                                       f"Uncensored, MTP 8 drafts (decode 22.0 tok/s) | vLLM |{NOT_YET}"
+                                                       "\n\n## Agent loop\n")]),
 }  # fmt: skip
 
 

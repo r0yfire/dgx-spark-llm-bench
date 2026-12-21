@@ -2,6 +2,7 @@
 llama_start 1507-1519, wait_ready 1435, write_active 1577-1579), driven with the builds the real model files declare
 and checked against the oracle's own functions on the same tree."""
 
+import fnmatch
 import json
 import os
 import secrets
@@ -19,13 +20,14 @@ from spark_llm.schema import Build
 from spark_llm.settings import Settings
 from tests.fakes import ConsoleLine
 from tests.unit.machine import Machine, machine, registry
-from tests.unit.oracle_shell import call, oracle_calls
+from tests.unit.oracle_shell import call, is_oracle_build, oracle_calls
 
 # LLAMA_IMAGE's default, pinned by digest (Task 24). The oracle, whose default is the tag that digest was read from, is
 # given the pinned images as VLLM_IMAGE and LLAMA_IMAGE (oracle_env), its own way to pin them, so both name one image.
 IMAGE = registry().setting("LLAMA_IMAGE").default
 PINNED_IMAGES = {name: registry().setting(name).default for name in ("VLLM_IMAGE", "LLAMA_IMAGE")}
-BUILDS = [build for build in registry().builds() if build.engine == "llamacpp"]
+# The builds the oracle has a row for, which the tests below compare with it; those added since are tested below.
+BUILDS = [build for build in registry().builds() if build.engine == "llamacpp" and is_oracle_build(build)]
 IDS = [build.model for build in BUILDS]
 EXTRA = "--a 'b c'  x*  \"*\""
 # What each build's folder holds when installed: its GGUF shards (and the draft model), as the model files name them.
@@ -343,3 +345,75 @@ def test_a_start_with_no_wait_fails_at_once_when_the_lock_is_held(
     assert cli.main(["--no-wait", "start", "cybertiel", "--engine", "llamacpp"], env=env, ports=ports) == 1
     assert capsys.readouterr().err == "error: the benchmark lock is held by an unknown process\n"
     assert m.commands.runs == []  # refused before anything was stopped
+
+
+# ---------------------------------------------------------------- the builds added since v1.0.0 (Task 32)
+
+ADDED = [build for build in registry().builds() if build.engine == "llamacpp" and not is_oracle_build(build)]
+# The GGUFs of each added build's repo at its pinned revision (the Hugging Face API's tree, 2026-12-21), the weights
+# and nothing else: Unsloth's UD sets are two shards in a folder (the second the n-gram table), beside the separate MTP
+# drafters, the image projectors and the Engram tables; OrcaRouter's builds are a file each.
+REPO_GGUFS = {
+    "unsloth/Qwen4-35B-A3B-GGUF": [
+        *(f"{q}/Qwen4-35B-A3B-{q}-0000{i}-of-00002.gguf" for q in ("Q8_0", "UD-Q4_K_M", "UD-Q4_K_XL", "UD-Q8_K_XL")
+          for i in (1, 2)),
+        *(f"BF16/Qwen4-35B-A3B-BF16-0000{i}-of-00003.gguf" for i in (1, 2, 3)),
+        "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", "MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf", "mmproj-F16.gguf",
+    ],
+    "orcarouter/Qwen4-35B-A3B-abliterated-GGUF": [
+        "Qwen4-35B-A3B-abliterated-Mix-31G.gguf", "Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+    ],
+}  # fmt: skip
+SAMPLING = ["--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0"]  # the cards' thinking mode
+MTP_2 = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]  # OrcaRouter's card's depth, for all four (R32-4)
+# What each build added since installs and serves with, by (model, engine): its files in its folder, then the flags it
+# adds. A build added later adds its entry here (review of Task 32, M4).
+ADDED_SERVES = {
+    ("qwen4", "llamacpp"): ([f"UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-0000{i}-of-00002.gguf" for i in (1, 2)],
+                            [*MTP_2, *SAMPLING]),
+    ("qwen4-q8", "llamacpp"): ([f"UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-0000{i}-of-00002.gguf" for i in (1, 2)],
+                               [*MTP_2, *SAMPLING]),
+    ("qwen4-abl", "llamacpp"): (["Qwen4-35B-A3B-abliterated-Mix-33G.gguf"], [*MTP_2, *SAMPLING]),
+    ("qwen4-abl-mix31g", "llamacpp"): (["Qwen4-35B-A3B-abliterated-Mix-31G.gguf"], [*MTP_2, *SAMPLING]),
+}  # fmt: skip
+
+
+def test_every_added_build_says_what_it_serves_with() -> None:
+    assert sorted((build.model, build.engine) for build in ADDED) == sorted(ADDED_SERVES)
+
+
+def test_the_added_builds_download_their_weights_and_nothing_else() -> None:
+    # hf download matches --include with fnmatch, as here; each build its own folder (llama.cpp serves its first GGUF)
+    assert len({build.folder for build in ADDED}) == len(ADDED)
+    for build in ADDED:
+        chosen = [name for name in REPO_GGUFS[build.repo] if any(fnmatch.fnmatch(name, p) for p in build.include)]
+        assert sorted(chosen) == ADDED_SERVES[(build.model, build.engine)][0], build.model
+
+
+@pytest.mark.parametrize("build", ADDED, ids=[build.model for build in ADDED])
+def test_an_added_build_serves_its_first_shard_with_its_mtp_head(build: Build, tmp_path: Path) -> None:
+    names, args = ADDED_SERVES[(build.model, build.engine)]
+    m = home_machine(tmp_path, dry_run=True)
+    install_weights(m, tmp_path, build.folder, names)
+    m.commands.answer(["docker", "info"])
+    m.commands.answer(["docker", "image", "inspect", IMAGE], repeat=True)
+    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"])
+    m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"])
+    folder = tmp_path / "spark-llm" / "models" / build.folder
+
+    assert engine(m).missing(build) == []
+    assert engine(m).model_args(build) == args
+    app.lifecycle(m.ctx).start(build.model, "llamacpp")
+
+    said = rendered(m.console.lines)
+    assert f"Starting {build.title} ({Path(names[0]).name}) on llama.cpp (MTP, 262144 ctx)" in said
+    assert (
+        f" -v {folder}:/models:ro -v {tmp_path}/spark-llm/.api_key:/run/secrets/spark-llm-api-key:ro {IMAGE}"
+        f" -m /models/{names[0]} --alias {build.served} -ngl 99 --jinja -fa on --ctx-size 262144 -np 1"
+        f" {' '.join(args)} --host 0.0.0.0 --port 8000"
+    ) in said
+    if len(names) > 1:  # a shard short is named, as for every split
+        short = home_machine(tmp_path / "short")
+        install_weights(short, tmp_path / "short", build.folder, names[:1])
+        short.commands.answer(["docker", "image", "inspect", IMAGE])
+        assert engine(short).missing(build) == [f"GGUF shard {Path(names[1]).name}"]

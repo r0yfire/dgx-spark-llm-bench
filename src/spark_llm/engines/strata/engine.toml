@@ -32,7 +32,10 @@ source = "strata-dsv41/strata-0.2.13"  # the release's checkout
 pid_file = ".strata.pid"
 
 [[options]]
-name = "files"  # st_files <model>: the set's own files, each "SHA-256 size name" (name relative to its folder)
+# st_files <model>: the set's own files, each "SHA-256 size name" (name relative to its folder), its shards in one
+# folder (the pack reads that folder: pack_gguf --model). A file above huggingface_hub's 50 GB plain-HTTP limit (the
+# 1017 sets' Engram, 1214's shard 3) is fetched over HTTP by curl, resumably.
+name = "files"
 type = "list"
 required = true
 
@@ -51,15 +54,18 @@ name = "file_sources"  # st_source: "repo@revision" of each file not downloaded 
 type = "map"
 required = true
 
+# The Engram table and the GGUF whose header holds its hash parameters, both in the shared folder: ST_ENGRAM and
+# ST_META, pack_gguf's --engram and --engram-meta. Optional since v1.0.0 (Task 32, ruling R32-8): a set whose own
+# shards hold the table and its metadata (DeepSeek-V4.1-Flash-1214's: the table is shard 3, the metadata and token map
+# in shard 1) names neither, and the pack reads all its shards instead (tools/dsv41/pack_gguf.py's main counts an
+# --engram as a shard only when it is the split's last, engram_is_last_shard).
 [[options]]
-name = "engram"  # ST_ENGRAM: pack_gguf --engram; fetched over HTTP by curl (above huggingface_hub's 50 GB limit)
+name = "engram"
 type = "str"
-required = true
 
 [[options]]
-name = "engram_meta"  # ST_META: pack_gguf --engram-meta (only its header is read)
+name = "engram_meta"  # only its header is read
 type = "str"
-required = true
 
 [[options]]
 name = "dspark"  # ST_DSPARK: pack_gguf --dspark-gguf, the speculative drafter

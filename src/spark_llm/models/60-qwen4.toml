@@ -1,0 +1,177 @@
+# Qwen4-35B-A3B: a mixture of experts (35B, about 3B active per token, 256 experts, 8 to a token) with a built-in MTP
+# head and a 20.5B n-gram embedding table that is read, not computed. Its chat template takes enable_thinking and
+# reasoning_effort xhigh, high, low or off (default high); enable_thinking false is reasoning_effort off. Every card
+# below recommends Qwen's sampling for thinking mode: temperature 1.0, top_p 0.95, top_k 20, min_p 0.
+#
+# The stock model, as the baseline for the abliterated one: Unsloth's dynamic GGUFs, as CyberTiel's two sizes
+# (UD-Q4_K_XL, UD-Q8_K_XL: two shards each, the second the n-gram table), and NVIDIA's ModelOpt NVFP4 (NVFP4 experts,
+# an FP8 n-gram table, the rest BF16; 46.9 GB). The abliterated model: OrcaRouter's two GGUF builds (Mix-33G, which
+# its card recommends where the memory allows, and Mix-31G), each one file with the MTP head and the n-gram table in
+# it (the repo is gated: accept its terms on Hugging Face first).
+#
+# None of these is measured yet, and none was installed when they were added: each build is pinned to its repo's
+# main on 2026-12-21 (the Hugging Face revision API), the revision their first install downloads. A model's first
+# build is its default engine; llama.cpp is first for both models until they are measured.
+
+[[models]]
+id = "qwen4"
+aliases = ["qwen4-q4"]
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 1.0
+cybench_extra = { top_k = 20, top_p = 0.95 }
+
+# Aider's model settings: the sampling above, and Qwen4's chat template, which takes enable_thinking and
+# reasoning_effort xhigh, high or low (its default high; off is enable_thinking false).
+[models.aider]
+temperature = 1.0
+top_p = 0.95
+extra_body = { top_k = 20 }
+enable_thinking = true
+efforts = ["low", "high", "xhigh"]
+effort_message = "Qwen4's chat template takes reasoning_effort low, high or xhigh (default high), not '{effort}'"
+
+[[models.builds]]
+engine = "llamacpp"
+title = "Qwen4-35B-A3B (stock) UD-Q4_K_XL"
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+include = ["UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-0000?-of-00002.gguf"]
+folder = "qwen4-q4"
+served = "Qwen4-35B-A3B"
+
+[models.builds.options]
+# the GGUF's own MTP head, drafting 2 tokens as OrcaRouter's card gives it for the abliterated builds (Unsloth's card
+# names no depth; llama.cpp's default is 3): one depth for all four llama.cpp builds, so stock and abliterated compare
+# like for like (ruling R32-4); and the model's recommended sampling
+server_args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--temp", "1.0", "--top-p", "0.95", "--top-k",
+               "20", "--min-p", "0.0"]
+drafting = "MTP"
+
+[[models.builds]]
+engine = "vllm"
+title = "Qwen4-35B-A3B (stock), NVFP4 + MTP"
+repo = "nvidia/Qwen4-35B-A3B-NVFP4"
+revision = "00b1f612ea8c24739c2fc38d010d92ce54349e22"
+folder = "qwen4-nvfp4"
+served = "Qwen4-35B-A3B"
+
+[models.builds.options]
+# As AEON's single-Spark Qwen4 recipe on the pinned image serves it (aeon-7/AEON4-35B-A3B-LIBERATED,
+# recipes/spark-single-nvfp4.sh): Qwen4's parsers, and the n-gram (PLE) table read in place from the checkpoint's own
+# safetensors (vLLM's upstream disk offload, which writes nothing: vLLM v0.35.0 docs/features/engram.md, "Disk offload
+# (Qwen4Exp)"), with the image's own file-backed table, which it would build under /ple in the container, turned off.
+# The checkpoint carries its MTP head, which VLLM_SPEC's default drafts with (Task 33 measures 1, 2 and 4 tokens).
+server_args = [
+    "--reasoning-parser", "qwen4", "--enable-auto-tool-choice", "--tool-call-parser", "qwen4",
+    "--engram-config", '{"disk_offload": true}',
+]
+container_env = { AEON_PLE_FILE_DIR = "" }
+
+# ISTA-DASLab's GSQ-RCO IQ3_XXS, the size PolyStrata's setup recommends for Qwen4 (terminal/setup.py at PS_REF,
+# QWEN4_FAMILIES "qwen4-gsq"), on strata-poly, which drafts with the file's MTP head. The repo publishes each size's
+# first shard only and the n-gram table once, under ngram/ (Q8_0, the one PolyStrata's setup links beside shard 1 as
+# shard 2). spark-llm passes it to strata-poly with --ple-gguf instead (ple_table), which strata-poly supports and
+# which reads the same bytes. The two files are those of PolyStrata's own pin (5ad37d06), byte for byte (the same size
+# and SHA-256 on the Hub at both revisions). As PolyStrata's install_qwen4 does, the run config names the family's
+# architecture (arch) and the pack starts with the expert profile the checkout ships for Qwen4 (expert_profile).
+[[models.builds]]
+engine = "polystrata"
+title = "Qwen4-35B-A3B (stock) IQ3_XXS (GSQ-RCO)"
+repo = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+revision = "38e9fe264223145a2c0b52e77d569da0a1161e9f"
+include = ["Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"]
+folder = "qwen4-gsq-iq3xxs"
+served = "Qwen4-35B-A3B"
+
+[models.builds.options]
+engine_program = "poly"
+ple_table = "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
+arch = "qwen4exp"
+expert_profile = "expert-profile-qwen4.txt"
+
+[[models]]
+id = "qwen4-q8"
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 1.0
+cybench_extra = { top_k = 20, top_p = 0.95 }
+
+[models.aider]
+temperature = 1.0
+top_p = 0.95
+extra_body = { top_k = 20 }
+enable_thinking = true
+efforts = ["low", "high", "xhigh"]
+effort_message = "Qwen4's chat template takes reasoning_effort low, high or xhigh (default high), not '{effort}'"
+
+[[models.builds]]
+engine = "llamacpp"
+title = "Qwen4-35B-A3B (stock) UD-Q8_K_XL"
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+include = ["UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-0000?-of-00002.gguf"]
+folder = "qwen4-q8"
+served = "Qwen4-35B-A3B"
+
+[models.builds.options]
+server_args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--temp", "1.0", "--top-p", "0.95", "--top-k",
+               "20", "--min-p", "0.0"]
+drafting = "MTP"
+
+[[models]]
+id = "qwen4-abl"
+aliases = ["qwen4-abl-mix33g"]
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 1.0
+cybench_extra = { top_k = 20, top_p = 0.95 }
+
+[models.aider]
+temperature = 1.0
+top_p = 0.95
+extra_body = { top_k = 20 }
+enable_thinking = true
+efforts = ["low", "high", "xhigh"]
+effort_message = "Qwen4's chat template takes reasoning_effort low, high or xhigh (default high), not '{effort}'"
+
+[[models.builds]]
+engine = "llamacpp"
+title = "Qwen4-35B-A3B abliterated Mix-33G"
+repo = "orcarouter/Qwen4-35B-A3B-abliterated-GGUF"
+revision = "5096b5c5e4365edd6c1e93947c01273948280a37"
+include = ["Qwen4-35B-A3B-abliterated-Mix-33G.gguf"]
+folder = "qwen4-abl-mix33g"
+served = "Qwen4-35B-A3B-abliterated"
+
+[models.builds.options]
+# the file's MTP head (updated 2026-12-09) with the draft depth the card's command gives (as the stock builds'), and
+# the card's sampling
+server_args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--temp", "1.0", "--top-p", "0.95", "--top-k",
+               "20", "--min-p", "0.0"]
+drafting = "MTP"
+
+[[models]]
+id = "qwen4-abl-mix31g"
+thinking_off = { chat_template_kwargs = { enable_thinking = false } }
+cybench_temperature = 1.0
+cybench_extra = { top_k = 20, top_p = 0.95 }
+
+[models.aider]
+temperature = 1.0
+top_p = 0.95
+extra_body = { top_k = 20 }
+enable_thinking = true
+efforts = ["low", "high", "xhigh"]
+effort_message = "Qwen4's chat template takes reasoning_effort low, high or xhigh (default high), not '{effort}'"
+
+[[models.builds]]
+engine = "llamacpp"
+title = "Qwen4-35B-A3B abliterated Mix-31G"
+repo = "orcarouter/Qwen4-35B-A3B-abliterated-GGUF"
+revision = "5096b5c5e4365edd6c1e93947c01273948280a37"
+include = ["Qwen4-35B-A3B-abliterated-Mix-31G.gguf"]
+folder = "qwen4-abl-mix31g"
+served = "Qwen4-35B-A3B-abliterated"
+
+[models.builds.options]
+server_args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--temp", "1.0", "--top-p", "0.95", "--top-k",
+               "20", "--min-p", "0.0"]
+drafting = "MTP"

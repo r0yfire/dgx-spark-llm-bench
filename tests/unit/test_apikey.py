@@ -143,3 +143,27 @@ def test_ensure_takes_a_folder_at_the_key_file_for_one_with_content() -> None:
     ApiKey(m.ctx).ensure()
 
     assert m.files.is_dir(HOME / ".api_key")
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_existing_reads_the_key_file_and_never_makes_one(dry_run: bool) -> None:
+    # The vLLM engine's container_env checks its values against the key before anything runs, in a dry run too
+    m = machine(dry_run=dry_run)
+    assert ApiKey(m.ctx).existing() is None  # no key file
+    assert not m.files.exists(KEY_FILE)
+    m.files.add_file(KEY_FILE, "", mode=0o600)
+    assert ApiKey(m.ctx).existing() is None  # an empty one
+    key = "sk-local-" + secrets.token_hex(16)
+    m.files.remove(KEY_FILE)
+    m.files.add_file(KEY_FILE, f"{key} words\n", mode=0o600)
+
+    got, want = HiddenKey(ApiKey(m.ctx).existing() or ""), HiddenKey(key)
+
+    assert got == want
+
+
+def test_existing_takes_a_folder_at_the_key_file_for_no_key() -> None:
+    m = machine()
+    m.files.add_dir(KEY_FILE)
+
+    assert ApiKey(m.ctx).existing() is None

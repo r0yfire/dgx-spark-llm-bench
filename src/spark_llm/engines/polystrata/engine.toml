@@ -40,7 +40,10 @@ default = "https://github.com/simplexai-labs/PolyStrata.git"
 
 # Bumping it: compare terminal/tools/iq_pack.py (and what it imports), strata_tokenizer.py's export and
 # strata_control/drafting.py with the Bash tool's 34e454b, since polystrata-data/ is shared and its stamps name no
-# commit (differences.toml, polystrata-checkout; test_install.py, DATA_CHECKED_AT, fails until then).
+# commit (differences.toml, polystrata-checkout; test_install.py, DATA_CHECKED_AT, fails until then). Check too that
+# terminal/data/expert-profile-qwen4.txt is still there (the qwen4 build's expert_profile, which the start copies from
+# the checkout) and that terminal/setup.py's install_qwen4 still writes the run config the options arch and
+# expert_profile follow (test_poly_family.py, SHIPPED_PROFILES_CHECKED_AT, fails until then).
 [[env]]
 name = "PS_REF"
 default = "12448999b7fa0197296f225e4db0bdead3cb8fa7"
@@ -69,6 +72,28 @@ type = "list"
 name = "ple_shard"  # ps_ple_gguf: the GGUF shard that holds the PLE (n-gram) table, for --ple-gguf
 type = "str"
 choices = ["first", "last"]
+
+[[options]]
+# strata-poly only (engine_program poly; added after v1.0.0, Task 32): a GGUF in the build's folder that holds the
+# PLE (n-gram) table in place of the split's last shard, which is then never downloaded (ISTA-DASLab's Qwen4 sets
+# publish it once, under ngram/). Passed as --ple-gguf <folder>/<ple_table>; never the first GGUF; missing names it.
+name = "ple_table"
+type = "str"
+
+[[options]]
+# strata-poly only (added after v1.0.0, Task 32): the run config's "arch", the family's architecture as PolyStrata's
+# setup writes it (terminal/setup.py at PS_REF, install_qwen4: "arch": fam["arch"]). On strata-poly, serve/server.py
+# applies a model card's sampling only for "qwen4exp"; it puts the reasoning effort at the end for "qwen4exp" or a
+# shared-prefix or conversation cache, which the run configs spark-llm writes never turn on.
+name = "arch"
+type = "str"
+
+[[options]]
+# strata-poly only (added after v1.0.0, Task 32): the expert profile the checkout ships for the family
+# (terminal/data/<expert_profile>), copied into the pack as expert-profile.txt when it has none, as PolyStrata's setup
+# does (prepare_expert_profile); the engine then keeps its own copy, which it updates as it routes.
+name = "expert_profile"
+type = "str"
 
 [[options]]
 name = "set_name"  # ps_set_name: PolyStrata's name for the model's set (the run config's model_name)

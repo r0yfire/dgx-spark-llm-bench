@@ -13,7 +13,7 @@ from spark_llm.schema import Build
 from tests.unit import unpinned
 from tests.unit.machine import HOME, USER, machine, registry
 from tests.unit.oracle_shell import BASE as ORACLE_BASE
-from tests.unit.oracle_shell import call
+from tests.unit.oracle_shell import call, is_oracle_build
 from tests.unit.test_downloads.helpers import (
     EMPTY_ARRAYS,
     HF,
@@ -64,9 +64,13 @@ def test_revision_passed_when_pinned() -> None:
     assert ("say", "Downloading org/repo") in shown(m)
 
 
-@pytest.mark.parametrize("b", registry().builds(), ids=lambda b: f"{b.model}:{b.engine}")
+ORACLE_BUILDS = [b for b in registry().builds() if is_oracle_build(b)]
+
+
+@pytest.mark.parametrize("b", ORACLE_BUILDS, ids=lambda b: f"{b.model}:{b.engine}")
 def test_hf_download_prints_what_the_oracles_download_prints(b: Build) -> None:
-    # Every build, dry run: the gated note (no token here), the say line and the `+ hf download ...` line.
+    # Every build the oracle has a row for, dry run: the gated note (no token here), the say line and the
+    # `+ hf download ...` line.
     m = oracle_machine()
     status, output = oracle_run(f"DRY=1; {EMPTY_ARRAYS}{call('download', b.model, b.engine)}")
 

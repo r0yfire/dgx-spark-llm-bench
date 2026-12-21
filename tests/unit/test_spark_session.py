@@ -16,6 +16,7 @@ from typing import cast
 
 import pytest
 
+from spark_llm.registry import Registry
 from tests.spark import observe, scratch, session
 from tests.spark.observe import Listener, Secret
 from tests.spark.session import SparkSettings
@@ -119,7 +120,8 @@ def test_an_unknown_build_is_refused() -> None:
 def test_targets_are_every_build_in_registry_order() -> None:
     targets = session.targets()
 
-    assert len(targets) == 19
+    assert [target.id for target in targets] == [f"{b.model}:{b.engine}" for b in Registry.load().builds()]
+    assert len(targets) >= 19  # v1.0.0's, and those added since (Task 32: Qwen4's)
     assert targets[0].id == "qwen27b-abl:tensorfold"
     assert {target.auth for target in targets} == {"native", "proxy", "middleware"}
     by_id = {target.id: target for target in targets}
@@ -392,17 +394,18 @@ def test_the_gates_mac_run_never_selects_the_spark_tier() -> None:
 
 
 def test_the_spark_tier_collects_every_step_for_every_build() -> None:
-    """Every per-build test has a case for each of the 19 builds, and the loopback test one per key mechanism: no
+    """Every per-build test has a case for each build of the registry, and the loopback test one per key mechanism: no
     test of the tier is empty, so none passes by doing nothing."""
     result = collect("tests/spark", "-m", "spark", "--collect-only", "-q", spark_tests=False)
     lines = [line for line in result.stdout.splitlines() if "::" in line]
+    builds = len(Registry.load().builds())
 
     for step in session.STEPS:
-        assert sum(f"::{step}[" in line for line in lines) == 19, step
+        assert sum(f"::{step}[" in line for line in lines) == builds, step
     assert sum("::test_loopback_bind_listens_on_the_loopback_only[" in line for line in lines) == 3
     for name in session.FINAL:
         assert sum(f"::{name}" in line for line in lines) == 1, name
-    assert len(lines) == 19 * len(session.STEPS) + 3 + len(session.FINAL)
+    assert len(lines) == builds * len(session.STEPS) + 3 + len(session.FINAL)
 
 
 def test_the_spark_tier_skips_without_its_variable() -> None:

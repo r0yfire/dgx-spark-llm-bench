@@ -119,6 +119,10 @@ def _check(item: Mapping[str, Any]) -> None:
 #   { move = "<engine>:<path>", oracle = "<folder>" }                  the engine's paths.<path>
 # Moves come before the bumps in differences.toml, within an entry too: a moved folder's name may hold a bumped value.
 # Where the package names the oracle's own folder, it stays apart and fails the case (Moved.guard, OWN_FOLDER).
+# A build the package declares and the oracle's MODELS table has no row for (Task 32) drops its own rows, which only
+# the package prints, from the package's output: its `list` row and its menu row, numbered by its place in the
+# registry, each the whole line exactly (AddedBuild):
+#   { added = "<model>:<engine>" }
 
 
 @functools.cache
@@ -278,7 +282,26 @@ class Moved:
         return self.text(text)
 
 
-type Pin = RevisionPin | ImagePin | ToolPin | BumpPin | Moved
+@dataclass(frozen=True)
+class AddedBuild:
+    """A build the oracle has no row for: its rows in `list` (list_models' `  %-14s %-11s %s`) and in the menu (its
+    `  %2d) %-48s %s`, numbered by the build's place in the registry), whole lines, which `_unpin` drops from the
+    package's output. Nothing else is read as the oracle's: a row with another number or title, or the same text
+    inside another line, is still reported."""
+
+    rows: frozenset[str]
+
+    def argv(self, argv: list[str]) -> list[str]:
+        return argv
+
+    def line(self, line: str) -> str:
+        return line
+
+    def content(self, path: str, text: str) -> str:
+        return text
+
+
+type Pin = RevisionPin | ImagePin | ToolPin | BumpPin | Moved | AddedBuild
 
 
 @functools.cache
@@ -316,23 +339,46 @@ def _move(registry: Registry, spec: Mapping[str, Any]) -> Moved:
     return Moved(f"{{BASE}}/{old}", f"{{BASE}}/{folder}")
 
 
+def _added(registry: Registry, spec: Mapping[str, Any]) -> AddedBuild:
+    """The AddedBuild an `added` spec names: KeyError unless it is a build the declarations have (by its model's id,
+    never an alias), ValueError when the oracle's MODELS table has a row for it."""
+    model, _, engine = str(spec["added"]).partition(":")
+    try:
+        build = registry.resolve(model, engine)
+    except SparkLlmError as error:
+        raise KeyError(str(error)) from None
+    if build.model != model:
+        raise KeyError(f"{model} is not a model's id")
+    if re.search(rf'^\s*"{re.escape(model)}\|{re.escape(engine)}\|', _oracle_text(), re.MULTILINE):
+        raise ValueError(f"the oracle has a row for {model} on {engine}: not a build added since")
+    number = registry.builds().index(build) + 1
+    # list_models' and the menu's printf: `  %-14s %-11s %s` and `  %2d) %-48s %s`
+    return AddedBuild(
+        frozenset({f"  {model:<14} {engine:<11} {build.title}", f"  {number:>2}) {build.title:<48} {engine}"})
+    )
+
+
 def resolve_pin(spec: Mapping[str, Any]) -> Pin:
     """The pin a differences.toml spec names, with its values read from the declarations: KeyError for a name they do
     not declare, ValueError for one that is not pinned or a spec of the wrong shape."""
     registry = _registry()
-    kinds = [key for key in ("build", "setting", "image", "tool", "bump", "move") if key in spec]
+    kinds = [key for key in ("build", "setting", "image", "tool", "bump", "move", "added") if key in spec]
     allowed = (
         {*kinds, "oracle", "chars"} if kinds == ["bump"]
         else {*kinds, "oracle"} if kinds == ["move"]
+        else set(kinds) if kinds == ["added"]
         else {*kinds, "files", "requirement"}
     )  # fmt: skip
     if len(kinds) != 1 or set(spec) - allowed:
-        raise ValueError("a pin spec names one of build, setting, image, tool, bump or move (with an image's files, "
-                         "a tool's requirement, a bump's oracle value and chars, a move's oracle folder)")  # fmt: skip
+        raise ValueError("a pin spec names one of build, setting, image, tool, bump, move or added (with an "
+                         "image's files, a tool's requirement, a bump's oracle value and chars, a move's oracle "
+                         "folder)")  # fmt: skip
     if kinds == ["bump"]:
         return _bump(registry, spec)
     if kinds == ["move"]:
         return _move(registry, spec)
+    if kinds == ["added"]:
+        return _added(registry, spec)
     files = tuple(spec.get("files", ()))
     if files and kinds[0] not in ("image", "setting"):
         raise ValueError("only an image's pin has files")
@@ -447,8 +493,10 @@ def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]]
             record["argv"] = argv
         records.append(_texts(record, bumped))  # type: ignore[arg-type]
 
+    dropped = frozenset(row for pin in pins if isinstance(pin, AddedBuild) for row in pin.rows)
+
     def text(output: str) -> str:
-        lines = output.split("\n")
+        lines = [line for line in output.split("\n") if line not in dropped]
         for pin in pins:
             lines = [pin.line(line) for line in lines]
         return "\n".join(lines)

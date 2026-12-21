@@ -2,11 +2,26 @@
 
 A native engine: no container. spark-llm builds or installs it under the state folder and starts its server with the reduced environment native engines get ([Security](../security.md#credentials-in-your-shell)), with the API key in `STRATA_API_KEY`.
 
-PolyStrata runs mixture-of-experts GGUF models on two engine programs behind one server (`serve/server.py`): `strata-poly` (CyberTiel) and the Strata project's own engine, `strata` (Qwen3.8-Flash-Next). Both are the `polystrata` engine to spark-llm: the same server, API key, PID file, `spark-llm stop` and auth check. The model picks the program.
+PolyStrata runs mixture-of-experts GGUF models on two engine programs behind one server (`serve/server.py`): `strata-poly` (CyberTiel and Qwen4-35B-A3B) and the Strata project's own engine, `strata` (Qwen3.8-Flash-Next). Both are the `polystrata` engine to spark-llm: the same server, API key, PID file, `spark-llm stop` and auth check. The model picks the program.
 
 ## CyberTiel on `strata-poly`
 
 PolyStrata runs CyberTiel with its own CUDA engine, `strata-poly`. Upstream ships no aarch64 build of it, and it did not compile on aarch64: two files included the x86-only `<immintrin.h>` for a spin-wait hint. The [`spark-aarch64` branch of our fork](https://github.com/r0yfire/PolyStrata/tree/spark-aarch64) uses PolyStrata's own portable `cpu_relax.hpp` there instead (the same instruction on x86, `yield` on Arm), and the results were measured with it. Upstream does the same now, so spark-llm clones [upstream](https://github.com/simplexai-labs/PolyStrata) at a pinned commit (`PS_REPO`, `PS_REF`), builds `strata-poly` for `sm_121`, exports the model's tokenizer and serves it with PolyStrata's server. `strata-poly` drafts with the GGUF's own MTP head without being asked (its log reports how many drafts were accepted), so spark-llm passes it no speculative-decoding flag, while llama.cpp gets `--spec-type draft-mtp`. With all experts resident on the Spark, PolyStrata's advantage over llama.cpp comes from its kernels, not from expert offloading.
+
+## Qwen4-35B-A3B on `strata-poly`
+
+The stock Qwen4-35B-A3B's PolyStrata build (`qwen4 --engine polystrata`) is ISTA-DASLab's GSQ-RCO `IQ3_XXS` set, the one the pinned checkout's `terminal/setup.py` recommends for Qwen4 (`QWEN4_FAMILIES`, `qwen4-gsq`), and runs on `strata-poly` like CyberTiel: the same build of it, the exported tokenizer and the model's own MTP head. Its weights are split: the first shard (15.5 GB) holds the model, and the model's n-gram (PLE) table, which the set's own second shard would hold, is published as a file of its own, `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf` (21.8 GB). PolyStrata's `setup.py` downloads that file and links it beside the first shard under the second shard's name, and passes no `--ple-gguf`. spark-llm passes the file to `strata-poly` with `--ple-gguf` instead, which `strata-poly` supports (a split set read this way may be missing its last shard) and which reads the same bytes. The build names the file with the option `ple_table`, and spark-llm:
+
+- downloads the first shard and the table (the build's `include`), and no other shard;
+- serves the first GGUF in the folder that is not the table, and checks the shards before the last and the table (neither may be empty) where it checks every shard for other builds;
+- passes `--ple-gguf <the table>` after `--model` in the run config.
+
+The build also does the two things PolyStrata's own Qwen4 install does (`install_qwen4` in `terminal/setup.py` at the pinned commit), each with an option of its own:
+
+- `arch = "qwen4exp"`: the run config names the family's architecture (line 13554, `"arch": fam["arch"]`; the `qwen4-gsq` family's is `qwen4exp`, line 1549). PolyStrata's server reads it (`terminal/serve/server.py`). On `strata-poly`, only a run config that names `qwen4exp` gets the model card's sampling (lines 17315-17319 and 18050-18051). And a run config that sets no `effort_position` of its own puts the reasoning effort at the end of the prompt when it names `qwen4exp`, or when it turns on a shared-prefix or conversation cache (line 7229). The run configs spark-llm writes set no `effort_position` and turn on neither cache, so among them only this build's puts the effort at the end.
+- `expert_profile = "expert-profile-qwen4.txt"`: the pack starts with the expert profile the checkout ships for Qwen4. When the pack has no `expert-profile.txt`, spark-llm copies `terminal/data/expert-profile-qwen4.txt` there before the start, as the setup's `prepare_expert_profile` does (lines 13505 and 9012-9018); after that, `strata-poly` keeps its own copy, which it updates as it routes. Without it, `strata-poly` finds no file at the `--expert-profile` path and starts with no expert prior, as `engine/src/poly/engine.cpp` (lines 12150-12165) loads its built-in profile only when no path is given.
+
+These options and `ple_table` are `strata-poly`'s only. A build on the Strata engine reads its table from a shard (`ple_shard`), and PolyStrata writes its run config, so one that names any of them is refused. CyberTiel's builds name none, and their run configs are unchanged. The files at the pinned revision are, byte for byte, the ones PolyStrata pins. The build was added after the Bash tool and is not measured yet ([Results](../results.md#not-yet-measured)).
 
 ## Qwen3.8-Flash-Next on the Strata engine
 

@@ -13,7 +13,8 @@
 #                  oracle's, written in the spec, everywhere; the package's machine holds it where the oracle's holds
 #                  the old one (bumps.py), so a bump's entry has no scope; or a folder the package keeps elsewhere
 #                  (R31-11, a `move`, listed before every bump): the package's folder read as the oracle's, as a
-#                  whole path, where a path in the oracle's own folder fails the case (compare.Moved)
+#                  whole path, where a path in the oracle's own folder fails the case (compare.Moved); or a build the
+#                  oracle has no row for (Task 32, `added`): its `list` and menu rows dropped (compare.AddedBuild)
 #   output         lines of that side's output read as the other side's: { stream = "stdout" or "stderr", line = that
 #                  side's whole line, other = the other side's }, the whole line equal or nothing (compare._swap_line)
 # An entry with none of them tolerates nothing: it documents a difference the cases avoid, and says how. Two optional
@@ -715,3 +716,34 @@ nine engines and their formats: `--list` names each model's engines, and the REA
 phase adds engines (review of Task 27, F3). Nothing is tolerated: no case runs a wrapper (tests/unit/test_wrappers.py \
 checks its help)."""
 [difference.tolerates]
+
+[[difference]]
+id = "builds-added-since-v1"
+reason = """The package declares builds the oracle (v1.0.0) has no MODELS row for, each in a model file added after \
+it (Task 32: Qwen4-35B-A3B, stock and abliterated, models/60-qwen4.toml; DeepSeek-V4.1-Flash-1214, ruling R32-8, \
+models/70-deepseek41-1214.toml), so `list` and the menu show a row for each that the oracle does not. Their model \
+files sort after every other, so they come last, and every build the oracle has keeps its menu number. Tolerated: on the package's side, each such build's `list` row and its menu row (numbered by its \
+place in the registry), the whole line exactly, dropped; a row with another number or title, or one of the oracle's \
+own builds, is reported. Unscoped: the rows show in `list` and in every menu case, whose actions are those its choices \
+run (cases.Case.actions), and nothing else prints them. The cases never pick such a build: the menu's number past the \
+last build is past the package's last (cases._menu), and no other case names one, since the oracle could not run it. \
+The engine options added for these builds (polystrata's ple_table, arch and expert_profile; vllm's container_env) and \
+vllm's refusal of a dflash spec on a build with no DFlash2 drafter change nothing for the oracle's builds, none of \
+which sets those options or lacks a drafter (review of Task 32, I1, M2 and M8), so they need no tolerance. Nor do \
+the strata engine's changes for 1214 (R32-8): its Engram options are optional, and the pack is given them only when a \
+build names them, which every oracle build does; the pack's --model is the folder holding the shards, which is the \
+set's own for the oracle's (their shards are at its top); and a file is fetched by curl when it is above \
+huggingface_hub's 50 GB plain-HTTP limit, where the oracle names the Engram, the one file of theirs above it. 1214's \
+folders (models/deepseek41-1214/) are outside the folder of the oracle's sets (models/deepseek41/), whose glob for \
+links and sizes (st_fetch, st_need_gb) therefore finds none of its files."""
+[difference.tolerates]
+side = "package"
+pins = [
+  { added = "qwen4:llamacpp" },
+  { added = "qwen4:vllm" },
+  { added = "qwen4:polystrata" },
+  { added = "qwen4-q8:llamacpp" },
+  { added = "qwen4-abl:llamacpp" },
+  { added = "qwen4-abl-mix31g:llamacpp" },
+  { added = "deepseek41-1214:strata" },
+]

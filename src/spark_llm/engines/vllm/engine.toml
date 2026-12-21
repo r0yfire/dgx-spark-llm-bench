@@ -36,6 +36,15 @@ type = "list"
 required = true
 
 [[options]]
+# Added after v1.0.0 (Task 32): variables the build's container gets, each passed as `-e NAME=VALUE` after the engine's
+# own. The values are the model file's, as written, never read from the environment (committed, so the gate's secret
+# scan covers them). A name the engine sets itself (the key's, PYTHONPATH, the GB10's), a name for a credential (a
+# heuristic: engine.py CREDENTIAL) and a value that holds the API key are refused at the engine's first step, before
+# the lock, Docker or any download, so nothing is stopped and no secret goes on docker's command line.
+name = "container_env"
+type = "map"
+
+[[options]]
 name = "drafter"  # needs_drafter: the DFlash2 drafter's folder under models/, mounted when VLLM_SPEC names dflash
 type = "str"
 
