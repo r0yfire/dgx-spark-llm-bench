@@ -164,7 +164,7 @@ def test_cleanup_calls_the_benchmarks_parts_around_the_engine_images(steps: list
 
 
 VLLM_PINNED = (
-    "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677"
+    "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e"
 )
 VLLM_TAG = "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"
 

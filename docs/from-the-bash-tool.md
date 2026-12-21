@@ -5,7 +5,7 @@ Version 1.0.0 of this repository was two Bash scripts, `spark-llm.sh` and `aider
 ## What stays the same
 
 - The state folder (`SPARK_LLM_HOME`, default `~/spark-llm`), with every file name and format: nothing is downloaded again, and results written by either tool read the same ([The state folder](files.md)).
-- Every setting the README documents, with its name, default, check, message and exit status. Two defaults are pinned now (below).
+- Every setting the README documents, with its name, default, check, message and exit status. Two defaults are pinned now, and three moved with the engines (below).
 - What is measured and how: `speedtest.py` and `auth-proxy.py` are the Bash tool's files, unchanged, run the same way, and the Cybench and Aider subsets, patches and settings are the same.
 - The containers, PID files and process markers each engine runs under, so a server either tool started can be reported and stopped by the other.
 - The command line: `spark-llm.sh` and `aider-polyglot.sh` are still here. They read the old flags exactly as before and run the package's command for them ([Commands](../README.md#commands) maps each flag), with the same messages for a flag they refuse. They now need [uv](https://docs.astral.sh/uv/getting-started/installation/): without it, they stop and print that link.
@@ -20,6 +20,19 @@ The two images the Bash tool pulled by tag are pinned by digest now, to the imag
 | `LLAMA_IMAGE` | `ghcr.io/ggml-org/llama.cpp:server-cuda13` | llama.cpp server image |
 
 [Settings](../README.md#settings) has the package's defaults. Setting either variable runs that image as given, as before. The other downloads the Bash tool left floating are pinned too ([What is pinned](../README.md#what-is-pinned)).
+
+Some engines moved past the Bash tool's pins, each for its own reason ([bumped-engines](../tests/parity/INTENTIONAL_DIFFERENCES.md#bumped-engines)): PolyStrata's upstream serves Qwen4 and now builds on aarch64 itself, TensorFold `1.4.7` is its latest release, with CUDA fixes for Flash-Next and FP8 KV, veloGB10's pin had to move to its repository's new name, and blazux's recipe fixes a parser bug that could hide an answer already generated. PolyStrata's title still says "(r0yfire fork)", as v1.0.0 printed it. The results were measured with the Bash tool's:
+
+| Setting | Default in the Bash tool | Purpose |
+|---|---|---|
+| `PS_REPO` / `PS_REF` | our fork / a pinned commit | PolyStrata source to build (and, for Qwen3.8-Flash-Next, the release whose engine and drafter it installs) |
+| `TF_VERSION` / `TF_SHA256` | `1.3.6` / that release's tarball hash | TensorFold release, and the SHA-256 its tarball must match. Another version needs its own `TF_SHA256`. |
+
+| Engine | What it runs here | How it runs |
+|---|---|---|
+| [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | GGUF mixture-of-experts models | native: `strata-poly` built from [our fork](https://github.com/r0yfire/PolyStrata/tree/spark-aarch64) (CyberTiel), the Strata engine's signed release (Qwen3.8-Flash-Next) |
+
+The Bash tool also installed veloGB10 `v0.8.1` (the package: `v0.8.6`, from the repository's new name, sf-stav/VeloEngine) and built `vllm-flash`'s image from blazux's recipe at `01731a1` (the package: `26370b8`). Neither is a setting.
 
 ## What the Bash tool pinned
 

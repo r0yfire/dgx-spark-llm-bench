@@ -64,6 +64,8 @@ def _check(item: Mapping[str, Any]) -> None:
         raise ValueError(f"{where}: side must be one of {', '.join(_SIDES)}, not {tolerates.get('side')!r}")
     if "pins" in tolerates and tolerates.get("side") != "package":
         raise ValueError(f"{where}: pins map the package's pinned form back to the oracle's: side must be package")
+    if any("bump" in spec for spec in tolerates.get("pins", [])) and (actions is not None or dry_run is not None):
+        raise ValueError(f"{where}: a bump is the machine's (bumps.py), in every case: no actions or dry_run scope")
     for spec in tolerates.get("pins", []):
         try:
             resolve_pin(spec)
@@ -91,6 +93,10 @@ def _check(item: Mapping[str, Any]) -> None:
 #   { image = "<owner>:<name>" }         an image pinned by digest (an `image_tags` entry: engine or benchmark, name)
 #   { tool = "<package>", requirement = "<requirement>" }   a tools.toml version, as pip is given it
 # An image spec may list `files`, the tree paths whose content holds the image's name (`.active.json`, run_task.sh).
+# A pin the package moved after the oracle's v1.0.0, which keeps the old value (Task 31), maps the new value back to
+# the oracle's, `oracle`, written in the spec (and found in the oracle):
+#   { bump = "<SETTING>" | "<engine>:<pin>", oracle = "<old value>" }   a setting's default, or an engine's pin
+#   { bump = "<engine>:<pin>", chars = <n>, oracle = "<old value>" }     its first n characters (a built image's tag)
 
 
 @functools.cache
@@ -185,18 +191,65 @@ class ToolPin:
         return text
 
 
-type Pin = RevisionPin | ImagePin | ToolPin
+@dataclass(frozen=True)
+class BumpPin:
+    """`new`, wherever the package writes it (a word of an argv or part of one, an output line, any text of a record,
+    a tree path, a file's content, a link's target), read as `old`: both exact, `new` read from the declarations and
+    `old` the oracle's own, never a pattern. The world gives the package the oracle's machine with each `old` read as
+    `new` (bumps.py): what the machine holds at the oracle's pin, the package's machine holds at its own."""
+
+    old: str
+    new: str
+
+    def text(self, text: str) -> str:
+        return text.replace(self.new, self.old)
+
+    def argv(self, argv: list[str]) -> list[str]:
+        return [self.text(word) for word in argv]
+
+    def line(self, line: str) -> str:
+        return self.text(line)
+
+    def content(self, path: str, text: str) -> str:
+        return self.text(text)
+
+
+type Pin = RevisionPin | ImagePin | ToolPin | BumpPin
+
+
+@functools.cache
+def _oracle_text() -> str:
+    return (HERE.parent / "oracle" / "spark-llm.sh").read_text()
+
+
+def _bump(registry: Registry, spec: Mapping[str, Any]) -> BumpPin:
+    """The BumpPin a `bump` spec names: ValueError unless its `oracle` value is text the oracle holds and the declared
+    value is another one the oracle never holds (so the package's value maps back to one place only)."""
+    name, old, chars = str(spec["bump"]), spec.get("oracle"), spec.get("chars")
+    engine, _, key = name.partition(":")
+    new = registry.engines[engine].pins[key] if key else registry.setting(name).default
+    if chars is not None:
+        if not isinstance(chars, int) or isinstance(chars, bool) or chars < 1:
+            raise ValueError("chars must be a positive number")
+        new = new[:chars]
+    if not isinstance(old, str) or not old or old not in _oracle_text():
+        raise ValueError("oracle must be the value the oracle has, as it writes it")
+    if not new or new == old or new in _oracle_text():
+        raise ValueError(f"not a value the package moved from the oracle's: {new!r}")
+    return BumpPin(old, new)
 
 
 def resolve_pin(spec: Mapping[str, Any]) -> Pin:
     """The pin a differences.toml spec names, with its values read from the declarations: KeyError for a name they do
     not declare, ValueError for one that is not pinned or a spec of the wrong shape."""
     registry = _registry()
-    kinds = [key for key in ("build", "setting", "image", "tool") if key in spec]
-    allowed = {*kinds, "files", "requirement"}
+    kinds = [key for key in ("build", "setting", "image", "tool", "bump") if key in spec]
+    allowed = {*kinds, "oracle", "chars"} if kinds == ["bump"] else {*kinds, "files", "requirement"}
     if len(kinds) != 1 or set(spec) - allowed:
-        raise ValueError("a pin spec names one of build, setting, image or tool (with an image's files, a tool's "
-                         "requirement)")  # fmt: skip
+        raise ValueError("a pin spec names one of build, setting, image, tool or bump (with an image's files, a "
+                         "tool's requirement, a bump's oracle value and chars)")  # fmt: skip
+    if kinds == ["bump"]:
+        return _bump(registry, spec)
     files = tuple(spec.get("files", ()))
     if files and kinds[0] not in ("image", "setting"):
         raise ValueError("only an image's pin has files")
@@ -233,9 +286,37 @@ def resolve_pin(spec: Mapping[str, Any]) -> Pin:
 type Tree = dict[str, dict[str, object]]
 
 
+def bumps() -> tuple[BumpPin, ...]:
+    """Every bump differences.toml names, the longest oracle value first (one that holds another, a full commit and
+    its first characters, is read before it)."""
+    found = [resolve_pin(spec) for item in differences() for spec in (item.get("tolerates") or {}).get("pins", [])
+             if "bump" in spec]  # fmt: skip
+    return tuple(sorted((pin for pin in found if isinstance(pin, BumpPin)), key=lambda pin: -len(pin.old)))
+
+
+def oracle_form(value: object) -> object:
+    """`value` (a text, or a list or mapping of them, as deep as it goes) with every bumped value read as the
+    oracle's: how a declaration the package moved compares with the oracle's constant (tests/unit)."""
+    return _texts(value, bumps())
+
+
+def _texts(value: object, bumped: Sequence[BumpPin]) -> object:
+    if isinstance(value, str):
+        for pin in sorted(bumped, key=lambda pin: -len(pin.new)):
+            value = pin.text(value)
+        return value
+    if isinstance(value, list):
+        return [_texts(item, bumped) for item in value]
+    if isinstance(value, dict):
+        return {_texts(key, bumped): _texts(item, bumped) for key, item in value.items()}
+    return value
+
+
 def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]], str, str, Tree]:
-    """`result`'s records, output and tree with each pin mapped back to the oracle's form. A tree change that is no
-    change once mapped (a file the package rewrote only to pin it) is dropped."""
+    """`result`'s records, output and tree with each pin mapped back to the oracle's form (a bump's in every text of a
+    record, and in the tree's paths and links too). A tree change that is no change once mapped (a file the package
+    rewrote only to pin it) is dropped."""
+    bumped = [pin for pin in pins if isinstance(pin, BumpPin)]
     records = []
     for record in result.records:
         record = dict(record)
@@ -244,7 +325,7 @@ def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]]
             for pin in pins:
                 argv = pin.argv(argv)
             record["argv"] = argv
-        records.append(record)
+        records.append(_texts(record, bumped))  # type: ignore[arg-type]
 
     def text(output: str) -> str:
         lines = output.split("\n")
@@ -255,6 +336,8 @@ def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]]
     tree: Tree = {}
     for path, change in result.tree.items():
         content = change.get("content")
+        if isinstance(change.get("target"), str):
+            change = dict(change, target=_texts(change["target"], bumped))
         if isinstance(content, str):
             mapped = content
             for pin in pins:
@@ -265,9 +348,9 @@ def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]]
                 if isinstance(size, int):
                     change["size"] = size + len(mapped.encode()) - len(content.encode())
                 same = {key: value for key, value in change.items() if key != "change"}
-                if change.get("change") == "changed" and result.before.get(path) == same:
+                if change.get("change") == "changed" and _texts(result.before.get(path), bumped) == same:
                     continue
-        tree[path] = change
+        tree[str(_texts(path, bumped))] = change
     return records, text(result.stdout), text(result.stderr), tree
 
 

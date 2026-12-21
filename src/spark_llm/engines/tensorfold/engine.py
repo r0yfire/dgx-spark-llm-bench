@@ -33,7 +33,7 @@ class TensorFold(SingleNativeServer):
 
     @property
     def version(self) -> str:
-        """TF_VERSION (`${TF_VERSION:-1.3.6}`)."""
+        """TF_VERSION (`${TF_VERSION:-<its declared default>}`)."""
         return self.setting("TF_VERSION")
 
     @property

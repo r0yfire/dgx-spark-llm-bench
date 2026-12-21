@@ -115,15 +115,28 @@ _FACT_CALLS = {
     "models": 'printf "%s\\n" "${MODELS[@]}"',
 }
 DEFAULT_HEAD = "1111111111111111111111111111111111111111"  # a fresh clone's head, before the pinned checkout
-# The image ID each image pinned by digest had on the Spark when Task 24 read the pins (2026-12-06: `docker image
-# inspect` of the tag showed this ID, and the pinned digest in its RepoDigests), by the pinned reference: a recorded
-# machine whose tag has this ID holds the pinned image (_pinned_images). A pin bumped to another digest has no entry
-# here, so a recorded machine does not answer it until it is read again.
+# The image ID of each image pinned by digest, by the pinned reference: a recorded machine whose tag has this ID holds
+# the pinned image (_pinned_images). Task 24 read them on the Spark (2026-12-06: `docker image inspect` of the tag
+# showed the ID, and the pinned digest in its RepoDigests); Task 31's bumps were read from the registry (2026-12-21:
+# the config digest of the linux/arm64 manifest the pinned list names, which is the image ID once pulled), to confirm
+# on the Spark. A pin bumped to another digest needs its new ID here.
 PINNED_IMAGE_IDS = {
-    "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677": (
+    "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e": (
+        "sha256:5faa3addad04459a19698fbf3d5c87f1a8fcf99575858fe3b3a65c7cc7b50dda"
+    ),
+    "ghcr.io/ggml-org/llama.cpp@sha256:f4b9556dc65799acd91910861741a37d40edc8bff6a386fd5805f5a814f9a772": (
+        "sha256:aead7ed1533a674571df698f32b696bb5ce23407c0815ac776337d982a2a83ab"
+    ),
+}
+# The pins bumped after the Spark was recorded (Task 31), by the new reference: the image ID the recorded tag holds,
+# the one the pin was bumped from (Task 24's reading). A recorded machine answers the bumped reference as that tag:
+# the package's machine is the oracle's at the package's pins (bumps.py), as the oracle keeps the tag. An entry goes
+# when the Spark is recorded again with the tag on the pinned image.
+BUMPED_IMAGE_IDS = {
+    "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e": (
         "sha256:b29f305f229f36b78c5462b13dd1fdaa6fcd75f361a2f8638156005817c9f2ee"
     ),
-    "ghcr.io/ggml-org/llama.cpp@sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd": (
+    "ghcr.io/ggml-org/llama.cpp@sha256:f4b9556dc65799acd91910861741a37d40edc8bff6a386fd5805f5a814f9a772": (
         "sha256:653a34fc18745504a7a08c3fd204cef385aa4965127f785bc3bf30963a8c7993"
     ),
 }
@@ -816,14 +829,16 @@ def image_pins() -> tuple[ImagePin, ...]:
 
 def _pinned_images(world: World, scenario: scenarios.Scenario) -> None:
     """A recorded machine answers a pinned reference as it answers its tag, when the tag's recorded image ID is the
-    one the pinned digest had on the Spark (PINNED_IMAGE_IDS): every recorded answer naming the tag, again for the
-    reference. A synthetic machine's kits list the reference beside the tag instead (_docker)."""
+    one the pinned digest has (PINNED_IMAGE_IDS), or, for a pin bumped since the recording, the one it was bumped from
+    (BUMPED_IMAGE_IDS): every recorded answer naming the tag, again for the reference. A synthetic machine's kits list
+    the reference beside the tag instead (_docker)."""
     if not scenario.recorded:
         return
     for pin in image_pins():
         asked = world.rules.get(("W", Rule("W", ("docker", "image", "inspect", "-f", "{{.Id}}", pin.tag), True,
                                            None, None, []).key()))  # fmt: skip
-        if asked is None or asked.responses[-1].stdout.strip() != PINNED_IMAGE_IDS.get(pin.reference):
+        holds = {PINNED_IMAGE_IDS.get(pin.reference), BUMPED_IMAGE_IDS.get(pin.reference)} - {None}
+        if asked is None or asked.responses[-1].stdout.strip() not in holds:
             continue
         for rule in list(world.rules.values()):
             if rule.table == "W" and pin.tag in rule.argv:

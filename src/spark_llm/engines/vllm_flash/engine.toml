@@ -15,7 +15,10 @@ max_ctx = 262144  # the model's native window (the recipe's YaRN option is not u
 recipe_repo = "https://github.com/blazux/qwen3.8-Flash-DGX.git"
 # Bumping it means reading the base image again from the new commit's Dockerfile (its FROM line): the install refuses
 # a recipe whose Dockerfile does not start FROM images.base.
-recipe_ref = "01731a10c93dfab07ec6fabf6a30cde7f4bfc25d"
+# 26370b8 (Task 31; the results used the Bash tool's commit, tests/parity/differences.toml, bumped-engines): its patch
+# 25 fixes a parser alignment bug that could hide an answer already generated; patch 26 is opt-in. The Dockerfile's
+# FROM, serve.sh and the fp8 converter are unchanged.
+recipe_ref = "26370b82b603ef12f5714393d551de0b223ed6e6"
 
 [images]
 base = "vllm/vllm-openai:v0.33.0@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"

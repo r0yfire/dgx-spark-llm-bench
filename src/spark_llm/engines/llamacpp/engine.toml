@@ -6,11 +6,13 @@ kind = "docker"
 formats = ["GGUF"]
 auth = "native"
 
-# Pinned by digest: the image the Bash tool's default tag (ghcr.io/ggml-org/llama.cpp:server-cuda13) is on the Spark
-# (`docker image inspect`'s RepoDigests, read 2026-12-06). LLAMA_IMAGE set to anything else runs that image as given.
+# Pinned by digest: the image the tag below named on 2026-12-21 (b13559, revision 6a72ead; the registry's manifest
+# list, read by `spark-llm pins check`), for Qwen4 (llama.cpp's Qwen4 support, #33626, and its fixes came after b12808).
+# The Bash tool's default is the tag itself, which named b12808 when Task 24 pinned it. LLAMA_IMAGE set to anything
+# else runs that image as given.
 [[env]]
 name = "LLAMA_IMAGE"
-default = "ghcr.io/ggml-org/llama.cpp@sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd"
+default = "ghcr.io/ggml-org/llama.cpp@sha256:f4b9556dc65799acd91910861741a37d40edc8bff6a386fd5805f5a814f9a772"
 
 [image_tags]  # the tag the pinned image was read from: cleanup removes it with the digest
 LLAMA_IMAGE = "ghcr.io/ggml-org/llama.cpp:server-cuda13"

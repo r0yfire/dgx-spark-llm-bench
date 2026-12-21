@@ -13,6 +13,7 @@ import pytest
 
 from spark_llm.registry import Registry
 from spark_llm.schema import Build, EngineSpec, EnvSetting, compact_json
+from tests.parity import compare
 from tests.unit.oracle_shell import (
     BASE,
     assigned_by_settings_block,
@@ -504,11 +505,11 @@ def test_release_urls_match_oracle(registry: Registry) -> None:
     assert releases == {
         "strata": "https://github.com/Niko1221/Strata/releases/download",
         "tensorfold": "https://github.com/ashhart/TensorFold/releases/download",
-        "velogb10": "https://github.com/sf-stav/veloGB10/releases/download",
+        "velogb10": "https://github.com/sf-stav/VeloEngine/releases/download",  # renamed from veloGB10 (R30-11)
     }
     assert f'u="{releases["strata"]}/$ST_TAG/$ST_PKG"' in oracle_function("st_engine_install")
     assert f'u="{releases["tensorfold"]}/v$TF_VERSION"' in oracle_function("tf_install")
-    assert f'u="{releases["velogb10"]}/$VG_VERSION"' in oracle_function("vg_install")
+    assert f'u="{compare.oracle_form(releases["velogb10"])}/$VG_VERSION"' in oracle_function("vg_install")
 
 
 # ---------------------------------------------------------------- environment settings
@@ -551,7 +552,8 @@ def test_setting_defaults_match_oracle(registry: Registry) -> None:
     for setting in oracle_declared(registry):
         if setting.name == "TF_SHA256":  # computed: the pinned SHA-256 when TF_VERSION is its default
             assert (setting.default, unset[setting.name], empty[setting.name]) == ("", tf_pin, tf_pin)
-            assert registry.setting("TF_VERSION").default == "1.3.6"  # the version `TF_SHA256_1_3_6` is for
+            # the version `TF_SHA256_1_3_6` is for, at the package's pin (oracle_shell.oracle_lines)
+            assert registry.setting("TF_VERSION").default == unset["TF_VERSION"]
             continue
         if setting.name in tags:  # pinned by digest (Task 24): the image the oracle's default tag is on the Spark
             assert (unset[setting.name], empty[setting.name]) == (tags[setting.name], tags[setting.name])

@@ -1,4 +1,4 @@
-# PolyStrata, from a fork (`polystrata`)
+# PolyStrata (`polystrata`)
 
 A native engine: no container. spark-llm builds or installs it under the state folder and starts its server with the reduced environment native engines get ([Security](../security.md#credentials-in-your-shell)), with the API key in `STRATA_API_KEY`.
 
@@ -6,7 +6,7 @@ PolyStrata runs mixture-of-experts GGUF models on two engine programs behind one
 
 ## CyberTiel on `strata-poly`
 
-PolyStrata runs CyberTiel with its own CUDA engine, `strata-poly`. Upstream ships no aarch64 build of it, and it did not compile on aarch64: two files included the x86-only `<immintrin.h>` for a spin-wait hint. The [`spark-aarch64` branch of our fork](https://github.com/r0yfire/PolyStrata/tree/spark-aarch64) uses PolyStrata's own portable `cpu_relax.hpp` there instead (the same instruction on x86, `yield` on Arm). spark-llm clones that branch at a pinned commit (`PS_REPO`, `PS_REF`), builds `strata-poly` for `sm_121`, exports the model's tokenizer and serves it with PolyStrata's server. `strata-poly` drafts with the GGUF's own MTP head without being asked (its log reports how many drafts were accepted), so spark-llm passes it no speculative-decoding flag, while llama.cpp gets `--spec-type draft-mtp`. With all experts resident on the Spark, PolyStrata's advantage over llama.cpp comes from its kernels, not from expert offloading.
+PolyStrata runs CyberTiel with its own CUDA engine, `strata-poly`. Upstream ships no aarch64 build of it, and it did not compile on aarch64: two files included the x86-only `<immintrin.h>` for a spin-wait hint. The [`spark-aarch64` branch of our fork](https://github.com/r0yfire/PolyStrata/tree/spark-aarch64) uses PolyStrata's own portable `cpu_relax.hpp` there instead (the same instruction on x86, `yield` on Arm), and the results were measured with it. Upstream does the same now, so spark-llm clones [upstream](https://github.com/simplexai-labs/PolyStrata) at a pinned commit (`PS_REPO`, `PS_REF`), builds `strata-poly` for `sm_121`, exports the model's tokenizer and serves it with PolyStrata's server. `strata-poly` drafts with the GGUF's own MTP head without being asked (its log reports how many drafts were accepted), so spark-llm passes it no speculative-decoding flag, while llama.cpp gets `--spec-type draft-mtp`. With all experts resident on the Spark, PolyStrata's advantage over llama.cpp comes from its kernels, not from expert offloading.
 
 ## Qwen3.8-Flash-Next on the Strata engine
 
@@ -24,6 +24,6 @@ PolyStrata's own `setup.sh` installs Qwen3.8-Flash-Next together with the stock 
 
 ## Settings and logs
 
-Settings: `PS_REPO` and `PS_REF` (the source, a commit of our fork), `PS_REFUSAL_PROJECTION` ([Settings](../../README.md#settings)).
+Settings: `PS_REPO` and `PS_REF` (the source, a commit of upstream), `PS_REFUSAL_PROJECTION` ([Settings](../../README.md#settings)). A checkout made from our fork keeps it as its `origin`: the install fetches the pinned commit through the fork's URL, which GitHub serves from the fork's network, and rebuilds `strata-poly` for it. `spark-llm list` and the menu still title the engine "PolyStrata (r0yfire fork), natively": that is v1.0.0's title, kept because printed messages keep the Bash tool's wording, while the pin follows upstream [simplexai-labs/PolyStrata](https://github.com/simplexai-labs/PolyStrata).
 
 The server's log is `~/spark-llm/logs/polystrata-server.log`, the engine's own `~/spark-llm/logs/polystrata-<model>.log`, and a failed `strata-poly` build's `~/spark-llm/logs/polystrata-build.log`. For Qwen3.8-Flash-Next, the server log's `[strata] drafting:` line says which drafter the engine started with.

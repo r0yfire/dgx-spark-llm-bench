@@ -21,6 +21,7 @@ The Bash tool became `spark-llm`, a Python package. It does what `spark-llm.sh` 
 - A Cybench run ends by naming the command that summarizes it: the checkout's `spark-llm.sh` by its absolute path, or `spark-llm cybench summary` without a checkout ([cybench-summary-command][cybench-summary-command]).
 - Ctrl-C during a Cybench task stops that task at once, removes its containers and ends the run, where the Bash tool waited for the task to end and went on ([cybench-interrupt][cybench-interrupt]). Ctrl-C during an action the menu runs ends the menu ([menu-interrupt][menu-interrupt]). A menu number with a leading zero is read as decimal ([menu-number-leading-zero][menu-number-leading-zero]).
 - Time stamps come from the package's clock instead of `date` ([clock-not-date][clock-not-date]).
+- Engines move past the Bash tool's pins, each for its own reason ([bumped-engines][bumped-engines]): PolyStrata builds from upstream (simplexai-labs) at a pinned commit instead of our fork, since upstream serves Qwen4 and now builds on aarch64 itself (the printed title stays v1.0.0's "r0yfire fork"); TensorFold 1.4.7 instead of 1.3.6, its latest release, with CUDA fixes for Flash-Next and FP8 KV; veloGB10 v0.8.6 instead of v0.8.1, from its repository's new name (sf-stav/VeloEngine), to which the pin had to move, and its latest release; and blazux's recipe at `26370b8` instead of `01731a1`, for its fix of a parser bug that could hide an answer already generated. The vLLM and llama.cpp images move to what their tags named on 2026-12-21, which serve Qwen4 ([pinned-images][pinned-images]). The results were measured with the Bash tool's pins. A veloGB10 binary counts as the pinned release only with that release's tarball beside it, since its path names no version, so the new release is installed over the Bash tool's ([velogb10-release-version][velogb10-release-version]).
 
 ### Security and safety
 
@@ -91,5 +92,7 @@ The Bash tool: `spark-llm.sh`, `aider-polyglot.sh`, `speedtest.py` and `auth-pro
 [pinned-images]: tests/parity/INTENTIONAL_DIFFERENCES.md#pinned-images
 [pinned-tools]: tests/parity/INTENTIONAL_DIFFERENCES.md#pinned-tools
 [menu-number-leading-zero]: tests/parity/INTENTIONAL_DIFFERENCES.md#menu-number-leading-zero
+[bumped-engines]: tests/parity/INTENTIONAL_DIFFERENCES.md#bumped-engines
+[velogb10-release-version]: tests/parity/INTENTIONAL_DIFFERENCES.md#velogb10-release-version
 [menu-interrupt]: tests/parity/INTENTIONAL_DIFFERENCES.md#menu-interrupt
 [wrapper-help]: tests/parity/INTENTIONAL_DIFFERENCES.md#wrapper-help

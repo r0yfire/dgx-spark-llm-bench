@@ -10,16 +10,21 @@ auth = "native"  # --api-key-file
 # The SHA-256 of the default TF_VERSION's tarball, tensorfold-<version>-linux-aarch64.tar.gz from
 # <releases>/v<version>/. Recorded here, never taken from the release page (release assets can be replaced). The
 # engine uses it when TF_SHA256 is empty and TF_VERSION is its default; another version needs its own TF_SHA256.
-tarball_sha256 = "7f9790480e0a0f4baef73eaf0a5168ffee6d0ddb0e8f11102908f7894d14eb32"
+tarball_sha256 = "6083bfb04371858f87b5a4f3831ffe34d89aadf2201f1fb4bae350241bc32571"
 releases = "https://github.com/ashhart/TensorFold/releases/download"
 
 [paths]  # under the state folder
 folder = "tensorfold"
 pid_file = ".tensorfold.pid"
 
+# 1.4.7 (Task 31; the results used the Bash tool's release, tests/parity/differences.toml, bumped-engines): the latest
+# release, under the version policy. Since the Bash tool's it fixes, on CUDA, Flash-Next's lean MTP prefill over about
+# 1,400 tokens, its greedy drafts beside another stream and the Qwen FP8 KV ordering (1.3.7), and hardens its server and
+# parsers (1.4.7). Since 1.3.8 it refuses Qwen3.5/3.8 checkpoints with stray tensors (TensorFold #4577), so its three
+# Qwen3.8 builds need a load check on the Spark.
 [[env]]
 name = "TF_VERSION"
-default = "1.3.6"
+default = "1.4.7"
 
 [[env]]
 # Checked when TensorFold is installed, on the value in effect: TF_SHA256, or tarball_sha256 for the default version.

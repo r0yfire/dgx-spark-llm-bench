@@ -2,7 +2,7 @@
 
 Qwen3.8-Flash-Next's ModelOpt NVFP4 checkpoint is 126 GiB, more than the Spark's memory, and the AEON vLLM image would hold all of it, including its 47.7 GiB n-gram table. [blazux's qwen3.8-Flash-DGX recipe](https://github.com/blazux/qwen3.8-Flash-DGX) builds vLLM v0.33 with patches that map that table from disk instead, and documents this checkpoint's layout (RadixArk's, of which jpezzulli's abliterated build is a copy) on one Spark. It is a separate engine to spark-llm, `vllm-flash`, so the `vllm` engine and its image stay as they are. `spark-llm install flashnext-abl --engine vllm-flash`:
 
-- clones the recipe at a pinned commit, checks that its Dockerfile starts from the `vllm/vllm-openai:v0.33.0` image pinned by digest (the Dockerfile also pins every file it adds by checksum), and builds the image from it (`qwen38-flash-dgx:v0.33-01731a10`, 26 GB);
+- clones the recipe at a pinned commit, checks that its Dockerfile starts from the `vllm/vllm-openai:v0.33.0` image pinned by digest (the Dockerfile also pins every file it adds by checksum), and builds the image from it (`qwen38-flash-dgx:v0.33-26370b82`, from the recipe at `26370b8`; the results used `qwen38-flash-dgx:v0.33-01731a10`, 26 GB);
 - lays the checkpoint out as the recipe's `serve.sh` reads it, a Hugging Face cache under `$SPARK_LLM_HOME/blazux-hf` whose small files are copies and whose weight files are links to the model folder, mounted read-only in the container (nothing large is copied);
 - converts the checkpoint's BF16 side layers (attention, Gated DeltaNet and shared-expert projections) to blockwise fp8 with the recipe's own converter, once (13 GB, written in under a minute on the Spark). The routed experts and the MTP head are untouched.
 

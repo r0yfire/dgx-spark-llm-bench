@@ -1,10 +1,12 @@
-# PolyStrata (r0yfire's fork of simplexai-labs/PolyStrata, with the aarch64 build fix), run natively. One engine name,
+# PolyStrata (simplexai-labs/PolyStrata, pinned to a commit of its main branch), run natively. Upstream now builds on
+# aarch64 (the fix r0yfire's fork carried until Task 31 is upstream: strata/platform/cpu_relax.hpp). One engine name,
 # two engine programs behind the same server (serve/server.py --engine strata), the same key, PID file and stop; each
 # build names its program in the option engine_program:
-#   poly    strata-poly, built here from the pinned fork for the GB10 (sm_121); it drafts with the GGUF's own MTP head
+#   poly    strata-poly, built here from the pinned commit for the GB10 (sm_121); it drafts with the GGUF's own MTP head
 #   strata  the Strata project's engine from PolyStrata's signed release, with a tuned DFlash2 drafter PolyStrata
 #           fetches (the build's options drafter_set and drafter_file)
 name = "polystrata"
+# v1.0.0's title, printed as the Bash tool printed it (printed messages keep its wording); the pin follows upstream
 title = "PolyStrata (r0yfire fork), natively"
 order = 10
 kind = "native"
@@ -24,13 +26,17 @@ data = "polystrata-data"  # packs, run configs, the drafters
 pid_file = ".polystrata.pid"
 engine_store = "polystrata/terminal/engine-feed"  # the Strata engine, from `strata update --no-control`
 
+# Upstream at 1244899 (Task 31; the results used the fork's commit, as the Bash tool pinned it): it serves Qwen4-35B-A3B
+# on strata-poly and carries the aarch64 fix the fork existed for. The repo is cloned only when the checkout is missing:
+# an existing checkout keeps its own origin (a checkout of the fork fetches PS_REF through the fork's URL, which GitHub
+# serves from the fork network). The Bash tool keeps the fork and its commit (differences.toml, bumped-engines).
 [[env]]
 name = "PS_REPO"
-default = "https://github.com/r0yfire/PolyStrata.git"
+default = "https://github.com/simplexai-labs/PolyStrata.git"
 
 [[env]]
 name = "PS_REF"
-default = "34e454bbefe03ddd0cd449bce85c1fd2f8ba4029"
+default = "12448999b7fa0197296f225e4db0bdead3cb8fa7"
 
 [[env]]
 # EXPERIMENTAL. on: PolyStrata's refusal-direction projection (setup's --experimental-speed-projection on), for the

@@ -113,9 +113,16 @@ SUMMARY = {
 }
 # Rows changed on purpose: (file, first cell) -> (the index of the one cell that differs from the old row, and why).
 PINNED_DEFAULT = "its default is pinned by digest (review of Task 24, F7); docs/from-the-bash-tool.md keeps the old row"
+BUMPED = (
+    "Task 31 moved the engine past the Bash tool's pin (tests/parity/differences.toml, bumped-engines); the cell names "
+    "both, and docs/from-the-bash-tool.md keeps the old row"
+)
 CHANGED_ROWS = {
     (README, "`VLLM_IMAGE`"): (1, PINNED_DEFAULT),
     (README, "`LLAMA_IMAGE`"): (1, PINNED_DEFAULT),
+    (README, "[PolyStrata](https://github.com/simplexai-labs/PolyStrata)"): (2, BUMPED),
+    (README, "`PS_REPO` / `PS_REF`"): (1, BUMPED),
+    (README, "`TF_VERSION` / `TF_SHA256`"): (1, BUMPED),
 }
 # Old lines (outside table rows) whose numbers are left out on purpose: the line, stripped, and why.
 UNCHANGED_EXCEPT = {

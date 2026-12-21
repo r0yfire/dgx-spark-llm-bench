@@ -421,11 +421,11 @@ tree = [
 
 [[kit]]
 name = "img-vllm"
-images = { "ghcr.io/aeon-7/aeon-vllm-ultimate:latest" = { id = "sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a", env = ["PATH=/usr/local/bin:/usr/bin:/bin", "PYTHONPATH=/opt/aeon/python"] }, "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677" = { id = "sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a", env = ["PATH=/usr/local/bin:/usr/bin:/bin", "PYTHONPATH=/opt/aeon/python"] } }
+images = { "ghcr.io/aeon-7/aeon-vllm-ultimate:latest" = { id = "sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a", env = ["PATH=/usr/local/bin:/usr/bin:/bin", "PYTHONPATH=/opt/aeon/python"] }, "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e" = { id = "sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a", env = ["PATH=/usr/local/bin:/usr/bin:/bin", "PYTHONPATH=/opt/aeon/python"] } }
 
 [[kit]]
 name = "img-llama"
-images = { "ghcr.io/ggml-org/llama.cpp:server-cuda13" = { id = "sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b", env = ["PATH=/usr/local/bin:/usr/bin:/bin"] }, "ghcr.io/ggml-org/llama.cpp@sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd" = { id = "sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b", env = ["PATH=/usr/local/bin:/usr/bin:/bin"] } }
+images = { "ghcr.io/ggml-org/llama.cpp:server-cuda13" = { id = "sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b", env = ["PATH=/usr/local/bin:/usr/bin:/bin"] }, "ghcr.io/ggml-org/llama.cpp@sha256:f4b9556dc65799acd91910861741a37d40edc8bff6a386fd5805f5a814f9a772" = { id = "sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b", env = ["PATH=/usr/local/bin:/usr/bin:/bin"] } }
 
 [[kit]]
 name = "img-vf"

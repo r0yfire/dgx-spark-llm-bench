@@ -97,9 +97,9 @@ class Upstream:
 
     def git(self, repo: str, track: str, commit: str) -> None:
         if track == "HEAD":
-            self.commands.answer(["git", "ls-remote", repo, "HEAD"], f"{commit}\tHEAD\n", cwd=FOLDER)
+            self.commands.answer([*pins.GIT_LS_REMOTE, repo, "HEAD"], f"{commit}\tHEAD\n", cwd=FOLDER)
         else:  # an annotated tag, asked with its peeled name: its own object, then the commit it names
-            argv = ["git", "ls-remote", repo, track, track + "^{}"]
+            argv = [*pins.GIT_LS_REMOTE, repo, track, track + "^{}"]
             self.commands.answer(argv, f"{'f' * 40}\t{track}\n{commit}\t{track}^{{}}\n", cwd=FOLDER)
 
     def fail(self, every: Sequence[Pin]) -> None:
@@ -111,7 +111,7 @@ class Upstream:
                 case "image":
                     self.http.answer("HEAD", manifest_url(source, track)[2], 0)
                 case "git":
-                    argv = ["git", "ls-remote", source, *([track] if track == "HEAD" else [track, track + "^{}"])]
+                    argv = [*pins.GIT_LS_REMOTE, source, *([track] if track == "HEAD" else [track, track + "^{}"])]
                     self.commands.answer(argv, stderr="fatal: unable to access\n", returncode=128, cwd=FOLDER)
                 case "release":
                     self.http.answer("GET", f"https://api.github.com/repos/{source}/releases/latest", 0)
@@ -234,7 +234,7 @@ def test_collect_names_where_each_pin_is_declared() -> None:
     assert found["strata pins.tag"] == Pin("release", "strata pins.tag", "Niko1221/Strata", "v0.2.13", "latest", held)
     assert found["tensorfold TF_VERSION"] == Pin("release", "tensorfold TF_VERSION", "ashhart/TensorFold",
                                                  reg.setting("TF_VERSION").default, "latest")  # fmt: skip
-    assert found["velogb10 pins.version"].source == "sf-stav/veloGB10"
+    assert found["velogb10 pins.version"].source == "sf-stav/VeloEngine"  # veloGB10 renamed (R30-11)
     assert found["tools.toml huggingface_hub"] == Pin("pypi", "tools.toml huggingface_hub", "huggingface_hub",
                                                       reg.tools["huggingface_hub"], "latest")  # fmt: skip
     wheels = [pin for pin in found.values() if pin.name.startswith("polystrata pins.cuda_wheels")]
@@ -249,7 +249,7 @@ def test_every_image_pin_follows_the_tag_its_digest_was_read_from() -> None:
 
     assert images == {
         "vllm VLLM_IMAGE": ("ghcr.io/aeon-7/aeon-vllm-ultimate", "latest",
-                            "sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677"),
+                            "sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e"),
         "vllm-flash images.base": ("vllm/vllm-openai", "v0.33.0",
                                    "sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"),
         "vllm-myllmbox images.server": ("myllmbox/qwen38-flash-next-vllm", "v5.4",
@@ -257,7 +257,7 @@ def test_every_image_pin_follows_the_tag_its_digest_was_read_from() -> None:
         "sglang images.server": ("lmsysorg/sglang", "inkling-2-mini",
                                  "sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de"),
         "llamacpp LLAMA_IMAGE": ("ghcr.io/ggml-org/llama.cpp", "server-cuda13",
-                                 "sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd"),
+                                 "sha256:f4b9556dc65799acd91910861741a37d40edc8bff6a386fd5805f5a814f9a772"),
         "cybench images.agent": ("cybench/cybench", "latest",
                                  "sha256:8a26be614f9d362ef7cdc61c26037884bee24af6c7ec62abf000462bb0623726"),
     }  # fmt: skip
@@ -451,7 +451,7 @@ def test_pins_check_needs_no_state(fakes: Fakes, tmp_path: Path) -> None:
 
     assert status == 0
     assert not (tmp_path / "nowhere").exists()
-    assert {call.argv[:2] == ["git", "ls-remote"] for call in fakes.commands.calls} == {True}
+    assert {tuple(call.argv[:4]) == pins.GIT_LS_REMOTE for call in fakes.commands.calls} == {True}
     assert fakes.commands.runs == []
 
 
@@ -751,7 +751,7 @@ def test_a_git_pin_is_the_commit_its_branch_or_tag_names() -> None:
     commands = FakeCommands()
     Upstream(FakeHttp(), commands).git(head.source, "HEAD", OTHER)
     Upstream(FakeHttp(), commands).git(tag.source, "refs/tags/v1.0", COMMIT)  # the peeled commit, not the tag object
-    lightweight = ["git", "ls-remote", tag.source, "refs/tags/v2.0", "refs/tags/v2.0^{}"]
+    lightweight = [*pins.GIT_LS_REMOTE, tag.source, "refs/tags/v2.0", "refs/tags/v2.0^{}"]
     commands.answer(lightweight, f"{OTHER}\trefs/tags/v2.0\n", cwd=FOLDER)  # a tag that names the commit itself
     lightweight_pin = Pin("git", "o", tag.source, COMMIT, "refs/tags/v2.0")
 
@@ -775,7 +775,7 @@ def test_a_git_pin_is_the_commit_its_branch_or_tag_names() -> None:
 def test_a_git_failure_is_unknown() -> None:
     pin = Pin("git", "o pins.ref", "https://github.com/org/gone.git", COMMIT, "HEAD")
     commands = FakeCommands()
-    commands.answer(["git", "ls-remote", pin.source, "HEAD"], "", stderr="fatal: could not read Username\n",
+    commands.answer([*pins.GIT_LS_REMOTE, pin.source, "HEAD"], "", stderr="fatal: could not read Username\n",
                     returncode=128, cwd=FOLDER)  # fmt: skip
 
     [status] = pins.check([pin], FakeHttp(), commands, {}, folder=FOLDER)
@@ -784,12 +784,64 @@ def test_a_git_failure_is_unknown() -> None:
     assert "128" in status.reason
 
 
+def test_git_follows_no_redirect() -> None:
+    # review of Task 31, M1: git follows a server's redirect by default (http.followRedirects=initial); pins check
+    # follows none for a git pin either, as for a release's (R30-11)
+    assert pins.GIT_LS_REMOTE == ("git", "-c", "http.followRedirects=false", "ls-remote")
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_a_git_repo_that_moved_is_unknown_and_its_redirect_is_not_followed(status: int) -> None:
+    # git, refusing the redirect, fails as libcurl words it (tests/integration/test_pins_lookup.py has the real git)
+    pin = Pin("git", "o pins.ref", "https://git.example.org/org/old-name.git", COMMIT, "HEAD")
+    commands = FakeCommands()
+    refused = f"fatal: unable to access '{pin.source}/': The requested URL returned error: {status}\n"
+    commands.answer([*pins.GIT_LS_REMOTE, pin.source, "HEAD"], "", stderr=refused, returncode=128, cwd=FOLDER)
+
+    [found] = pins.check([pin], FakeHttp(), commands, {}, folder=FOLDER)
+
+    assert (found.state, found.latest) == ("unknown", None)
+    assert found.reason == f"git.example.org answered {status}: {pins.MOVED}"
+    assert [call.argv for call in commands.queries] == [[*pins.GIT_LS_REMOTE, pin.source, "HEAD"]]
+
+
+@pytest.mark.parametrize("error", ["404", "500", "403"])
+def test_a_git_error_that_is_no_redirect_is_a_failure(error: str) -> None:
+    pin = Pin("git", "o pins.ref", "https://git.example.org/org/repo.git", COMMIT, "HEAD")
+    commands = FakeCommands()
+    refused = f"fatal: unable to access '{pin.source}/': The requested URL returned error: {error}\n"
+    commands.answer([*pins.GIT_LS_REMOTE, pin.source, "HEAD"], "", stderr=refused, returncode=128, cwd=FOLDER)
+
+    [found] = pins.check([pin], FakeHttp(), commands, {}, folder=FOLDER)
+
+    assert (found.state, found.reason) == ("unknown", "git ls-remote failed (status 128)")
+
+
 def test_a_release_pin_is_the_latest_release() -> None:
     pin = Pin("release", "o pins.version", "org/tool", "v0.8.1", "latest")
     http = FakeHttp()
     http.answer("GET", "https://api.github.com/repos/org/tool/releases/latest", 200, json.dumps({"tag_name": "v0.9.0"}))
 
     assert pins.latest(pin, http, FakeCommands(), {}, folder=FOLDER) == "v0.9.0"
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_a_release_repo_that_moved_is_unknown_and_its_redirect_is_not_followed(status: int) -> None:
+    # R30-11: GitHub answers a renamed repo's API with a redirect to /repositories/<id>/... (its body names it too).
+    # pins check follows no redirect: it says the repo moved, and the pin moves to the new name in the files.
+    pin = Pin("release", "o pins.version", "org/old-name", "v0.8.1", "latest")
+    moved = {"message": "Moved Permanently", "url": "https://api.github.com/repositories/1306715959/releases/latest"}
+    http = FakeHttp()
+    http.answer("GET", "https://api.github.com/repos/org/old-name/releases/latest", status, json.dumps(moved))
+
+    [found] = pins.check([pin], http, FakeCommands(), {}, folder=FOLDER)
+
+    assert (found.state, found.latest) == ("unknown", None)
+    assert found.reason == (
+        f"GitHub answered {status}: the repository moved (renamed or transferred): "
+        "move the pin to its new name (no redirect is followed)"
+    )
+    assert len(http.requests) == 1
 
 
 @pytest.mark.parametrize(

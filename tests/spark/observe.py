@@ -385,26 +385,100 @@ class FileScan:
     as_root: dict[str, str] = field(default_factory=dict)
 
 
-# The one reader of a file this user cannot read (ruling R29-9): `dd` as root, read-only, never following a link, its
-# bytes on its standard output, a pipe into the scan's own process. It is handed the path, never the key.
-ROOT_READ = ("sudo", "-n", "dd")
-ROOT_READ_FLAGS = ("iflag=nofollow", "bs=1M", "status=none")
+# The reader of a file this user cannot read (ruling R29-9): `dd` as root by its absolute path (not through sudo's
+# secure_path), read-only, never following a link at the last part (nofollow), never waiting on a FIFO (nonblock),
+# never taking a terminal (noctty), at most one byte more than the file's size (count=SIZE+1B, GNU dd's byte count),
+# its bytes on its standard output, a pipe into the scan's own process. It is handed the path, never the key. Ported
+# from verify/'s hardened reader (verify/harness/keys.py RootReader: review of Task 30, F5; re-review N1).
+ROOT_DD = "/usr/bin/dd"
+ROOT_READ = ("sudo", "-n", ROOT_DD)
+ROOT_READ_FLAGS = ("iflag=nofollow,nonblock,noctty", "bs=1M", "status=none")
+# Why a file was not read, beside dd's own exit status: each is recorded as "not read (exit N)".
+NOT_RUN = -1  # sudo or dd did not run, or did not end in time
+NOT_PLAIN = -2  # a folder on its way is a link or not a folder, or not the one it was before the read
+NOT_SAME_FILE = -3  # not a regular file under the scan's root within its limit, or not the one it was before the read
+WRONG_LENGTH = -4  # the read gave other than the file's size in bytes
+
+type Reader = Callable[[Path], tuple[bytes | None, int]]
 
 
-def read_as_root(path: Path, *, timeout: float = 600) -> tuple[bytes | None, int]:
-    """The bytes of a file this user cannot read, read through `sudo -n dd` (ROOT_READ) into this process's memory:
-    written nowhere and printed nowhere (the reader's errors are dropped; its exit status is kept). Its environment is
-    PATH alone, its argv the fixed read and the path, so no argv or environment carries the key: the match is made
-    here. Returns (bytes, 0), or (None, the exit status) when even root cannot read it (-1: it did not run)."""
-    argv = [*ROOT_READ, f"if={path}", *ROOT_READ_FLAGS]
+def folders_on_the_way(path: Path) -> list[tuple[int, int]] | None:
+    """The (device, inode) of every folder on `path`'s way, from / to the folder holding it, each read with lstat;
+    None when one is a link or not a folder (or gone), or when `path` is not absolute and plain (no `.` or `..`)."""
+    if not path.is_absolute() or any(part in (".", "..") for part in path.parts):
+        return None
+    found = []
+    for folder in reversed(path.parents):
+        try:
+            info = os.lstat(folder)
+        except OSError:
+            return None
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+        found.append((info.st_dev, info.st_ino))
+    return found
+
+
+def regular_file(path: Path) -> tuple[int, int, int, int] | None:
+    """A regular file's (device, inode, size, mtime), read with lstat; None for anything else (a link included)."""
     try:
-        done = subprocess.run(
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, timeout=timeout, check=False,
-        )  # fmt: skip
-    except OSError, subprocess.TimeoutExpired:
-        return None, -1
-    return (done.stdout, 0) if done.returncode == 0 else (None, done.returncode)
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+class RootReader:
+    """The reader of one scan of `root` (an absolute folder, its own links resolved) up to `limit` bytes a file: before
+    the read, every folder on the file's way must be a plain folder and the file a regular file under `root`, at most
+    `limit` bytes large; dd reads at most its size plus one byte; after the read, the folders and the file must be the
+    very ones they were (device, inode; the file's size and mtime too), and the bytes exactly its size. Anything else
+    is "not read" (NOT_RUN, NOT_PLAIN, NOT_SAME_FILE, WRONG_LENGTH, or dd's own exit status), and nothing it read is
+    kept: a folder swapped for a link, a FIFO, a device or a larger file put in its place, or a file that grows,
+    between the walk and the read, gives no false hit and holds no more memory than the scan's limit, nor time. Its
+    environment is PATH alone, its stdin nothing, its errors dropped; written nowhere and printed nowhere."""
+
+    def __init__(self, root: Path, *, limit: int, timeout: float = 600) -> None:
+        self.root = root
+        self.limit = limit
+        self.timeout = timeout
+
+    def argv(self, path: Path, size: int) -> list[str]:
+        return [*ROOT_READ, f"if={path}", *ROOT_READ_FLAGS, f"count={size + 1}B"]
+
+    def __call__(self, path: Path) -> tuple[bytes | None, int]:
+        if not path.is_relative_to(self.root):
+            return None, NOT_SAME_FILE
+        way = folders_on_the_way(path)
+        if way is None:
+            return None, NOT_PLAIN
+        was = regular_file(path)
+        if was is None or was[2] > self.limit:  # the scan's bound, not the size seen now
+            return None, NOT_SAME_FILE
+        try:
+            done = subprocess.run(
+                self.argv(path, was[2]), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, timeout=self.timeout, check=False,
+            )  # fmt: skip
+        except OSError, subprocess.TimeoutExpired:
+            return None, NOT_RUN
+        if done.returncode != 0:
+            return None, done.returncode
+        if folders_on_the_way(path) != way:
+            return None, NOT_PLAIN
+        if regular_file(path) != was:
+            return None, NOT_SAME_FILE
+        if len(done.stdout) != was[2]:
+            return None, WRONG_LENGTH
+        return done.stdout, 0
+
+
+# The reader scan_files uses for every scan, when one is put here; else each scan reads through a RootReader of its
+# own root and limit. verify/'s harness puts its own (the hardened reader this one ports) here for a scan it runs
+# (harness_root_reader), and refuses a checkout without this name.
+read_as_root: Reader | None = None
 
 
 def scan_files(
@@ -413,9 +487,12 @@ def scan_files(
     """Every regular file under `root` (links not followed) up to `limit` bytes, searched for each needle. A file
     whose path relative to `root` is in `allowed` is not a hit; its mode is recorded instead. A file this user cannot
     read is unreadable, unless `as_root` (the tier under SPARK_LLM_SPARK_TESTS=1, the harness under VERIFY_OWNER_OK=1:
-    ruling R29-9): then it is read through read_as_root and searched here, and only one even root cannot read is
+    ruling R29-9): then it is read as root (RootReader, bounded by `root` and `limit`, or the reader put in
+    read_as_root) and searched here, and only one root cannot read, or that is not the file the walk found, is
     unreadable. A folder this user cannot list is unreadable either way."""
     scan = FileScan()
+    root = root.resolve()  # every folder on a file's way is checked from / (RootReader): the root's links resolved once
+    reader = read_as_root if read_as_root is not None else RootReader(root, limit=limit)
 
     def unlistable(error: OSError) -> None:
         scan.unreadable.append(Path(error.filename).relative_to(root).as_posix())
@@ -440,7 +517,7 @@ def scan_files(
                 if not as_root:
                     scan.unreadable.append(rel)
                     continue
-                read, code = read_as_root(path)
+                read, code = reader(path)
                 if read is None:
                     scan.unreadable.append(rel)
                     scan.as_root[rel] = f"not read (exit {code})"

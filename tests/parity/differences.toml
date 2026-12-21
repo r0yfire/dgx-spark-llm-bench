@@ -8,7 +8,10 @@
 #   tree           paths (fnmatch) of that side's tree changes that are not compared
 #   pins           pins the package has and the oracle lacks (Task 24), package side only, each named by a build,
 #                  a setting, an image or a tool and its value read from the declarations: that exact value mapped
-#                  back to the oracle's unpinned form in argv, output and the named files (compare.resolve_pin)
+#                  back to the oracle's unpinned form in argv, output and the named files (compare.resolve_pin); or
+#                  a pin the package moved and the oracle keeps (Task 31, a `bump`): the declared value read as the
+#                  oracle's, written in the spec, everywhere; the package's machine holds it where the oracle's holds
+#                  the old one (bumps.py), so a bump's entry has no scope
 #   output         lines of that side's output read as the other side's: { stream = "stdout" or "stderr", line = that
 #                  side's whole line, other = the other side's }, the whole line equal or nothing (compare._swap_line)
 # An entry with none of them tolerates nothing: it documents a difference the cases avoid, and says how. Two optional
@@ -604,6 +607,46 @@ pins = [
   { tool = "huggingface_hub", requirement = "huggingface_hub[cli]" },
   { tool = "ninja", requirement = "ninja" },
 ]
+
+[[difference]]
+id = "bumped-engines"
+reason = """Task 31 moved engines the oracle (v1.0.0) keeps where they were, each for its own reason: PolyStrata to \
+upstream simplexai-labs/PolyStrata at a commit that serves Qwen4 and builds on aarch64 itself (the oracle: r0yfire's \
+fork at 34e454b; the title stays v1.0.0's, as printed), TensorFold to its latest release, 1.4.7, with CUDA fixes for \
+Flash-Next and FP8 KV (1.3.6), veloGB10 to v0.8.6 from its renamed repo sf-stav/VeloEngine, where the pin had to move \
+(v0.8.1 from sf-stav/veloGB10, R30-11), and blazux's recipe to 26370b8 for its fix of a parser bug that could hide an \
+answer already generated (01731a1), the image built from it named by its first 8 characters. Each value the package \
+writes (in an argv, an output line, any text of a record, a tree path, a file, a link) is read as the oracle's, \
+exactly: the declared value, and the oracle's as written here (compare.BumpPin). The package's machine is the oracle's \
+with each such value of the oracle's read as the package's (bumps.py: an engine unpacked into the folder its version \
+names, a checkout at the commit, a build stamped with it, an image tagged with it), in every case. Another value is \
+still reported. The unit tests run the oracle at the package's pins instead, each value here read as the package's \
+(tests/unit/oracle_shell.py). The images Task 31 bumped (llama.cpp, vLLM) need no entry here: the oracle names their \
+tags, which pinned-images maps the new digests to (world.BUMPED_IMAGE_IDS for the recording)."""
+[difference.tolerates]
+side = "package"
+pins = [
+  { bump = "PS_REPO", oracle = "https://github.com/r0yfire/PolyStrata.git" },
+  { bump = "PS_REF", oracle = "34e454bbefe03ddd0cd449bce85c1fd2f8ba4029" },
+  { bump = "TF_VERSION", oracle = "1.3.6" },
+  { bump = "tensorfold:tarball_sha256", oracle = "7f9790480e0a0f4baef73eaf0a5168ffee6d0ddb0e8f11102908f7894d14eb32" },
+  { bump = "velogb10:version", oracle = "v0.8.1" },
+  { bump = "velogb10:tarball_sha256", oracle = "109a53c41e0d79e0b740bf0bb4efee074026275750fc9ba7c4f373c8c92d635b" },
+  { bump = "velogb10:releases", oracle = "https://github.com/sf-stav/veloGB10/releases/download" },
+  { bump = "vllm-flash:recipe_ref", oracle = "01731a10c93dfab07ec6fabf6a30cde7f4bfc25d" },
+  { bump = "vllm-flash:recipe_ref", chars = 8, oracle = "01731a10" },
+]
+
+[[difference]]
+id = "velogb10-release-version"
+reason = """veloGB10's release unpacks to velogb10/gb10_inference, a path that names no version, so the oracle \
+(vg_install, missing_for) reads any binary there as VG_VERSION's. The package reads it as the pinned release only with \
+that release's tarball (velogb10-<version>-gb10-sm121.tar.gz, which the install keeps) beside it: otherwise `missing` \
+names the release and `install` fetches, checks and unpacks it over the binary there (velogb10/engine.py, installed). \
+So the version Task 31 moved to (bumped-engines) reaches a machine the Bash tool installed, and a start never runs the \
+older binary as the new release (.active.json's vg_version). tests/unit/test_engine_velogb10.py runs both. Nothing is \
+tolerated: every case's machine holds the binary and its tarball, or neither (kits.toml, vg-engine)."""
+[difference.tolerates]
 
 [[difference]]
 id = "menu-number-leading-zero"

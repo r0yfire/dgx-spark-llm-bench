@@ -393,22 +393,26 @@ def test_scan_files_lists_what_it_cannot_read(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------- files this user cannot read, read as root (R29-9)
 
-# The stand-in `sudo` on PATH: it records its argv and environment, then plays root for the scan's one read (`dd`,
-# never following a link) of a file this user owns, giving read permission for the read and taking it back. A file
-# listed in `deny`, beside it, is one even root cannot read.
+# The stand-in `sudo` on PATH: it records its argv and environment, then plays root for the scan's one read (dd by
+# its absolute path, never following a link, at most `count=<N>B` bytes) of a file this user owns, giving read
+# permission for the read and taking it back. A file listed in `deny`, beside it, is one even root cannot read; one
+# listed in `grow` gains a byte just before the read, and one listed in `touch` a new mtime just after it.
 STAND_IN_SUDO = r"""#!/bin/bash
 here=$(cd "$(dirname "$0")" && pwd)
 { printf 'argv:'; printf ' %s' "$@"; printf '\nenv:\n'; env; printf 'end\n'; } >>"$here/calls.log"
-[ "$1" = -n ] && [ "$2" = dd ] || exit 2
-file=""
+[ "$1" = -n ] && [ "$2" = /usr/bin/dd ] || exit 2
+file="" count=""
 for word in "${@:3}"; do
-  case $word in if=*) file=${word#if=} ;; esac
+  case $word in if=*) file=${word#if=} ;; count=*B) count=${word#count=}; count=${count%B} ;; esac
 done
-{ [ -n "$file" ] && [ ! -L "$file" ]; } || exit 1
+{ [ -n "$file" ] && [ -n "$count" ] && [ ! -L "$file" ]; } || exit 1
 if grep -qxF -- "$file" "$here/deny" 2>/dev/null; then echo "dd: $file: Permission denied" >&2; exit 1; fi
 mode=$(stat -f %Lp "$file" 2>/dev/null || stat -c %a "$file")
-chmod u+r "$file" && cat -- "$file"
+chmod u+rw "$file" || exit 1
+if grep -qxF -- "$file" "$here/grow" 2>/dev/null; then printf 'x' >>"$file"; fi
+head -c "$count" -- "$file"
 rc=$?
+if grep -qxF -- "$file" "$here/touch" 2>/dev/null; then touch -m -t 200001010000 "$file"; fi
 chmod "$mode" "$file"
 exit $rc
 """
@@ -483,8 +487,10 @@ def test_the_key_is_in_no_argv_environment_or_output_of_the_read_as_root(
 
     calls = (stand_in_sudo / "calls.log").read_text()
     argvs = [line for line in calls.splitlines() if line.startswith("argv:")]
-    assert argvs == [
-        f"argv: -n dd if={state}/myllmbox/cache/modelinfos/{name} iflag=nofollow bs=1M status=none"
+    modelinfos = state / "myllmbox" / "cache" / "modelinfos"
+    assert argvs == [  # dd by its absolute path, at most one byte more than the file (verify/'s hardened reader)
+        f"argv: -n /usr/bin/dd if={modelinfos / name} iflag=nofollow,nonblock,noctty bs=1M status=none "
+        f"count={(modelinfos / name).lstat().st_size + 1}B"
         for name in ("clean.json", "holds.json")
     ]
     passed = {line.split("=", 1)[0] for line in calls.splitlines() if "=" in line and not line.startswith("argv:")}
@@ -506,6 +512,121 @@ def test_without_as_root_a_file_this_user_cannot_read_still_fails_and_sudo_is_no
 
     assert scan.unreadable == ["myllmbox/cache/modelinfos/clean.json", "myllmbox/cache/modelinfos/holds.json"]
     assert scan.as_root == {} and not (stand_in_sudo / "calls.log").exists()
+
+
+# The root reader's hardening, ported from verify/'s (review of Task 30, F5; re-review N1): every folder on the file's
+# way a plain folder, the file a regular one under the scan's root within its limit, both the same after the read as
+# before, and exactly the file's size read. Anything else is "not read", with its own code, and sudo is not run when
+# the check before the read already fails.
+
+
+def reader_calls(stand_in_sudo: Path) -> list[str]:
+    log = stand_in_sudo / "calls.log"
+    return [line for line in log.read_text().splitlines() if line.startswith("argv:")] if log.exists() else []
+
+
+def test_the_root_reader_refuses_a_file_over_the_scans_limit_without_running_sudo(
+    tmp_path: Path, stand_in_sudo: Path
+) -> None:
+    state = tmp_path.resolve() / "state"
+    big = Path(locked(state / "big.bin", b"x" * 64))
+
+    assert observe.RootReader(state, limit=63)(big) == (None, observe.NOT_SAME_FILE)
+    assert observe.RootReader(state, limit=64)(big) == (b"x" * 64, 0)
+    assert len(reader_calls(stand_in_sudo)) == 1
+
+
+def test_the_root_reader_refuses_a_path_through_a_linked_folder_or_outside_its_root(
+    tmp_path: Path, stand_in_sudo: Path
+) -> None:
+    state = tmp_path.resolve() / "state"
+    locked(state / "real" / "f.json", KEY)
+    (state / "linked").symlink_to(state / "real")
+    elsewhere = Path(locked(tmp_path.resolve() / "elsewhere" / "f.json", KEY))
+    reader = observe.RootReader(state, limit=1024)
+
+    assert reader(state / "linked" / "f.json") == (None, observe.NOT_PLAIN)
+    assert reader(state / "real" / ".." / "real" / "f.json") == (None, observe.NOT_PLAIN)
+    assert reader(elsewhere) == (None, observe.NOT_SAME_FILE)
+    assert reader_calls(stand_in_sudo) == []
+
+
+def test_the_root_reader_refuses_what_is_not_a_regular_file_without_running_sudo(
+    tmp_path: Path, stand_in_sudo: Path
+) -> None:
+    state = tmp_path.resolve() / "state"
+    state.mkdir()
+    os.mkfifo(state / "fifo")
+    (state / "link").symlink_to(state / "fifo")
+
+    reader = observe.RootReader(state, limit=1024)
+
+    assert reader(state / "fifo") == (None, observe.NOT_SAME_FILE)
+    assert reader(state / "link") == (None, observe.NOT_SAME_FILE)
+    assert reader(state / "gone") == (None, observe.NOT_SAME_FILE)
+    assert reader_calls(stand_in_sudo) == []
+
+
+def test_a_file_that_grows_or_changes_during_the_read_is_not_read(tmp_path: Path, stand_in_sudo: Path) -> None:
+    state = tmp_path.resolve() / "state"
+    grows = locked(state / "grows.json", KEY)
+    touched = locked(state / "touched.json", KEY)
+    (stand_in_sudo / "grow").write_text(grows + "\n")
+    (stand_in_sudo / "touch").write_text(touched + "\n")
+
+    scan = observe.scan_files(state, [KEY], allowed=(), limit=1024, as_root=True)
+
+    assert scan.hits == []  # nothing a refused read gave is searched
+    assert scan.as_root == {
+        "grows.json": f"not read (exit {observe.NOT_SAME_FILE})",  # one byte more came, and the size changed
+        "touched.json": f"not read (exit {observe.NOT_SAME_FILE})",
+    }
+    assert scan.unreadable == ["grows.json", "touched.json"]
+
+
+def test_a_scan_whose_root_is_reached_through_a_link_reads_as_root(tmp_path: Path, stand_in_sudo: Path) -> None:
+    # the root's own links are resolved once (as verify/'s scan does), so a state folder that is a link still scans
+    state = scanned_state(tmp_path)
+    (tmp_path / "state-link").symlink_to(state)
+
+    scan = observe.scan_files(tmp_path / "state-link", [KEY], allowed=(), limit=1024, as_root=True)
+
+    assert scan.hits == ["myllmbox/cache/modelinfos/holds.json"] and scan.unreadable == []
+
+
+def test_a_read_shorter_or_longer_than_the_file_is_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = tmp_path.resolve() / "state"
+    path = Path(locked(state / "f.json", KEY))
+    reader = observe.RootReader(state, limit=1024)
+    for given in (KEY[:-1], KEY + b"x"):
+        monkeypatch.setattr(observe.subprocess, "run", lambda *a, given=given, **k: CompletedRead(given))
+
+        assert reader(path) == (None, observe.WRONG_LENGTH)
+
+
+class CompletedRead:
+    def __init__(self, stdout: bytes) -> None:
+        self.stdout, self.returncode = stdout, 0
+
+
+def test_a_reader_put_in_place_for_the_scans_is_the_one_they_use(
+    tmp_path: Path, stand_in_sudo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # verify/'s harness puts its own hardened reader in observe.read_as_root for a scan (harness_root_reader): the
+    # scan uses it, handed the path alone; without one, each scan uses a RootReader of its own root and limit
+    state = scanned_state(tmp_path)
+    asked: list[Path] = []
+
+    def reader(path: Path) -> tuple[bytes | None, int]:
+        asked.append(path)
+        return None, 9
+
+    assert observe.read_as_root is None
+    monkeypatch.setattr(observe, "read_as_root", reader)
+    scan = observe.scan_files(state, [KEY], allowed=(), limit=1024, as_root=True)
+
+    assert [path.name for path in asked] == ["clean.json", "holds.json"]
+    assert set(scan.as_root.values()) == {"not read (exit 9)"} and reader_calls(stand_in_sudo) == []
 
 
 # ---------------------------------------------------------------- the command-line watch

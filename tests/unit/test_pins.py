@@ -151,7 +151,8 @@ def test_a_bumped_image_pin_without_its_image_id_is_found() -> None:
 
 
 # What Task 24 read on the Spark, for what the Bash tool downloads unpinned (its MODELS rows without @revision, the
-# drafter, the images it pulls by tag, the tools from PyPI).
+# drafter, the images it pulls by tag, the tools from PyPI). The vLLM and llama.cpp images are those Task 31 moved
+# the pins to (each tag's image on 2026-12-21, read from the registry; differences.toml, bumped-engines).
 SPARK_REVISIONS = {
     ("qwen27b-abl", "tensorfold"): "a92a9d3492320048ca96924262d158f75ab5ce8b",  # models/qwen27b-abl-mlx
     ("qwen27b-abl", "vllm"): "d350e02d82203d5bf07a1e203c997581f235f407",  # models/qwen-nvfp4
@@ -167,11 +168,11 @@ SPARK_REVISIONS = {
 SPARK_DRAFTER = ("DRAFTER_27B_REPO", "z-lab/Qwen3.8-27B-DFlash2", "50307d4c4cde6860d4eee73e2547cd786fe8e8a4")
 SPARK_IMAGES = {  # (owner, name): (the pinned reference, the tag it was read from)
     ("vllm", "VLLM_IMAGE"): (
-        "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677",
+        "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e",
         "ghcr.io/aeon-7/aeon-vllm-ultimate:latest",
     ),
     ("llamacpp", "LLAMA_IMAGE"): (
-        "ghcr.io/ggml-org/llama.cpp@sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd",
+        "ghcr.io/ggml-org/llama.cpp@sha256:f4b9556dc65799acd91910861741a37d40edc8bff6a386fd5805f5a814f9a772",
         "ghcr.io/ggml-org/llama.cpp:server-cuda13",
     ),
     ("cybench", "agent"): (

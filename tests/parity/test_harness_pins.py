@@ -273,7 +273,9 @@ def test_a_synthetic_image_without_the_pinned_digest_does_not_answer_it() -> Non
 
 
 def test_a_recorded_tag_of_another_image_does_not_answer_the_pin(monkeypatch: pytest.MonkeyPatch) -> None:
+    # neither the pin's image nor the one it was bumped from (Task 31: tests/unit/test_parity_bumps.py)
     monkeypatch.setitem(world.PINNED_IMAGE_IDS, VLLM.reference, "sha256:" + "f" * 64)
+    monkeypatch.setitem(world.BUMPED_IMAGE_IDS, VLLM.reference, "sha256:" + "e" * 64)
     built = world.build_world(cases.Case(scenario="spark", action="start", args=("qwen27b-abl", "vllm")))
 
     assert answer(built, "docker", "image", "inspect", VLLM.tag) is not None

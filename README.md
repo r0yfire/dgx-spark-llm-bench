@@ -9,7 +9,7 @@
 | [SGLang](https://github.com/sgl-project/sglang) (its Inkling build) | Inkling-2-Mini, with its DSpark draft head | Docker, behind `auth-proxy.py` (SGLang takes its key only on the command line) |
 | vLLM v0.33 ([blazux's Flash-Next recipe](https://github.com/blazux/qwen3.8-Flash-DGX)) | Qwen3.8-Flash-Next ModelOpt NVFP4 | Docker: an image built here from the recipe at a pinned commit, started by the recipe's own `serve.sh` |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) server (CUDA 13) | GGUF | Docker |
-| [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | GGUF mixture-of-experts models | native: `strata-poly` built from [our fork](https://github.com/r0yfire/PolyStrata/tree/spark-aarch64) (CyberTiel), the Strata engine's signed release (Qwen3.8-Flash-Next) |
+| [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | GGUF mixture-of-experts models | native: `strata-poly` built from upstream at a pinned commit (CyberTiel; the results used [our fork](https://github.com/r0yfire/PolyStrata/tree/spark-aarch64)), the Strata engine's signed release (Qwen3.8-Flash-Next) |
 | [Strata](https://github.com/Niko1221/Strata) v0.2.13 | DeepSeek-V4.1-Flash GGUF (ISTA-DASLab's GSQ-RCO sets), with the DSpark drafter | native: the release's checkout and its signed DeepSeek engine package (`strata-dsv41`) |
 | [TensorFold](https://github.com/ashhart/TensorFold) | MLX 4-bit checkpoints: Qwen3.8-27B with a DFlash2 drafter, Qwen3.8-Flash-Next with its MTP head | native release |
 | [veloGB10](https://github.com/sf-stav/veloGB10) | EXL3 checkpoints with their MTP head (GB10 only) | native release, behind `auth-proxy.py` from this repo (the engine has no API-key option) |
@@ -99,7 +99,7 @@ Quality, on the Cybench and Aider Polyglot subsets:
 
 ## What is pinned
 
-Everything spark-llm downloads is pinned, so a reinstall gets what was measured. The Bash tool pinned most of it already ([docs/security.md](docs/security.md#what-is-pinned) lists every pin). The package also pins what the Bash tool left floating, each to what the Spark held when it was read on 2026-12-06 (the model revisions from each folder's Hugging Face download metadata, the images from `docker image inspect`, the tools from their installed versions). The files named below are under `src/spark_llm/`.
+Everything spark-llm downloads is pinned, so a reinstall gets what was measured. The Bash tool pinned most of it already ([docs/security.md](docs/security.md#what-is-pinned) lists every pin). The package also pins what the Bash tool left floating, each to what the Spark held when it was read on 2026-12-06 (the model revisions from each folder's Hugging Face download metadata, the images from `docker image inspect`, the tools from their installed versions), but for the vLLM and llama.cpp images: those moved on 2026-12-21 to the image each tag named then, which serves the Qwen4 models. The files named below are under `src/spark_llm/`.
 
 | What | Where declared | Bash tool | Package pin |
 |---|---|---|---|
@@ -109,12 +109,14 @@ Everything spark-llm downloads is pinned, so a reinstall gets what was measured.
 | cybertiel-q8 on polystrata and llamacpp: the same repo (`*UD-Q8_K_XL.gguf`) | `models/20-cybertiel.toml` `revision` | repo head | `04b28a94b55965c0124c87c4096e141017116338` |
 | flashnext-abl on polystrata and llamacpp: `orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF` | `models/30-flashnext.toml` `revision` | repo head | `98eb3357afd966c25cadd082c7f830eafde7aa52` |
 | The 27B DFlash2 drafter: `DRAFTER_27B_REPO`'s default, `z-lab/Qwen3.8-27B-DFlash2` | `models/10-qwen27b.toml`, the setting's `revision` | repo head | `50307d4c4cde6860d4eee73e2547cd786fe8e8a4` |
-| `VLLM_IMAGE` (the tag `ghcr.io/aeon-7/aeon-vllm-ultimate:latest`) | `engines/vllm/engine.toml` default, `[image_tags]` | by tag | `ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677` |
-| `LLAMA_IMAGE` (the tag `ghcr.io/ggml-org/llama.cpp:server-cuda13`) | `engines/llamacpp/engine.toml` default, `[image_tags]` | by tag | `ghcr.io/ggml-org/llama.cpp@sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd` |
+| `VLLM_IMAGE` (the tag `ghcr.io/aeon-7/aeon-vllm-ultimate:latest`) | `engines/vllm/engine.toml` default, `[image_tags]` | by tag | `ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e` |
+| `LLAMA_IMAGE` (the tag `ghcr.io/ggml-org/llama.cpp:server-cuda13`) | `engines/llamacpp/engine.toml` default, `[image_tags]` | by tag | `ghcr.io/ggml-org/llama.cpp@sha256:f4b9556dc65799acd91910861741a37d40edc8bff6a386fd5805f5a814f9a772` |
 | Cybench's image (the tag `cybench/cybench:latest`, which its `run_task.sh` runs) | `benchmarks/cybench/benchmark.toml` `[images] agent`, `[image_tags]`; the setup rewrites `run_task.sh` to run the pin | by tag | `cybench/cybench@sha256:8a26be614f9d362ef7cdc61c26037884bee24af6c7ec62abf000462bb0623726` |
 | The Cybench checkout | `benchmarks/cybench/benchmark.toml` `[pins] commit` | default branch head | `ca483c6443f17a20ba7d6bac3d274859a1721e51` |
 | The Hugging Face CLI (`huggingface_hub[cli]`, in the state folder's venv) | `tools.toml` | latest | `2.4.0` |
 | ninja (in PolyStrata's venv) | `tools.toml` | latest | `1.13.2` |
+
+Some engines the Bash tool pinned moved past its pins too, each for its own reason. PolyStrata builds from upstream ([simplexai-labs/PolyStrata](https://github.com/simplexai-labs/PolyStrata)) at a pinned commit instead of our fork (`PS_REPO`, `PS_REF`): upstream serves Qwen4 and now carries the aarch64 fix the fork existed for. Its title is still v1.0.0's, "PolyStrata (r0yfire fork)", as printed messages keep the Bash tool's wording, and an existing checkout of the fork fetches the pinned commit through the fork's URL. TensorFold is release `1.4.7`, its latest, with CUDA fixes since `1.3.6` for Flash-Next's MTP prefill and drafts and for FP8 KV. veloGB10 is release `v0.8.6`, its latest, which loads EXL3 shards faster. Separately, its repository was renamed [sf-stav/VeloEngine](https://github.com/sf-stav/VeloEngine), so the pin had to move to the new name. blazux's recipe for `vllm-flash` is at `26370b8`, whose patch fixes a parser bug that could hide an answer already generated. [Moving from the Bash tool](docs/from-the-bash-tool.md#defaults-that-changed) lists what the Bash tool had. The results were measured with the Bash tool's pins.
 
 `cybertiel-q8` was never installed on the Spark, so it has no download metadata there. Its two builds are pinned to the revision the Spark holds for the same repo (the one `cybertiel` came from), after checking on the Hub that this revision has the Q8 file.
 
@@ -251,7 +253,7 @@ The served model names are `Qwen3.8-27B-Uncensored`, `Qwen3.8-27B`, `CyberTiel`,
 
 ## Settings
 
-All settings are environment variables with sensible defaults. Each keeps the name, default and check it had in the Bash tool, except two defaults: `VLLM_IMAGE` and `LLAMA_IMAGE` now name their images by digest ([Moving from the Bash tool](docs/from-the-bash-tool.md#defaults-that-changed)).
+All settings are environment variables with sensible defaults. Each keeps the name, default and check it had in the Bash tool, except five defaults: `VLLM_IMAGE` and `LLAMA_IMAGE` now name their images by digest, and `PS_REPO`, `PS_REF` and `TF_VERSION` moved with their engines ([Moving from the Bash tool](docs/from-the-bash-tool.md#defaults-that-changed)).
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -261,12 +263,12 @@ All settings are environment variables with sensible defaults. Each keeps the na
 | `CTX` | `262144` (DeepSeek-V4.1-Flash: `1048576`) | Context window. When set, every model gets it; DeepSeek-V4.1-Flash takes at most 1,048,576. |
 | `VLLM_GPU_UTIL` | `0.70` | vLLM memory share. Keep it at or below 0.8 on unified memory. |
 | `VLLM_SPEC` | `{"method":"mtp","num_speculative_tokens":4}` | vLLM's `--speculative-config`. `VLLM_SPEC=` (empty) turns speculative decoding off. |
-| `VLLM_IMAGE` | `ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:cc91c51559d66854718fd9a8db6423e605ba76fb338bb55902caccb62aa9c677` (the tag `ghcr.io/aeon-7/aeon-vllm-ultimate:latest`, pinned) | vLLM image built for the Spark |
-| `LLAMA_IMAGE` | `ghcr.io/ggml-org/llama.cpp@sha256:ef8785623dbd5c82eca35679592add50cbb70558b41652a4188835ced8722dfd` (the tag `ghcr.io/ggml-org/llama.cpp:server-cuda13`, pinned) | llama.cpp server image |
-| `PS_REPO` / `PS_REF` | our fork / a pinned commit | PolyStrata source to build (and, for Qwen3.8-Flash-Next, the release whose engine and drafter it installs) |
+| `VLLM_IMAGE` | `ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e` (the tag `ghcr.io/aeon-7/aeon-vllm-ultimate:latest`, pinned) | vLLM image built for the Spark |
+| `LLAMA_IMAGE` | `ghcr.io/ggml-org/llama.cpp@sha256:f4b9556dc65799acd91910861741a37d40edc8bff6a386fd5805f5a814f9a772` (the tag `ghcr.io/ggml-org/llama.cpp:server-cuda13`, pinned) | llama.cpp server image |
+| `PS_REPO` / `PS_REF` | upstream / a pinned commit (the results used our fork) | PolyStrata source to build (and, for Qwen3.8-Flash-Next, the release whose engine and drafter it installs) |
 | `PS_REFUSAL_PROJECTION` | `off` | `on`: PolyStrata's experimental refusal-direction projection on the stock Qwen3.8-Flash-Next (`flashnext` on `polystrata` only) |
 | `LLAMA_ABL_MTP` | `on` | llama.cpp drafts with OrcaRouter's MTP draft model (`flashnext-abl` on `llamacpp` only); `off`: no drafter |
-| `TF_VERSION` / `TF_SHA256` | `1.3.6` / that release's tarball hash | TensorFold release, and the SHA-256 its tarball must match. Another version needs its own `TF_SHA256`. |
+| `TF_VERSION` / `TF_SHA256` | `1.4.7` / that release's tarball hash (the results used `1.3.6`) | TensorFold release, and the SHA-256 its tarball must match. Another version needs its own `TF_SHA256`. |
 | `TF_PROMPT_CACHE_GIB` | – (Qwen3.8-Flash-Next: `8`) | TensorFold's prompt cache in GiB, which lets a conversation's next turn read only its new tokens; `0` turns it off. Unset: TensorFold's own default, except 8 GiB for Qwen3.8-Flash-Next (see [TensorFold](#tensorfold)). |
 | `VG_PREFIX_CACHE` | `on` | veloGB10's prefix cache (reuse of a conversation's prompt on its next turn); `off` is veloGB10's own default |
 | `VG_PORT` | `8001` | veloGB10's own port, on `127.0.0.1` only; `auth-proxy.py` serves `PORT` in front of it |

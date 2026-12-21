@@ -272,6 +272,13 @@ Both tier folders must exist: a missing one fails the gate. The Mac's own test r
   a tool's version) is a `pins` tolerance: it maps only that exact value, read from the declarations, back to the
   oracle's form (`compare.resolve_pin`), and the world answers the pinned form as it answers the oracle's
   (`world._downloads`, `world._pinned_images`, and the kits' images listed by both names).
+  A pin both have that the package moved (Task 31: an engine's version, its tarball's SHA-256, a commit, a repository)
+  is a `bump` pin: `{bump = "<SETTING>" or "<engine>:<pin>", oracle = "<the oracle's value, exactly>"}`, with `chars`
+  for a value's first characters. The comparator reads the declared value as the oracle's everywhere
+  (`compare.BumpPin`), and the package's side gets the oracle's scenario and world with the oracle's value read as the
+  declared one (`bumps.py`), in every case: such an entry takes no `actions` or `dry_run`. The unit tests run the
+  oracle at the declared values (`tests/unit/oracle_shell.py`); `tests/unit/test_parity_bumps.py` checks each pair.
+  An image pin moved since the Spark was recorded keeps the image ID its tag has there in `world.BUMPED_IMAGE_IDS`.
   A message the package words differently on purpose is an `output` tolerance: one side's whole line, exactly, read
   as the other side's (`compare._swap_line`; Task 27's `aider-model-settings-message`).
 - **The package's command line**: `Case.package_argv` maps each action to the design's `spark-llm` commands (global

@@ -6,6 +6,13 @@ followed by its own commands: the constants get their values exactly as the scri
 
 The oracle-comparison tests ask only about what the oracle knows (its MODELS rows, the engines its start_model wires,
 the variables its constants block reads), so a new engine folder or model file does not make them fail.
+
+The oracle runs here at the package's pins: each value the package moved and the oracle (v1.0.0) keeps (Task 31,
+differences.toml's `bump` pins: an engine's version, its tarball's SHA-256, a commit, a repository) is read as the
+package's, exactly, the way these tests give the oracle the images pinned by digest (Task 24). The package and the
+oracle then act on the same machine. The parity tier runs the oracle as it is and reads the package's values back
+(tests/parity/compare.py, bumps.py); tests/unit/test_parity_bumps.py checks each pair is the oracle's and the
+package's own.
 """
 
 import functools
@@ -20,6 +27,7 @@ from pathlib import Path
 
 from spark_llm.registry import Registry
 from spark_llm.schema import Build
+from tests.parity import bumps
 from tests.unit.test_allowlists import ORACLE_SCRIPT, oracle_function
 
 ORACLE = ORACLE_SCRIPT.parent
@@ -31,8 +39,14 @@ ARGS_MARKER = "# ---------------------------------------------------------------
 RECORD = "\x1e"
 
 
+@functools.cache
+def _at_package_pins() -> tuple[str, ...]:
+    return tuple(bumps.at_package_pins(ORACLE_SCRIPT.read_text()).splitlines())
+
+
 def oracle_lines() -> list[str]:
-    return ORACLE_SCRIPT.read_text().splitlines()
+    """The oracle's lines, at the package's pins (above)."""
+    return list(_at_package_pins())
 
 
 def definitions() -> str:

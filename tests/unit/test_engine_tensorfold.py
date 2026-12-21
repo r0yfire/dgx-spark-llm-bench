@@ -28,7 +28,9 @@ BUILDS = [build for build in registry().builds() if build.engine == "tensorfold"
 IDS = [build.model for build in BUILDS]
 DRAFTED = [build for build in BUILDS if "drafter" in build.options]
 EXTRA = "--a 'b c'  x*  \"*\""
-PIN = "7f9790480e0a0f4baef73eaf0a5168ffee6d0ddb0e8f11102908f7894d14eb32"  # TF_SHA256_1_3_6, spark-llm.sh 133
+# TF_VERSION's default and TF_SHA256_1_3_6 (spark-llm.sh 132-133), at the package's pins (Task 31; oracle_shell)
+VERSION = registry().setting("TF_VERSION").default
+PIN = registry().engines["tensorfold"].pins["tarball_sha256"]
 OTHER_SHA = "ab" * 32
 DRAFTER = "qwen27b-dflash2"
 CHUNK = "TF_FLASHNEXT_CHUNK_SOLO=8192"
@@ -81,7 +83,7 @@ def model_path(tmp_path: Path, build: Build) -> Path:
     return folder / build.include[0].split("/", 1)[0] if build.include and "/" in build.include[0] else folder
 
 
-def binary(tmp_path: Path, version: str = "1.3.6") -> Path:
+def binary(tmp_path: Path, version: str = VERSION) -> Path:
     return base(tmp_path) / "tensorfold" / f"tensorfold-{version}-linux-aarch64" / "bin" / "tensorfold-native"
 
 
@@ -101,7 +103,7 @@ def install(
     weights: bool = True,
     engine: bool = True,
     drafter: bool = True,
-    version: str = "1.3.6",
+    version: str = VERSION,
 ) -> None:
     """The build's weights (config.json at its model path), the release's binary and the DFlash2 drafter."""
     if weights:
@@ -210,7 +212,7 @@ INSTALL_ENVS = {
 }
 
 
-@pytest.mark.parametrize("installed", [None, "1.3.6", "1.3.7"], ids=["fresh", "installed", "installed-1.3.7"])
+@pytest.mark.parametrize("installed", [None, VERSION, "1.3.7"], ids=["fresh", "installed", "installed-1.3.7"])
 @pytest.mark.parametrize("env", list(INSTALL_ENVS))
 def test_other_version_needs_sha(env: str, installed: str | None, tmp_path: Path) -> None:
     # tf_install (849-869): nothing when the release is there; else curl and sha256sum must be, and the SHA-256 in
@@ -224,7 +226,7 @@ def test_other_version_needs_sha(env: str, installed: str | None, tmp_path: Path
     [oracle] = oracle_calls(["DRY=1; tf_install"], oracle_env(tmp_path, settings), prelude=PRELUDE)
 
     assert outcome(m, lambda: tensorfold.install(BUILDS[0])) == oracle
-    version = settings.get("TF_VERSION") or "1.3.6"
+    version = settings.get("TF_VERSION") or VERSION
     refused = installed != version and env in ("other-version", "other-version-upper-sha", "sha-short")
     assert (oracle[0] == 1) == refused
     if env == "other-version" and installed is None:
@@ -236,14 +238,14 @@ def test_other_version_needs_sha(env: str, installed: str | None, tmp_path: Path
 def test_the_dry_run_install_fetches_the_pinned_release(tmp_path: Path) -> None:
     m = home_machine(tmp_path, dry_run=True, which={"curl": "/usr/bin/curl", "sha256sum": "/usr/bin/sha256sum"})
     folder = base(tmp_path) / "tensorfold"
-    tarball = folder / "tensorfold-1.3.6-linux-aarch64.tar.gz"
+    tarball = folder / f"tensorfold-{VERSION}-linux-aarch64.tar.gz"
 
     engine(m).install(BUILDS[0])
 
-    assert m.console.texts("say") == ["Installing TensorFold 1.3.6 (native, CUDA kernels embedded)"]
+    assert m.console.texts("say") == [f"Installing TensorFold {VERSION} (native, CUDA kernels embedded)"]
     assert m.console.texts("info") == [
         f"+ mkdir -p {folder}",
-        f"+ curl -fsSL -o {tarball} https://github.com/ashhart/TensorFold/releases/download/v1.3.6/{tarball.name}",
+        f"+ curl -fsSL -o {tarball} https://github.com/ashhart/TensorFold/releases/download/v{VERSION}/{tarball.name}",
         f"+ check sha256 of {tarball} is {PIN}",
         f"+ tar -xzf {tarball} -C {folder}",
     ]
@@ -508,7 +510,7 @@ def test_the_build_from_the_model_file_drives_a_real_start(build: Build, tmp_pat
     assert argv[argv.index("serve") + 1] == str(model_path(tmp_path, build))
     assert ("--drafter" in argv) == (build in DRAFTED)
     meta = json.loads(m.files.read_text(base(tmp_path) / ".active.json"))
-    assert (meta["tf_version"], meta["tf_sha256"], meta["ctx"]) == ("1.3.6", PIN, "262144")
+    assert (meta["tf_version"], meta["tf_sha256"], meta["ctx"]) == (VERSION, PIN, "262144")
     assert meta["prompt_cache_gib"] == ("8" if build.model == "flashnext-abl" else "")
     assert m.files.read_text(base(tmp_path) / ".active") == f"{build.model} tensorfold 127.0.0.1\n"
     assert m.http.unused() == []

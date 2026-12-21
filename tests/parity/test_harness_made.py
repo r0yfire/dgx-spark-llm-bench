@@ -195,7 +195,7 @@ def test_the_harness_records_what_it_made(tmp_path: Path) -> None:
     tools = os.path.realpath(side.tools)
     assert links == {f"{tools}/{name}": world.system_tool(name) for name in harness.TOOLS}
     written = {*side.stubs.iterdir(), *(side.tools / name for name in harness.GUARDED)}
-    nodes = [e.path for e in scenarios.tree(case.scenario_spec()) if e.type == "stub"]
+    nodes = [e.path for e in scenarios.tree(harness.side_scenario(case, "package")) if e.type == "stub"]
     written |= {Path(side.resolve(path)) for path in nodes}
     assert set(files) == {os.path.realpath(path) for path in written}
     assert all(helpers.runnable(path, side.root) for path in written)

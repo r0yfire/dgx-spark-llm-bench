@@ -45,6 +45,12 @@ type State = Literal["current", "outdated", "held", "unknown"]
 KINDS: tuple[Kind, ...] = ("hf", "image", "git", "release", "pypi")
 HTTP_TIMEOUT_S = 30.0  # each request's deadline
 GIT_TIMEOUT_S = 60.0  # each `git ls-remote`, as `timeout -k 5 60` would end it
+# git follows a server's redirect by default (http.followRedirects=initial); with false it treats every redirect as an
+# error (git-config(1)), so a repository its server redirects is unknown (MOVED), as a release's is. GitHub's git
+# service answers a renamed repository's old URL itself, without a redirect, so a git pin on GitHub cannot see a
+# rename (docs/pins.md)
+GIT_LS_REMOTE = ("git", "-c", "http.followRedirects=false", "ls-remote")
+_GIT_REDIRECT = re.compile(r"The requested URL returned error: (30[1278])\b")  # libcurl's words, as git prints them
 OUTDATED = 1  # the exit status when a pin it follows is outdated
 UNKNOWN = 3  # when none is, but one could not be looked up (not 2: a usage error's, argparse's)
 
@@ -227,7 +233,7 @@ def _latest(pin: Pin, http: Http, cmd: Commands, env: Mapping[str, str], folder:
             return _git(pin, cmd, env, folder)
         case "release":
             url = f"{GITHUB_API}{_path(pin.source)}/releases/latest"
-            return _field(_json(http, url, "GitHub"), "tag_name", "GitHub")
+            return _field(_json(http, url, "GitHub", moved=MOVED), "tag_name", "GitHub")
         case "pypi":
             info = _json(http, f"{PYPI_API}{_path(pin.source)}/json", "PyPI").get("info")
             return _field(info if isinstance(info, dict) else {}, "version", "PyPI")
@@ -237,8 +243,17 @@ def _path(name: str) -> str:
     return urllib.parse.quote(name, safe="/")
 
 
-def _json(http: Http, url: str, who: str, *, key: str | None = None) -> dict[str, object]:
+# What a GitHub redirect means for a release pin: GitHub answers a renamed or transferred repository's API with a
+# redirect to /repositories/<id>/... (R30-11: sf-stav/veloGB10, now sf-stav/VeloEngine). No redirect is followed (the
+# Http port's rule); the pin moves to the new name in its file, where the downloads go too.
+MOVED = "the repository moved (renamed or transferred): move the pin to its new name (no redirect is followed)"
+_REDIRECTS = (301, 302, 307, 308)
+
+
+def _json(http: Http, url: str, who: str, *, key: str | None = None, moved: str = "") -> dict[str, object]:
     response = http.get(url, key=key, timeout=HTTP_TIMEOUT_S)
+    if moved and response.status in _REDIRECTS:
+        raise _Unknown(f"{who} answered {response.status}: {moved}")
     if response.status != 200 or response.incomplete:
         raise _Unknown(f"{who} answered {response.status}" if response.status else f"no answer from {who}")
     try:
@@ -327,13 +342,17 @@ def _anonymous_token(http: Http, challenge: str, path: str) -> str:
 
 def _git(pin: Pin, cmd: Commands, env: Mapping[str, str], folder: Path) -> str:
     """The commit the repo's HEAD, or the tag `track` names (peeled: an annotated tag's commit), points at now. git
-    runs in `folder`, outside any repository (lookup_env), so it reads no git configuration at all."""
+    runs in `folder`, outside any repository (lookup_env), so it reads no git configuration at all, and follows no
+    redirect (GIT_LS_REMOTE): a redirected repository is unknown, as moved. A GitHub rename does not show here:
+    GitHub's git service answers the old URL directly, without a redirect (docs/pins.md)."""
     if not pin.source.startswith("https://"):
         raise _Unknown("not a repository URL")
     patterns = [pin.track] if pin.track == "HEAD" else [pin.track, f"{pin.track}^{{}}"]
-    argv = ["git", "ls-remote", pin.source, *patterns]
+    argv = [*GIT_LS_REMOTE, pin.source, *patterns]
     found = cmd.query(argv, cwd=folder, env=lookup_env(env, folder=folder), timeout=GIT_TIMEOUT_S)
     if found.returncode != 0:
+        if redirect := _GIT_REDIRECT.search(found.stderr):
+            raise _Unknown(f"{urllib.parse.urlsplit(pin.source).hostname} answered {redirect.group(1)}: {MOVED}")
         raise _Unknown(f"git ls-remote failed (status {found.returncode})")
     refs = {}  # `<oid> TAB <ref>` lines: a ref's commit, and an annotated tag's as `<ref>^{}`
     for line in found.stdout.splitlines():

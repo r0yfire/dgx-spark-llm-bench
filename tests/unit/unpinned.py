@@ -2,7 +2,8 @@
 unit tests that compare the two: the parity comparator's `pins` tolerance (tests/parity/compare.py), with each revision
 and tool version its differences.toml entries name, read from the declarations, so the rest of the comparison stays
 exact. The images pinned by digest are compared another way: the oracle is given the pinned image (VLLM_IMAGE,
-LLAMA_IMAGE), its own way to pin one, and the image tests check what Cybench's pin changes directly."""
+LLAMA_IMAGE), its own way to pin one, and the image tests check what Cybench's pin changes directly. So are the pins
+the package moved (Task 31, `bump`): the oracle these tests run holds the package's (tests/unit/oracle_shell.py)."""
 
 from tests.parity import compare
 
@@ -10,7 +11,7 @@ PINS = tuple(
     pin
     for item in compare.differences()
     for spec in (item.get("tolerates") or {}).get("pins", [])
-    if not isinstance(pin := compare.resolve_pin(spec), compare.ImagePin)
+    if not isinstance(pin := compare.resolve_pin(spec), compare.ImagePin | compare.BumpPin)
 )
 
 

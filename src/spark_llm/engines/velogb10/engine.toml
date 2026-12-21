@@ -1,4 +1,5 @@
-# veloGB10 (sf-stav/veloGB10), the native release for the GB10 (sm_121), pinned by version AND by the tarball's SHA-256
+# veloGB10 (sf-stav/VeloEngine, renamed from sf-stav/veloGB10; its releases keep the veloGB10 name), the native
+# release for the GB10 (sm_121), pinned by version AND by the tarball's SHA-256
 # recorded here (the same value as the release's SHA256SUMS line; the release's own file is never what the download is
 # checked against). It has no API-key option, so it listens on 127.0.0.1:VG_PORT only and auth-proxy.py serves
 # BIND:PORT, refusing any request without the key.
@@ -11,10 +12,14 @@ auth = "proxy"
 max_ctx = 262144  # it serves Flash-Next up to its native 262,144 tokens (no YaRN)
 
 [pins]
-version = "v0.8.1"
+# v0.8.6 (Task 31; the results used the Bash tool's release, tests/parity/differences.toml, bumped-engines): the pin had
+# to move to the renamed repo (R30-11), and moved to its latest release, which loads EXL3 shards faster (v0.8.2) and is
+# the fixed build of the withdrawn v0.8.5; the Flash-Next EXL3 guide still launches it with the flags the engine passes.
+version = "v0.8.6"
 # The tarball is velogb10-<version>-gb10-sm121.tar.gz (the engine names it), from <releases>/<version>/.
-tarball_sha256 = "109a53c41e0d79e0b740bf0bb4efee074026275750fc9ba7c4f373c8c92d635b"
-releases = "https://github.com/sf-stav/veloGB10/releases/download"
+tarball_sha256 = "7f5ee83e1235256a460ae280fe4e332d887bb431ef91f003a02da2346ef8077e"
+# The repo's name now (R30-11): GitHub's API answers the old one with a redirect, which `pins check` does not follow.
+releases = "https://github.com/sf-stav/VeloEngine/releases/download"
 
 [paths]  # under the state folder
 folder = "velogb10"

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from tests.parity import materialize, trace, world
+from tests.parity import bumps, materialize, trace, world
 from tests.parity import scenario as scenarios
 from tests.parity.stubs import helpers
 from tests.parity.trace import HarnessError, Result
@@ -154,9 +154,23 @@ def _bin(side: materialize.Side, scenario: scenarios.Scenario) -> None:
     write_tools(side)
 
 
-def prepare(case: Case, root: Path, side_name: str, repo: Path) -> Prepared:
-    """Materialize the case's scenario under `root` for one side, compile its world, start its servers' dummies."""
+def side_scenario(case: Case, side_name: str) -> scenarios.Scenario:
+    """The machine `side_name` gets for `case`: the case's scenario, and on the package's side the same machine at the
+    pins the package moved from the oracle's (bumps.machine). A test that reads what a side was given reads this."""
     scenario = case.scenario_spec()
+    return bumps.machine(scenario) if side_name == "package" else scenario
+
+
+def side_world(case: Case, side_name: str) -> world.World:
+    """The world `side_name` gets for `case`: the case's, and on the package's side at its pins (bumps.answers)."""
+    found = world.build_world(case)
+    return bumps.answers(found) if side_name == "package" else found
+
+
+def prepare(case: Case, root: Path, side_name: str, repo: Path) -> Prepared:
+    """Materialize the side's machine (side_scenario) under `root`, compile its world (side_world), start its
+    servers' dummies."""
+    scenario = side_scenario(case, side_name)
     side = materialize.Side(root, case.home_name, repo)
     materialize.materialize(scenario, root, home_name=case.home_name, repo=repo)
     side.tmp.mkdir()
@@ -170,7 +184,7 @@ def prepare(case: Case, root: Path, side_name: str, repo: Path) -> Prepared:
     (root / "side.json").write_text(json.dumps({name: value for name, value in side.placeholders().items()}))
     (root / "stub.conf").write_text(_stub_conf(side, side_name, case))
     _bin(side, scenario)
-    world.compile_world(case, side)
+    world.compile_world(case, side, side_world(case, side_name))
     for server in scenario.servers:
         argv = [side.resolve(arg) for arg in server.argv]
         helpers.spawn_dummy(root, Path(side.resolve(server.pid_file)), server.token, argv)

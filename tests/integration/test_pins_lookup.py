@@ -10,8 +10,13 @@ commit and one that does not fails to connect.
 
 Nor does it read the caller's ~/.netrc (checkpoint 6 re-review): git's HTTP transport lets libcurl answer a 401 with the
 login a .netrc in $HOME names, so the lookup runs with HOME set to its own empty folder. A loopback server that answers
-every request with 401 records whether a login came."""
+every request with 401 records whether a login came.
 
+Nor does it follow a redirect (review of Task 31, M1): git follows a server's redirect by default
+(http.followRedirects=initial), so a moved repository was read wherever the server sent git. A loopback server that
+redirects every request records where git went."""
+
+import contextlib
 import os
 import socket
 import ssl
@@ -21,6 +26,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -137,33 +143,40 @@ class LoginServer:
     env: Mapping[str, str]
 
 
-@pytest.fixture
-def login_server(tmp_path: Path) -> Iterator[LoginServer]:
-    # https on 127.0.0.1 (pins check asks only https URLs), with a certificate made here for that address
+@contextlib.contextmanager
+def https_server(tmp_path: Path, handler: type[BaseHTTPRequestHandler]) -> Iterator[tuple[int, list[Any], Path]]:
+    """`handler` serving https on 127.0.0.1 (pins check asks only https URLs), with a certificate made here for that
+    address: its port, what its requests recorded (`server.seen`), and the certificate."""
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
                     "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(key), "-out", str(cert)],
                    capture_output=True, check=True, timeout=60)  # fmt: skip
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    seen: list[Any] = []
+    server.seen = seen  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1], seen, cert
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+@pytest.fixture
+def login_server(tmp_path: Path) -> Iterator[LoginServer]:
     home = tmp_path / "home"
     home.mkdir()
     netrc = home / ".netrc"
     netrc.write_text(f"machine 127.0.0.1 login {NETRC_LOGIN} password netrc-canary-password\n")
     netrc.chmod(0o600)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), AskForLogin)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    seen: list[str | None] = []
-    server.seen = seen  # type: ignore[attr-defined]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
+    with https_server(tmp_path, AskForLogin) as (port, seen, cert):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "GIT_SSL_CAINFO": str(cert)}
-        yield LoginServer(f"https://127.0.0.1:{server.server_address[1]}/org/repo.git", seen, env)
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=10)
+        yield LoginServer(f"https://127.0.0.1:{port}/org/repo.git", seen, env)
 
 
 def test_git_with_the_callers_home_sends_its_netrc_login(login_server: LoginServer, tmp_path: Path) -> None:
@@ -188,3 +201,56 @@ def test_pins_check_sends_no_netrc_login(login_server: LoginServer, tmp_path: Pa
     assert (status.state, status.latest, status.reason) == ("unknown", None, "git ls-remote failed (status 128)")
     assert login_server.seen and all(header is None for header in login_server.seen)
     assert list(folder.iterdir()) == []  # git left nothing there
+
+
+# ---------------------------------------------------------------- a repository that moved (review of Task 31, M1)
+
+
+class Moved(BaseHTTPRequestHandler):
+    """A git server whose repository moved: /org/old-name.git/... is redirected (301) to /org/new-name.git/..., which
+    answers 404. It records each request's path."""
+
+    def do_GET(self) -> None:
+        seen: list[str] = self.server.seen  # type: ignore[attr-defined]
+        seen.append(self.path)
+        if self.path.startswith("/org/old-name.git/"):
+            self.send_response(301)
+            self.send_header("Location", self.path.replace("/old-name.git/", "/new-name.git/", 1))
+        else:
+            self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:  # quiet
+        pass
+
+
+def test_git_follows_a_redirect_by_default(tmp_path: Path) -> None:
+    # the case M1 is about: git with no configuration asks the new location the server names
+    (tmp_path / "home").mkdir()
+    with https_server(tmp_path, Moved) as (port, seen, cert):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path / "home"),
+               "GIT_SSL_CAINFO": str(cert), **NO_USER_CONFIG}  # fmt: skip
+        done = subprocess.run(["git", "ls-remote", f"https://127.0.0.1:{port}/org/old-name.git", "HEAD"],
+                              cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)  # fmt: skip
+
+    assert done.returncode != 0
+    assert any(path.startswith("/org/new-name.git/") for path in seen), done.stderr
+
+
+def test_pins_check_follows_no_git_redirect_and_names_the_move(tmp_path: Path) -> None:
+    folder = tmp_path / "spark-llm-pins-x"
+    folder.mkdir()
+    (tmp_path / "home").mkdir()
+    with https_server(tmp_path, Moved) as (port, seen, cert):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path / "home"),
+               "GIT_SSL_CAINFO": str(cert)}  # fmt: skip
+        pin = pins.Pin("git", "o pins.ref", f"https://127.0.0.1:{port}/org/old-name.git", PINNED, "HEAD")
+        commands = SubprocessCommands(Environment.inherit(env))
+
+        [status] = pins.check([pin], FakeHttp(), commands, env, folder=folder)
+
+    assert (status.state, status.latest) == ("unknown", None)
+    assert status.reason == f"127.0.0.1 answered 301: {pins.MOVED}"
+    assert seen and all(path.startswith("/org/old-name.git/") for path in seen)  # never where it was sent
+    assert list(folder.iterdir()) == []
