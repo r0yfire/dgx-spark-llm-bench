@@ -556,7 +556,7 @@ def test_setting_defaults_match_oracle(registry: Registry) -> None:
             # the version `TF_SHA256_1_3_6` is for, at the package's pin (oracle_shell.oracle_lines)
             assert registry.setting("TF_VERSION").default == unset["TF_VERSION"]
             continue
-        if setting.name in tags:  # pinned by digest (Task 24): the image the oracle's default tag is on the Spark
+        if setting.name in tags:  # pinned by digest: what the oracle's default tag named on 2026-12-21 (Task 31)
             assert (unset[setting.name], empty[setting.name]) == (tags[setting.name], tags[setting.name])
             assert registry.image_tag(setting.default, {}) == tags[setting.name] != setting.default
             continue

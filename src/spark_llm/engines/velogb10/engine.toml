@@ -25,7 +25,7 @@ releases = "https://github.com/sf-stav/veloGB10/releases/download"
 renamed_to = "sf-stav/VeloEngine"
 
 [tracks]  # what `spark-llm pins check` follows: the release is held (it reports what upstream has, never "outdated")
-version = "held: v1.0.0 shares the state and finds its server by this release's path; v0.8.6 once it does not (R31-12)"
+version = "held: the Bash tool finds a running server by this release's path; v0.8.6 when the Bash tool no longer shares the state folder"
 
 [paths]  # under the state folder
 folder = "velogb10"

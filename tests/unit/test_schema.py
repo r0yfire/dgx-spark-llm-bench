@@ -298,10 +298,17 @@ def test_a_held_track_needs_a_reason_and_a_pin(tracks: dict[str, str], problem: 
          "no GitHub `releases`"),
         ({"version": "v1", "releases": RELEASES, "renamed_to": "new"}, "<owner>/<repo>"),
         ({"version": "v1", "releases": RELEASES, "renamed_to": "https://github.com/o/new"}, "<owner>/<repo>"),
+        *(({"version": "v1", "releases": RELEASES, "renamed_to": name}, "<owner>/<repo>")
+          for name in ("./new", "../new", "o/.", "o/..", "../..")),  # a part that is only dots names no repo
+        ({"version": "v1", "releases": RELEASES.replace("/o/r/", "/../r/"), "renamed_to": "o/new"},
+         "no GitHub `releases`"),  # nor in the URL
+        *(({"version": "v1", "releases": RELEASES, "renamed_to": name}, "is the name `releases` names (o/r)")
+          for name in ("o/r", "O/R")),  # GitHub's names ignore case: nothing was renamed
     ],
 )  # fmt: skip
 def test_renamed_to_is_the_new_name_of_the_github_repo_releases_names(pins: dict[str, str], problem: str) -> None:
-    # R30-11, R31-12: pins check reads a release under its repo's name now; the downloads keep `releases`
+    # R30-11, R31-12: pins check reads a release under its repo's name now; the downloads keep `releases` (review of
+    # fix round 3, N3: an unchanged name and a part of dots are refused)
     with pytest.raises(ValidationError, match=f"pins.renamed_to: .*{re.escape(problem)}"):
         EngineSpec.model_validate({**ENGINE, "pins": pins})
     assert EngineSpec.model_validate({**ENGINE, "pins": {"version": "v1", "releases": RELEASES, "renamed_to": "o/new"}})

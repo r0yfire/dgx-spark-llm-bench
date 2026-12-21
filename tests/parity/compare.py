@@ -454,6 +454,7 @@ def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]]
         return "\n".join(lines)
 
     tree: Tree = {}
+    read_from: dict[str, str] = {}  # each oracle path in `tree`: the package's path it was read from
     for path, change in result.tree.items():
         content = change.get("content")
         if isinstance(change.get("target"), str):
@@ -472,8 +473,9 @@ def _unpin(result: Result, pins: Sequence[Pin]) -> tuple[list[dict[str, object]]
                     continue
         key = str(_texts(path, bumped))
         if key in tree:
-            raise ParityMismatch(f"two of the package's tree paths read as one oracle path, {key}: nothing collapses")
-        tree[key] = change
+            raise ParityMismatch(f"two of the package's tree paths read as one oracle path, {key}: {read_from[key]} "
+                                 f"and {path} (nothing collapses)")  # fmt: skip
+        tree[key], read_from[key] = change, path
     return records, text(result.stdout), text(result.stderr), tree
 
 

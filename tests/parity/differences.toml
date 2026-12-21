@@ -574,19 +574,20 @@ pins = [{ setting = "DRAFTER_27B_REPO" }]
 id = "pinned-images"
 reason = """The Bash tool pulls and runs VLLM_IMAGE, LLAMA_IMAGE and Cybench's image by tag \
 (ghcr.io/aeon-7/aeon-vllm-ultimate:latest, ghcr.io/ggml-org/llama.cpp:server-cuda13, cybench/cybench:latest); the \
-package's defaults are the digests those tags are on the Spark (`docker image inspect`'s RepoDigests), so its pulls, \
-runs, image checks (`image <name>` when missing), .active.json's `image` and Cybench's run_task.sh (its \
-`image_name=`, which the setup now replaces: benchmarks/cybench/patch.py, pin_image, applied to a checkout the Bash \
-tool patched too) name `<repo>@sha256:<digest>`. Cleanup removes such an image by both names, `docker rmi \
-<repo>@sha256:<digest> <tag>`, quiet and its failure ignored as the oracle's `run -qq docker rmi <tag> || true`: \
-Docker removes an image only once no tag references it (`docker rmi` of the digest alone would only untag the \
-digest of an image the Bash tool pulled by its tag), and an image the package pulled by digest has no tag (Docker's \
-docs, `docker image rm`). VLLM_IMAGE or LLAMA_IMAGE set to anything else, the pinned reference included, is used as \
-given, as by the oracle, and cleanup removes it by that name alone (review of Task 24, F5). \
-Tolerated: on the package's side, in an install, a start, a cleanup or a Cybench setup only (whose dry run stops \
-before the patch and the pull, so it names no image), each exact pinned reference named where the oracle names its tag (argv, output lines, .active.json, run_task.sh; a run_task.sh change \
-that is then no change is dropped), and cleanup's `<reference> <tag>` where the oracle's is `<tag>`; another digest, \
-a stray argument, or a `docker rmi` of the reference alone (review of Task 24, F1), is reported."""
+package's defaults are digests (Cybench's the one its tag is on the Spark, `docker image inspect`'s RepoDigests; \
+VLLM_IMAGE's and LLAMA_IMAGE's the ones their tags named on 2026-12-21, which serve Qwen4), so its pulls, runs, image \
+checks (`image <name>` when missing), .active.json's `image` and Cybench's run_task.sh (its `image_name=`, which the \
+setup now replaces: benchmarks/cybench/patch.py, pin_image, applied to a checkout the Bash tool patched too) name \
+`<repo>@sha256:<digest>`. Cleanup removes such an image by both names, `docker rmi <repo>@sha256:<digest> <tag>`, \
+quiet and its failure ignored as the oracle's `run -qq docker rmi <tag> || true`: Docker removes an image only once no \
+tag references it (`docker rmi` of the digest alone would only untag the digest of an image the Bash tool pulled by \
+its tag), and an image the package pulled by digest has no tag (Docker's docs, `docker image rm`). VLLM_IMAGE or \
+LLAMA_IMAGE set to anything else, the pinned reference included, is used as given, as by the oracle, and cleanup \
+removes it by that name alone (review of Task 24, F5). Tolerated: on the package's side, in an install, a start, a \
+cleanup or a Cybench setup only (whose dry run stops before the patch and the pull, so it names no image), each exact \
+pinned reference named where the oracle names its tag (argv, output lines, .active.json, run_task.sh; a run_task.sh \
+change that is then no change is dropped), and cleanup's `<reference> <tag>` where the oracle's is `<tag>`; another \
+digest, a stray argument, or a `docker rmi` of the reference alone (review of Task 24, F1), is reported."""
 [difference.tolerates]
 side = "package"
 actions = ["install", "start", "cleanup", "cybench-setup"]
@@ -625,13 +626,13 @@ vendored strata-gguf-py/gguf/), the tokenizer export (strata_tokenizer.py) only 
 files for these builds' gpt2 BPE tokenizers, the drafter's pin (strata_control/drafting.py) is identical, and \
 strata-poly's expert profile (Engine::save_profile) keeps its format. A pack's stamp names no commit (ps_pack_want), \
 which is why each tool takes the other's, so a PS_REF bump checks this again \
-(tests/unit/test_engine_polystrata/test_install.py, DATA_CHECKED_AT). The PID file's marker (PS_MARK, the run \
-configs' `$PS_DATA/strata-`) is in it too, so each tool's stop finds a server either started. The checkout's name sorts where polystrata/ does among the state folder's names \
-(before polystrata-data/, by byte and with punctuation ignored), so cleanup's `du -sh "$BASE"/*` lists them in the \
-oracle's order. The comparator reads each path the package writes under polystrata-checkout as the oracle's under \
-polystrata, as a whole path (compare.Moved: never polystrata-data), and the package's machine is the oracle's with the \
-checkout there (bumps.py), in every case. tests/unit/test_engine_polystrata/test_install.py checks that the install \
-runs nothing in the oracle's checkout."""
+(tests/unit/test_engine_polystrata/test_install.py, DATA_CHECKED_AT). The PID file's marker (PS_MARK, the run configs' \
+`$PS_DATA/strata-`) is in it too, so each tool's stop finds a server either started. The checkout's name sorts where \
+polystrata/ does among the state folder's names (before polystrata-data/, by byte and with punctuation ignored), so \
+cleanup's `du -sh "$BASE"/*` lists them in the oracle's order. The comparator reads each path the package writes under \
+polystrata-checkout as the oracle's under polystrata, as a whole path (compare.Moved: never polystrata-data), and the \
+package's machine is the oracle's with the checkout there (bumps.py), in every case. \
+tests/unit/test_engine_polystrata/test_install.py checks that the install runs nothing in the oracle's checkout."""
 [difference.tolerates]
 side = "package"
 pins = [{ move = "polystrata:folder", oracle = "polystrata" }]
@@ -645,14 +646,14 @@ keeps its checkout in blazux/ (VF_DIR), which the package never writes: an insta
 otherwise check the Bash tool's checkout out at another commit, and the Bash tool's next start would run that commit's \
 serve.sh with its own image (R31-11). The image needs nothing here: each commit builds one of its own, tagged with the \
 commit's first 8 characters (bumped-engines). The cache layout, blazux-hf/ (VF_HF: the `local` snapshot and the fp8 \
-side layers), stays the one both use: each tool lays out or converts only what is not there yet, and `git diff \
-01731a1 26370b8 -- tools scripts profiles` is empty, so the converter (tools/fp8_convert.py) and the serve.sh that \
-reads the cache are the same at both commits; a recipe_ref bump checks this again \
-(tests/unit/test_engine_vllm_flash.py, CACHE_CHECKED_AT). The checkout's name sorts where blazux/ does among the state folder's names (before \
-blazux-hf/, by byte and with punctuation ignored), so cleanup's `du -sh "$BASE"/*` lists them in the oracle's order. \
-The comparator reads each path the package writes under blazux-checkout as the oracle's under blazux, as a whole path \
-(compare.Moved: never blazux-hf), and the package's machine is the oracle's with the checkout there (bumps.py), in \
-every case. tests/unit/test_engine_vllm_flash.py checks that the install runs nothing in the oracle's checkout."""
+side layers), stays the one both use: each tool lays out or converts only what is not there yet, and `git diff 01731a1 \
+26370b8 -- tools scripts profiles` is empty, so the converter (tools/fp8_convert.py) and the serve.sh that reads the \
+cache are the same at both commits; a recipe_ref bump checks this again (tests/unit/test_engine_vllm_flash.py, \
+CACHE_CHECKED_AT). The checkout's name sorts where blazux/ does among the state folder's names (before blazux-hf/, by \
+byte and with punctuation ignored), so cleanup's `du -sh "$BASE"/*` lists them in the oracle's order. The comparator \
+reads each path the package writes under blazux-checkout as the oracle's under blazux, as a whole path (compare.Moved: \
+never blazux-hf), and the package's machine is the oracle's with the checkout there (bumps.py), in every case. \
+tests/unit/test_engine_vllm_flash.py checks that the install runs nothing in the oracle's checkout."""
 [difference.tolerates]
 side = "package"
 pins = [{ move = "vllm-flash:recipe", oracle = "blazux" }]

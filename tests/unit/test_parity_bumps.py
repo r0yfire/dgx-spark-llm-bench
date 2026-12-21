@@ -284,15 +284,20 @@ def test_the_package_naming_the_oracles_own_folder_is_reported_not_read_as_its_o
 @pytest.mark.parametrize("same", [True, False], ids=["the same change", "another change"])
 def test_two_package_paths_read_as_one_fail_the_comparison(same: bool) -> None:
     # review of fix round 2, M3: two package tree paths read as one oracle path never collapse into one (here a
-    # package that wrote the oracle's version beside its own)
+    # package that wrote the oracle's version beside its own); the failure names the oracle path and both of the
+    # package's (review of fix round 3, N2)
     new, old = REGISTRY.setting("TF_VERSION").default, FACTS["TF_VERSION"]
     made = {"change": "created", "type": "file", "size": 1, "content": "y"}
     theirs = {f"{{BASE}}/tensorfold/tensorfold-{old}.tar.gz": made}
     ours = {f"{{BASE}}/tensorfold/tensorfold-{new}.tar.gz": made,
             f"{{BASE}}/tensorfold/tensorfold-{old}.tar.gz": made if same else {**made, "content": "z"}}  # fmt: skip
 
-    with pytest.raises(compare.ParityMismatch, match="read as one oracle path"):
+    with pytest.raises(compare.ParityMismatch, match="read as one oracle path") as failed:
         compare.compare(*results([], [], tree=(theirs, ours)), case=INSTALL)
+
+    said = str(failed.value)
+    assert said.count(f"{{BASE}}/tensorfold/tensorfold-{old}.tar.gz") == 2, said  # the key, and the package's own
+    assert f"{{BASE}}/tensorfold/tensorfold-{new}.tar.gz" in said, said
 
 
 # ---------------------------------------------------------------- the comparator

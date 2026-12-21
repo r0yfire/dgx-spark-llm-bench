@@ -4,7 +4,7 @@ Version 1.0.0 of this repository was two Bash scripts, `spark-llm.sh` and `aider
 
 ## What stays the same
 
-- The state folder (`SPARK_LLM_HOME`, default `~/spark-llm`), with every file name and format: the weights are not downloaded again, and results written by either tool read the same ([The state folder](files.md)). Two engines spark-llm builds at newer commits than the Bash tool, in checkouts of its own, so their first install downloads and builds again: PolyStrata's clones upstream into `polystrata-checkout/`, builds `strata-poly` (about 10 minutes) and installs the Strata engine there (the Bash tool's checkout is 2.7 GB on the Spark), and `vllm-flash`'s clones blazux's recipe into `blazux-checkout/` and builds its image from it. TensorFold `1.4.7` is a download too, unpacked beside the Bash tool's `1.3.6` in `tensorfold/`.
+- The state folder (`SPARK_LLM_HOME`, default `~/spark-llm`), with every file name and format: the weights are not downloaded again, and results written by either tool read the same ([The state folder](files.md)). Two engines spark-llm builds at newer commits than the Bash tool, in checkouts of its own, so their first install downloads and builds again: PolyStrata's clones upstream into `polystrata-checkout/`, builds `strata-poly` (about 10 minutes) and installs the Strata engine there (the Bash tool's checkout is 2.7 GB on the Spark), and `vllm-flash`'s clones blazux's recipe into `blazux-checkout/` and builds its image from it. TensorFold `1.4.7` is a download too, unpacked beside the Bash tool's `1.3.6` in `tensorfold/`, and so are the newer vLLM and llama.cpp images ([below](#defaults-that-changed)).
 - Every setting the README documents, with its name, default, check, message and exit status. Two defaults are pinned now, and three moved with the engines (below).
 - What is measured and how: `speedtest.py` and `auth-proxy.py` are the Bash tool's files, unchanged, run the same way, and the Cybench and Aider subsets, patches and settings are the same.
 - The containers, PID files and process markers each engine runs under, so a server either tool started can be reported and stopped by the other.
@@ -12,7 +12,7 @@ Version 1.0.0 of this repository was two Bash scripts, `spark-llm.sh` and `aider
 
 ## Defaults that changed
 
-The two images the Bash tool pulled by tag are pinned by digest now, to the image each tag was on the Spark:
+The two images the Bash tool pulled by tag are pinned by digest now, to the image each tag named on 2026-12-21 (newer than the ones the results were measured with, and serving Qwen4). spark-llm pulls them by digest when it installs a vLLM or llama.cpp build, so that first install downloads them again, and the images the Bash tool pulled by tag stay as they are:
 
 | Setting | Default in the Bash tool | Purpose |
 |---|---|---|

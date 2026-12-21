@@ -7,9 +7,8 @@ a folder named by its version, a checkout at a commit, a build stamped with it, 
 package's has at the package's. So the package's side gets the case's scenario and world with each bumped value the
 oracle has read as the package's, exactly (the values differences.toml writes, never a pattern), in every path,
 content, link target, image and container name, server, answer and HTTP answer. A folder the package keeps elsewhere
-than the oracle (a move: PolyStrata's and blazux's checkouts, R31-11) is read the same way, as a
-whole path, before the bumps. The machine's environment is left as it is: a setting the user set is used as given by
-both.
+than the oracle (a move: PolyStrata's and blazux's checkouts, R31-11) is read the same way, as a whole path, before
+the bumps. The machine's environment is left as it is: a setting the user set is used as given by both.
 """
 
 from collections.abc import Sequence

@@ -1,9 +1,12 @@
-"""Every download is pinned (design, Pins and updates): what floated in the Bash tool is pinned to what is on the Spark.
+"""Every download is pinned (design, Pins and updates): what floated in the Bash tool is pinned to what is on the Spark,
+but for the vLLM and llama.cpp images, pinned to what their tags named on 2026-12-21.
 
 Read on the Spark on 2026-12-06 (Task 24), read-only under the benchmark lock: each model folder's Hugging Face
 download metadata (`<folder>/.cache/huggingface/download/**/*.metadata`, whose first line is the commit every file came
 from; every file of a folder agreed), the Cybench checkout's `git rev-parse HEAD`, `docker image inspect`'s RepoDigests
-of the images the Bash tool pulls by tag, and the installed Hugging Face CLI's and ninja's versions.
+of Cybench's image, which the Bash tool pulls by tag, and the installed Hugging Face CLI's and ninja's versions. The
+vLLM and llama.cpp images' digests were read from the registry on 2026-12-21 (Task 31: the images their tags named
+then, which serve Qwen4).
 """
 
 import dataclasses
@@ -123,7 +126,8 @@ def recorded_id_tags() -> set[str]:
 
 def image_id_gaps(reg: Registry, ids: Mapping[str, str], recorded: set[str]) -> list[str]:
     """Where tests/parity/world.py's PINNED_IMAGE_IDS and the image pins disagree: a pin whose tag the recorded Spark
-    answers needs the image ID its digest had (read on the Spark), and an ID names a declared pin."""
+    answers needs the image ID its digest has (read on the Spark, or for the vLLM and llama.cpp images from the
+    registry on 2026-12-21), and an ID names a declared pin."""
     pinned = {pin.reference for pin in reg.image_pins() if pin.tag in recorded}
     return [f"{ref}: pinned, its image ID not read (PINNED_IMAGE_IDS)" for ref in sorted(pinned - set(ids))] + [
         f"{ref}: in PINNED_IMAGE_IDS, not a pin whose tag the recording answers" for ref in sorted(set(ids) - pinned)

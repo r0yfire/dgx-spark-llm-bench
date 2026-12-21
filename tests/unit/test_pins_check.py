@@ -6,6 +6,7 @@ behind its anonymous token, `git ls-remote`, GitHub's latest release, PyPI's JSO
 
 import dataclasses
 import json
+import re
 import secrets
 import tomllib
 import urllib.parse
@@ -351,6 +352,18 @@ PS_FIXES = ["flashnext:polystrata", "flashnext:llamacpp"]
 HELD_MODEL_PINS = STRATA_FIXES + PS_FIXES
 
 
+# What only the maintainers can resolve: a ruling (R31-12), a review's finding or a task (review of fix round 3, N1)
+INTERNAL_ID = re.compile(r"\bR\d+-\d+\b|\breview\b|\bcheckpoint \d|\bTask \d|\b[FIMN]\d\b")
+
+
+def test_a_held_reason_names_no_internal_id() -> None:
+    # pins check prints each held pin's reason (docs/pins.md), so it says why in plain words
+    reasons = {pin.name: pin.held for pin in every_pin() if pin.held}
+
+    assert reasons and {name: reason for name, reason in reasons.items() if INTERNAL_ID.search(reason)} == {}
+    assert INTERNAL_ID.search("held: why (R31-12)") and INTERNAL_ID.search("as the review of Task 25 found (F3)")
+
+
 def test_the_held_pins_are_the_ones_the_files_say_must_not_move() -> None:
     # Strata's release (the last that runs DeepSeek-V4.1-Flash) and the seven model revisions it fixes (review of Task
     # 25, F3), the CUDA wheels PolyStrata's setup.py names at PS_REF, and vllm-flash's base image, which the recipe's
@@ -373,7 +386,7 @@ def test_the_held_pins_are_the_ones_the_files_say_must_not_move() -> None:
         "polystrata pins.cuda_wheels nvidia-cuda-runtime": wheels.removeprefix("held: "),
         "velogb10 pins.version": velo.removeprefix("held: "),
     }
-    assert "v1.0.0" in velo and "v0.8.6" in velo and "R31-12" in velo
+    assert "the Bash tool" in velo and "v0.8.6" in velo
     assert "DeepSeek" in strata and "PS_REF" in wheels and "recipe_ref" in base and "Dockerfile" in base
     assert "Strata v0.2.13" in fixed and "PS_REF" in ps_fixed and "setup.py" in ps_fixed
     for build in (reg.resolve("deepseek41", "strata"), reg.resolve("deepseek41-abl", "strata")):

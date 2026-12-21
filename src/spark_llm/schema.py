@@ -90,9 +90,11 @@ HELD = "held: "
 COMMIT_KEY_ENDS = ("ref", "commit")
 # A model file a build fetches from another repo (Strata's file_sources): `<repo>@<commit>`.
 HF_FILE_SOURCE = re.compile(r"(?P<repo>[\w.-]+/[\w.-]+)@(?P<revision>[0-9a-f]{40})")
+# A GitHub owner or repo name: letters, digits, `_`, `.` and `-`, never `.` or `..` (or any run of dots only)
+_GITHUB_NAME = r"(?!\.+(?:/|\Z))[\w.-]+"
 # A GitHub `releases` URL, and the repository it names: what pins check asks GitHub's API about (pins._releases).
-GITHUB_RELEASES = re.compile(r"https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/releases/download/?")
-GITHUB_REPO = re.compile(r"[\w.-]+/[\w.-]+")
+GITHUB_RELEASES = re.compile(rf"https://github\.com/(?P<repo>{_GITHUB_NAME}/{_GITHUB_NAME})/releases/download/?")
+GITHUB_REPO = re.compile(rf"{_GITHUB_NAME}/{_GITHUB_NAME}")
 
 
 def pinned_images(images: Mapping[str, str], env: list[EnvSetting]) -> dict[str, str]:
@@ -117,14 +119,19 @@ def check_renamed(pins: Mapping[str, str]) -> None:
     """`renamed_to`: the GitHub repository a `releases` URL names, under its name now (`<owner>/<repo>`). pins check
     asks GitHub's API about the release there, since GitHub answers the old name with a redirect it does not follow
     (R30-11); the downloads keep `releases`, which GitHub redirects to the new name (veloGB10 keeps the Bash tool's
-    URL: R31-12)."""
+    URL: R31-12). Never the name `releases` already has, in any case: that would say nothing was renamed."""
     if "renamed_to" not in pins:
         return
-    if GITHUB_RELEASES.fullmatch(pins.get("releases", "")) is None:
+    match = GITHUB_RELEASES.fullmatch(pins.get("releases", ""))
+    if match is None:
         raise ValueError("pins.renamed_to: the new name of the repo a GitHub `releases` URL names, and there is no "
                          "GitHub `releases` here")  # fmt: skip
-    if GITHUB_REPO.fullmatch(pins["renamed_to"]) is None:
-        raise ValueError(f"pins.renamed_to: {pins['renamed_to']!r} is not <owner>/<repo>")
+    renamed = pins["renamed_to"]
+    if GITHUB_REPO.fullmatch(renamed) is None:
+        raise ValueError(f"pins.renamed_to: {renamed!r} is not <owner>/<repo>")
+    if renamed.casefold() == match["repo"].casefold():  # GitHub's names ignore case
+        raise ValueError(f"pins.renamed_to: {renamed!r} is the name `releases` names ({match['repo']}): nothing was "
+                         "renamed")  # fmt: skip
 
 
 def pin_keys(images: Mapping[str, str], pins: Mapping[str, str], env: list[EnvSetting]) -> list[str]:
