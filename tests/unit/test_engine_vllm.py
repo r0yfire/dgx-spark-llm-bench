@@ -236,7 +236,8 @@ def test_dry_run_start_is_the_oracles(build: Build, installed: bool, env: dict[s
     assert rendered(m.console.lines) == oracle
     assert ("/vllm-config/" in oracle) == (installed and build.model == "qwen27b")  # the fix, mounted, not written
     assert not m.files.exists(tmp_path / "spark-llm" / "vllm-config")
-    assert not m.files.exists(tmp_path / "spark-llm" / ".api_key")  # a dry run never reads (or makes) the key
+    # a dry run never makes the key, and reads it only for a build with container_env (none here: its own tests)
+    assert not m.files.exists(tmp_path / "spark-llm" / ".api_key")
     assert m.commands.unused() == []
 
 
@@ -628,12 +629,16 @@ def test_container_env_goes_after_the_engines_own_variables_in_order(tmp_path: P
 
 ENGINE_SETS = ["VLLM_API_KEY", "PYTHONPATH", "TORCH_CUDA_ARCH_LIST", "CUTE_DSL_ARCH", "VLLM_USE_FLASHINFER_SAMPLER",
                "VLLM_ENABLE_CUDA_COMPATIBILITY"]  # fmt: skip
+# Every form the screen refuses (docs/engines/vllm.md lists them), each once at least, in any case
 CREDENTIALS = ["HF_TOKEN", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "GITHUB_TOKEN", "AUTHORIZATION",
-               "BEARER", "PASSPHRASE", "AUTHKEY", "DB_PWD", "COOKIE", "GH_PAT", "hf_token"]  # fmt: skip
+               "BEARER", "PASSPHRASE", "AUTHKEY", "DB_PWD", "COOKIE", "GH_PAT", "hf_token", "GITHUBTOKEN", "AUTHTOKEN",
+               "HFTOKEN", "TOKEN_FILE", "MY_SECRETS", "PASSWD", "GCP_CREDENTIALS", "OPENAIAPIKEY", "AUTH_KEY",
+               "ACCESSKEY", "PRIVATE_KEYS", "KEY", "SSH_KEYS", "SESSION_COOKIES", "PAT"]  # fmt: skip
 # Names the screen lets through (a list of words, not a guarantee: docs/engines/vllm.md): a credential word only as a
-# part of another word, or none
-NOT_CREDENTIALS = ["TOKENIZERS_PARALLELISM", "KEYBOARD_LAYOUT", "MONKEY", "LD_LIBRARY_PATH", "AEON_DRAFT_LMHEAD_FP8",
-                   "AEON_PLE_FILE_DIR"]  # fmt: skip
+# part of another word (a count of tokens among them: vLLM's tuning knobs), or none
+NOT_CREDENTIALS = ["TOKENIZERS_PARALLELISM", "VLLM_MAX_TOKENS_PER_EXPERT_FP4_MOE", "VLLM_MAX_TOKENIZE_TOKENS",
+                   "MAX_TOKENS", "NUM_TOKENS", "KEYBOARD_LAYOUT", "MONKEY", "ACCESS_KEYBOARD", "PATH_PREFIX",
+                   "LD_LIBRARY_PATH", "AEON_DRAFT_LMHEAD_FP8", "AEON_PLE_FILE_DIR"]  # fmt: skip
 NOT_NAMES = ["1ST", "A-B", "A B", "A=B"]
 
 
@@ -697,6 +702,24 @@ def test_a_container_variable_holding_the_key_is_refused_before_anything_runs(ac
         getattr(Lifecycle(m.ctx, app.engines(m.ctx), lock=lock), action.removeprefix("dry-"))("qwen4", "vllm")
 
     assert str(raised.value) == HOLDING_REFUSAL
+    assert (m.commands.calls, m.console.lines, lock.taken) == ([], [], 0)
+
+
+@pytest.mark.parametrize("action", ["start", "dry-start"])
+def test_a_key_file_that_is_not_utf8_ends_the_start_in_one_line(action: str, tmp_path: Path) -> None:
+    # Re-review of Task 32 round 3, N-b: the container_env check reads the key file first, in a dry run too
+    m, _, _ = real_start_machine(tmp_path, "qwen4", config=NVIDIA_CONFIG)
+    object.__setattr__(m.ctx.settings, "dry_run", action.startswith("dry"))
+    with_container_env(m, tmp_path / "copy", '{ AEON_PLE_FILE_DIR = "" }')
+    key_file = tmp_path / "spark-llm" / ".api_key"
+    m.files.remove(key_file)
+    m.files.add_file(key_file, b"sk-local-\xff\n", mode=0o600)
+    lock = Lock()
+
+    with pytest.raises(SparkLlmError) as raised:
+        getattr(Lifecycle(m.ctx, app.engines(m.ctx), lock=lock), action.removeprefix("dry-"))("qwen4", "vllm")
+
+    assert str(raised.value) == f"the API key file {key_file} is not UTF-8 text"
     assert (m.commands.calls, m.console.lines, lock.taken) == ([], [], 0)
 
 

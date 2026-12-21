@@ -35,12 +35,17 @@ GB10_ENV = [
 ENGINE_SETS = (vllm.KEY_VARIABLE, "PYTHONPATH", *(word.split("=", 1)[0] for word in GB10_ENV[1::2]))
 VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # A name for a credential, which container_env refuses: its value would be on docker's command line. A heuristic, a list
-# of words, and no guarantee (docs/engines/vllm.md): some refused anywhere in a name (SECRET, PASSWORD or PASSWD,
-# PASSPHRASE, CREDENTIAL, AUTHORIZATION, BEARER, AUTHKEY), the rest only as a whole word between underscores or the
-# name's ends (TOKEN, KEY, APIKEY, PWD, COOKIE, PAT). So TOKENIZERS_PARALLELISM and KEYBOARD_LAYOUT pass.
+# of words, and no guarantee (docs/engines/vllm.md lists every form, in any case):
+# - anywhere in a name: SECRET, PASSWORD, PASSWD, PASSPHRASE, CREDENTIAL, AUTHORIZATION, BEARER;
+# - TOKEN that ends a word (HF_TOKEN, GITHUBTOKEN, TOKEN_FILE), but not TOKENS or TOKENIZER (vLLM's token counts and
+#   TOKENIZERS_PARALLELISM pass);
+# - AUTHKEY, APIKEY, ACCESSKEY and PRIVATEKEY, with an underscore before KEY or not, and KEYS, ending a word
+#   (OPENAIAPIKEY, AWS_ACCESS_KEY_ID);
+# - a whole word between underscores or the name's ends: KEY, KEYS, PWD, COOKIE, COOKIES, PAT (KEYBOARD_LAYOUT passes).
 CREDENTIAL = re.compile(
-    r"SECRET|PASSW(?:OR)?D|PASSPHRASE|CREDENTIAL|AUTHORIZATION|BEARER|AUTH_?KEY"
-    r"|(?:^|_)(?:TOKENS?|(?:API_?|ACCESS_?|PRIVATE_?)?KEYS?|PWD|COOKIES?|PAT)(?:$|_)",
+    r"SECRET|PASSW(?:OR)?D|PASSPHRASE|CREDENTIAL|AUTHORIZATION|BEARER"
+    r"|TOKEN(?:$|_)|(?:AUTH|API|ACCESS|PRIVATE)_?KEYS?(?:$|_)"
+    r"|(?:^|_)(?:KEYS?|PWD|COOKIES?|PAT)(?:$|_)",
     re.IGNORECASE,
 )
 NO_DRAFTER = (

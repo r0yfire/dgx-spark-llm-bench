@@ -735,7 +735,12 @@ build names them, which every oracle build does; the pack's --model is the folde
 set's own for the oracle's (their shards are at its top); and a file is fetched by curl when it is above \
 huggingface_hub's 50 GB plain-HTTP limit, where the oracle names the Engram, the one file of theirs above it. 1214's \
 folders (models/deepseek41-1214/) are outside the folder of the oracle's sets (models/deepseek41/), whose glob for \
-links and sizes (st_fetch, st_need_gb) therefore finds none of its files."""
+links and sizes (st_fetch, st_need_gb) therefore finds none of its files. Nor does the link to a file another set \
+holds (st_fetch, 634), now read from the link's own folder (review of Task 32 round 2, M1): for a name with no folder \
+in it, the oracle's shards 1-3, it is the oracle's `../<set>/<name>` byte for byte, and the one name of theirs in a \
+folder, the shared UD-Q8_K_XL/ shard, is in no set's folder in any case (kits.toml), so no case links it. There the \
+oracle's link would dangle, as it would for 1214's IQ2_XXS/ shards. The start's record names a set's last shard \
+by its number (round 2's N3): shard4_sha256, the oracle's key, for their sets of four."""
 [difference.tolerates]
 side = "package"
 pins = [

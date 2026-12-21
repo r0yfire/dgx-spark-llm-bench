@@ -35,7 +35,17 @@ class ApiKey:
     def read(self) -> str:
         """The key (api_key): made first when there is none, then the file's text up to its first white space."""
         self.ensure()
-        return _WHITE_SPACE.split(self._ctx.files.read_text(self._ctx.paths.key_file), maxsplit=1)[0]
+        return self._key_text()
+
+    def _key_text(self) -> str:
+        """The key file's text up to its first white space (api_key's cut). A file that is not UTF-8 text is refused in
+        one line that names the file, never its bytes: bash reads any bytes, the package reads the key as text."""
+        key_file = self._ctx.paths.key_file
+        try:
+            text = self._ctx.files.read_text(key_file)
+        except UnicodeDecodeError:
+            raise SparkLlmError(f"the API key file {key_file} is not UTF-8 text") from None
+        return _WHITE_SPACE.split(text, maxsplit=1)[0]
 
     def existing(self) -> str | None:
         """The key when the key file holds one, else None: read, never made, in a dry run too (container_env checks its
@@ -43,7 +53,7 @@ class ApiKey:
         files, key_file = self._ctx.files, self._ctx.paths.key_file
         if not files.is_file(key_file) or not has_content(files, key_file):
             return None
-        return _WHITE_SPACE.split(files.read_text(key_file), maxsplit=1)[0] or None
+        return self._key_text() or None
 
     def env(self, name: str) -> dict[str, str]:
         """`{name: key}` for a server's environment; `{}` under --dry-run, where the key is never read (a launch

@@ -41,6 +41,7 @@ from tests.unit.test_engine_strata.helpers import (
     st_exe,
     st_py,
     st_src,
+    vouch,
 )
 
 [BUILD] = ADDED
@@ -153,6 +154,43 @@ def test_a_real_install_fetches_the_set_and_packs_all_seven_shards(tmp_path: Pat
     assert m.files.is_file(model_dir(tmp_path, BUILD) / "IQ2_XXS" / ".spark-llm-verified")
 
 
+def test_a_set_moved_aside_is_linked_from_and_the_install_completes(tmp_path: Path) -> None:
+    # Review of Task 32 round 2, M1: the set moved aside (atomic-iq2xxs.old, a backup or to force a clean install)
+    # still holds the seven shards, hashed. The install links each from there instead of downloading it again, and the
+    # link, in the set's IQ2_XXS/, must lead from that folder: `../../atomic-iq2xxs.old/IQ2_XXS/<shard>`. As the
+    # oracle's `../<set>/<name>` it would dangle, and every install would fail with "missing" until the old set went.
+    m = home_machine(tmp_path, {"PATH": "/usr/bin"})
+    installed(m, tmp_path, BUILD, without=("set", "pack"))
+    folder, old = model_dir(tmp_path, BUILD), model_dir(tmp_path, BUILD).with_name("atomic-iq2xxs.old")
+    for sha, size, name in pinned(BUILD):
+        put_sized(m, old / name, size, disk=False)
+        vouch(m, old / name, sha, size, disk=False)
+    scripted(m, tmp_path)
+    for _, _, name in pinned(BUILD):
+        link, points = folder / name, Path("../..") / old.name / name
+
+        def linked(link: Path = link, points: Path = points) -> None:
+            m.files.add_symlink(link, points)
+
+        m.commands.run_returns(["ln", "-s", str(points), str(link)], 0, effect=linked)
+    strata = engine(m)
+
+    assert strata.need_gb(BUILD) == 5  # the shards are found in the old folder (its glob), so only the pack is new
+    strata.install(BUILD)
+
+    runs = [run.argv for run in m.commands.runs]
+    assert [argv for argv in runs if argv[0] == "ln"] == [
+        ["ln", "-s", f"../../atomic-iq2xxs.old/{name}", str(folder / name)] for _, _, name in pinned(BUILD)
+    ]
+    assert not any(argv[1:2] == ["download"] and argv[3].startswith("IQ2_XXS/") for argv in runs)
+    assert not any(argv[0] == "curl" for argv in runs)
+    for _, _, name in pinned(BUILD):
+        assert m.files.resolve(folder / name) == old / name
+    assert strata.missing(BUILD) == [] and m.files.read_text(
+        pack_dir(tmp_path, BUILD) / ".spark-llm-pack"
+    ) == pack_want(BUILD)
+
+
 def test_a_dry_run_install_shows_the_pack_command(tmp_path: Path) -> None:
     m = home_machine(tmp_path, dry_run=True)
     installed(m, tmp_path, BUILD, without=("set", "shared", "pack"))
@@ -187,6 +225,23 @@ def test_the_run_config_is_written_for_the_1214_set(tmp_path: Path) -> None:
     assert strata.missing(BUILD) == [] and strata.context(BUILD) == "1048576"
     m.commands.answer(["git", "-C", str(st_src(tmp_path)), "rev-parse", "HEAD"], f"{st_ref()}\n")
     assert strata.run_config(BUILD, Prepared("1048576"), launch=None)["gguf"] == SHARD.format(1)  # type: ignore[arg-type]
+
+
+def test_the_run_record_names_the_last_shard_by_its_number(tmp_path: Path) -> None:
+    # The oracle records a 1017 set's last file as shard4_sha256, shard 4 of its four (write_active, spark-llm.sh 1587),
+    # and the 1017 builds keep that key (test_state.py compares their records with the oracle's). 1214's last file is
+    # shard 7 of seven, so its record says shard7_sha256 (review of Task 32 round 2, N3), with no shard4_sha256.
+    m = home_machine(tmp_path)
+    installed(m, tmp_path, BUILD)
+    m.commands.answer(["git", "-C", str(st_src(tmp_path)), "rev-parse", "HEAD"], f"{st_ref()}\n", repeat=True)
+    strata = engine(m)
+
+    record = strata.run_config(BUILD, Prepared("1048576"), launch=None)  # type: ignore[arg-type]
+    old = strata.run_config(BUILDS[0], Prepared("1048576"), launch=None)  # type: ignore[arg-type]
+
+    assert record["shard7_sha256"] == HUB[SHARD.format(7)][0] and "shard4_sha256" not in record
+    assert list(record) == [key.replace("shard4", "shard7") for key in old]  # the same fields, in the same order
+    assert old["shard4_sha256"] == pinned(BUILDS[0])[-1][0]
 
 
 @pytest.mark.parametrize("hook", ["need_gb", "install"])

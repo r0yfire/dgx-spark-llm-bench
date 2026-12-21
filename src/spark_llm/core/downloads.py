@@ -17,7 +17,7 @@ callers, which read them from the declarations."""
 import re
 import string
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from spark_llm.core.containers import Containers
 from spark_llm.core.context import Ctx
@@ -49,6 +49,17 @@ def split_source(source: str) -> tuple[str, str]:
     engine (engines/strata) is the only user; the plan keeps it here with the other download pieces."""
     repo, _, revision = source.partition("@")
     return repo, revision if "@" in source else source
+
+
+def sibling_link(sibling: Path, name: str) -> str:
+    """The text of the link link_or_fetch makes at `<model_dir>/<name>` to the same file in `sibling`, a folder beside
+    `model_dir`: read from the link's own folder, so one `../` per folder of `name`, then `<sibling>/<name>`. For a
+    name with no folder in it, that is the oracle's `../<sibling>/<name>` (st_fetch, spark-llm.sh 634), byte for byte.
+    The oracle writes that form for every name, which dangles for one in a subfolder (1214's `IQ2_XXS/<shard>`, which
+    a set moved aside or a second set may hold: review of Task 32 round 2, M1); no case of v1.0.0 links one
+    (differences.toml, builds-added-since-v1)."""
+    up = "../" * len(PurePosixPath(name).parts)
+    return f"{up}{sibling.name}/{name}"
 
 
 def make_dirs(ctx: Ctx) -> None:
@@ -299,7 +310,8 @@ class Downloads:
         whose file is gone is removed first (`run rm -f`). The file's folder is made (not under dry run). Then, from
         `siblings` (the caller's glob of the folders that may hold it, `model_dir` among them or not), the first one
         that is not `model_dir`, whose `<name>` is not itself a link and that the cache vouches for, is linked to
-        (`run ln -s ../<sibling>/<name> <model_dir>/<name>`) instead of a second download. Otherwise it is fetched
+        (`run ln -s <sibling_link> <model_dir>/<name>`: the oracle's `../<sibling>/<name>` for a name with no folder
+        in it) instead of a second download. Otherwise it is fetched
         from `source` (`repo@revision`): with `resume`, by curl from the Hub's resolve URL (fetch with resume: a
         file above huggingface_hub's 50 GB plain-HTTP limit), else by `hf download <repo> <name> --revision
         <revision> --local-dir <model_dir>` (Strata's st_fetch). Its one caller is the strata engine's install
@@ -317,12 +329,7 @@ class Downloads:
                 continue
             if self.verified(sibling, name, sha256, size):
                 ctx.console.say(f"Linking {name} from {sibling.name} (the same file)")
-                # Known limit, kept as the oracle's st_fetch has it (spark-llm.sh 631-635): the link is relative to
-                # <model_dir>, right only for a `name` with no folder in it. For one in a subfolder (the 1214 set's
-                # `IQ2_XXS/<shard>`) it would need one `../` more per folder, and dangles as written. No build links
-                # such a file today (deepseek41-1214 has one set); a second 1214 set that shares its shards needs this
-                # fixed first (docs/engines/strata.md).
-                ctx.cmd.run(["ln", "-s", f"../{sibling.name}/{name}", str(target)])
+                ctx.cmd.run(["ln", "-s", sibling_link(sibling, name), str(target)])
                 return
         repo, revision = split_source(source)
         if resume:

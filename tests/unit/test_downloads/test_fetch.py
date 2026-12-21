@@ -254,6 +254,31 @@ def test_link_or_fetch_links_in_a_real_run() -> None:
     assert m.files.is_dir(sets / "atomic")  # mkdir -p of the file's folder, in a real run
 
 
+@pytest.mark.parametrize(
+    ("name", "points"),
+    [
+        ("a.gguf", "../old/a.gguf"),  # the oracle's `../<set>/<name>`, byte for byte
+        ("IQ2_XXS/a.gguf", "../../old/IQ2_XXS/a.gguf"),  # 1214's shards
+        ("x/y/a.gguf", "../../../old/x/y/a.gguf"),
+    ],
+)
+def test_link_or_fetch_links_from_the_links_own_folder(name: str, points: str) -> None:
+    # A link is read from the folder it is in: one in a subfolder of the set (1214's IQ2_XXS/) needs one `../` more
+    # per folder, or it dangles (review of Task 32 round 2, M1: a set moved aside, then installed again). For a name
+    # with no folder in it, the link is the oracle's (spark-llm.sh 634), as test_shards_linked_from_other_set shows.
+    m = machine()
+    sets = HOME / "models" / "deepseek41-1214"
+    m.files.add_file(sets / "old" / name, size=4, mtime=1_700_000_000.0)
+    m.files.add_file((sets / "old" / name).parent / VERIFIED, f"{SHA} 4 1700000000 {Path(name).name}\n")
+    target = sets / "atomic"
+
+    Downloads(m.ctx).link_or_fetch(target, name, SHA, 4, source="o/r@x", siblings=[target, sets / "old"], resume=False)
+
+    [run] = m.commands.runs
+    assert run.argv == ["ln", "-s", points, f"{target}/{name}"]
+    assert Path(os.path.normpath((target / name).parent / points)) == sets / "old" / name  # where it leads
+
+
 @pytest.mark.parametrize("sibling", ["unverified", "other-size", "none"])
 def test_link_or_fetch_downloads_when_no_sibling_vouches_for_it(sibling: str) -> None:
     m = machine()

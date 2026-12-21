@@ -436,7 +436,8 @@ class Strata(SingleNativeServer):
     def run_config(self, build: Build, prepared: Prepared, launch: Launch) -> dict[str, str]:
         """write_active's strata keys: the release's repo, ref and the checkout's head, the engine's version and
         package SHA-256, the set's first file and its last file's SHA-256, then the run config's args and env as
-        st_cfg_get prints them."""
+        st_cfg_get prints them. The last file's key is the oracle's shard4_sha256 for a set of four shards (the 1017
+        sets), and names the last shard's number for another: shard7_sha256 for 1214's seven."""
         pins = self.spec.pins
         head = checkout_head(self.ctx, self.source)
         files = self.pinned_files(build)
@@ -448,7 +449,7 @@ class Strata(SingleNativeServer):
             "engine_version": self.version,
             "engine_sha256": pins["package_sha256"],
             "gguf": files[0].name if files else "",
-            "shard4_sha256": files[-1].sha256 if files else "",
+            f"shard{len(files) or 4}_sha256": files[-1].sha256 if files else "",
             "engine_args": self.config_entry(config, "args"),
             "engine_env": self.config_entry(config, "env"),
         }

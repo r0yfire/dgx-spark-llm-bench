@@ -167,3 +167,18 @@ def test_existing_takes_a_folder_at_the_key_file_for_no_key() -> None:
     m.files.add_dir(KEY_FILE)
 
     assert ApiKey(m.ctx).existing() is None
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_key_file_that_is_not_utf8_is_refused_in_one_line(dry_run: bool) -> None:
+    # bash reads any bytes; the package reads the key as text, so such a file ends the run with one line naming the
+    # file, never its bytes (a traceback would show one): a start's read, and the container_env check, a dry run's too
+    m = machine(dry_run=dry_run)
+    m.files.add_file(KEY_FILE, b"sk-local-\xff\xfe" + secrets.token_hex(15).encode() + b"\n", mode=0o600)
+    readers = [ApiKey(m.ctx).existing] if dry_run else [ApiKey(m.ctx).existing, ApiKey(m.ctx).read]
+
+    for reader in readers:
+        with pytest.raises(SparkLlmError) as raised:
+            reader()
+        assert str(raised.value) == f"the API key file {KEY_FILE} is not UTF-8 text"
+        assert raised.value.__suppress_context__  # the decoding error (and its bytes) is not shown with it
