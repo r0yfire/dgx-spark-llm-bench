@@ -27,7 +27,7 @@ Write the test first, watch it fail, then write the code. Everything that touche
 
 No test in the integration or parity tiers may be marked to fail or skip; the gate checks it.
 
-`tests/unit/sse/` holds streamed chat responses for `speedtest.py`'s rate tests. Each `<name>.json` there names its stream (`<name>.sse`) and is a recording, replayed through `speedtest.py` by `tests/unit/test_recorded_sse.py`, which must give the record `speedtest.py` computed when it was recorded. A new one is recorded on the Spark from a serving build (`tests/unit/sse_recording.py` shows how) and comes into the repository only through the secret scan.
+`tests/unit/sse/` holds streamed chat responses for `speedtest.py`'s rate tests. Each `<name>.json` there names its stream (`<name>.sse`) and is a recording, replayed through `speedtest.py` by `tests/unit/test_recorded_sse.py`, which must give the record `speedtest.py` computed when it was recorded. A new one is recorded on the Spark from a serving build (`tests/unit/sse_recording.py` shows how) and comes into the repository only through the secret scan. The six `recorded-<family>` pairs (llamacpp, sglang, strata, tensorfold, velogb10, vllm) are the verification's recordings from the Spark, their streams byte for byte and their `.json` files as recorded but for the `stream` name; the tests in that file replay every recording through the oracle's `speedtest.py` too, and check each family's rates against the numbers its own stream and readings give. That file lists the recordings it expects: a new `recorded-<family>` pair also needs its name in `FAMILY_NAMES` and its row in `MEASURED` there.
 
 ## The gate
 

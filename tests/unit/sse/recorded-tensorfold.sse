@@ -1,0 +1,45 @@
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": "TCP"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " congestion control is a critical"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " mechanism in the Transmission"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " Control Protocol that"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " prevents network"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " overload by dynamically"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " adjusting the amount"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " of data sent into"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " the network. It operates"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " on the principle"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " that **packet"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " loss** or"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " **increased"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " latency** indicates congestion"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": ".\n\n"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": "Below is a detailed explanation"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " of the core algorithms"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": ", followed by a worked"}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {"content": " example."}, "finish_reason": null}]}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}], "exact_mode": "exact", "tensorfold": {"enable_thinking": false, "reasoning_effort": "none", "engine": "lanes", "tokens_per_second": 44.387353227183745, "seconds": 1.419323195, "prefill_seconds": 0.104008404, "prefill_widths": [87], "prefill_raised": [], "time_to_first_token": 2.747931512, "sampling": "greedy", "drafts": true, "token_sha": "07defbd1fd00", "token_sha256": "07defbd1fd00811eb0785831256e70f48106c3335d47e5fdc83acf3bbf8a1aca", "min_rows": 16}, "speculative": {"rounds": 18, "drafted": 270, "accepted": 54, "acceptance_rate": 0.2, "tokens_per_round": 3.5555555555555554}}
+
+data: {"id": "chatcmpl-119c7d24021c2f843a8bab98c03664bd", "object": "chat.completion.chunk", "created": 1797736557, "model": "Qwen3.8-27B-Uncensored", "choices": [], "usage": {"prompt_tokens": 87, "completion_tokens": 64, "total_tokens": 151, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 0}}}
+
+data: [DONE]

@@ -1,0 +1,81 @@
+{
+ "stream": "recorded-vllm.sse",
+ "readings": [
+  2191941.778899305,
+  2191941.918716932,
+  2191941.918758404,
+  2191942.091884101,
+  2191942.267916007,
+  2191942.441693496,
+  2191942.616362186,
+  2191942.792875611,
+  2191942.967438828,
+  2191943.141579005,
+  2191943.315556047,
+  2191943.491861472,
+  2191943.666707265,
+  2191943.841954962,
+  2191944.017595331,
+  2191944.192700293,
+  2191944.36795023,
+  2191944.541723063,
+  2191944.715680456,
+  2191944.892099672,
+  2191945.068045033,
+  2191945.242480698,
+  2191945.417903659,
+  2191945.592743916,
+  2191945.767696445,
+  2191945.941909678,
+  2191946.115294975,
+  2191946.291997439,
+  2191946.292042639,
+  2191946.292131359
+ ],
+ "request": {
+  "model": "Qwen3.8-27B-Uncensored",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Request 075a1bc30ddf4ef180754ce855bd351a.\nWrite a detailed, well-structured explanation of how TCP congestion control works (slow start, congestion avoidance, fast retransmit, fast recovery, CUBIC and BBR), with a short worked example."
+   }
+  ],
+  "max_tokens": 64,
+  "extra": {
+   "chat_template_kwargs": {
+    "enable_thinking": false
+   }
+  },
+  "timeout": 600
+ },
+ "record": {
+  "ttft_s": 0.13985909894108772,
+  "total_s": 4.5132320541888475,
+  "prompt_tokens": 84,
+  "completion_tokens": 64,
+  "cached_tokens": null,
+  "finish_reason": "length",
+  "first_answer_s": 0.13985909894108772,
+  "usage_reported": true,
+  "chunks": 26,
+  "bad_events": 0,
+  "prefill_tps": 600.604470041545,
+  "decode_tps": 14.405798423584866,
+  "chars_per_token": 5.328125,
+  "text": "TCP congestion control is a critical mechanism that prevents network overload by dynamically adjusting the amount of data a sender transmits based on network conditions. It operates on the principle that **packet loss** (or, in modern algorithms, **delay**) is a signal of congestion.\n\nBelow is a detailed explanation of the core mechanisms,",
+  "reasoning_text": "",
+  "reasoning_chars": 0,
+  "flags": [],
+  "excluded": false,
+  "reasoning_counted": false
+ },
+ "about": {
+  "family": "vllm",
+  "engine": "vllm",
+  "model": "qwen27b-abl",
+  "served": "Qwen3.8-27B-Uncensored",
+  "build": "qwen27b-abl:vllm",
+  "recorded": "2026-12-20T03:33:01+00:00",
+  "commit": "90feca2286fa9deb8f58ba56815dbf61a4009d57"
+ }
+}

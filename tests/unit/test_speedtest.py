@@ -6,10 +6,11 @@ The streams in tests/unit/sse/ are the bytes an OpenAI-compatible server sends f
 `stream_options.include_usage` (a `data:` line per chunk, a blank line after each, the usage on the last chunk, then
 `data: [DONE]`), in the shapes the engines here stream them: vLLM (usage on a last chunk whose choices are empty;
 several drafted tokens per chunk with MTP), llama.cpp (reasoning_content deltas, usage and timings on the chunk with
-the finish reason), a model reasoning inside its content (<think>...</think>), and an engine that sends no usage. They
-are written for these tests, not captured from the Spark: no test sends a request to a real server. The arrival time
-of each chunk is the test's own clock (speedtest's time.perf_counter, replaced): one reading when the request is
-sent, one per chunk as the client reads it, one at the end."""
+the finish reason), a model reasoning inside its content (<think>...</think>), and an engine that sends no usage. The
+hand-written streams there (vllm-mtp, no-usage, reasoning-content, think-tag) are written for these tests; the
+`recorded-*` ones are the Spark's, one per engine family, and test_recorded_sse.py replays them. No test sends a
+request to a real server. The arrival time of each chunk is the test's own clock (speedtest's time.perf_counter,
+replaced): one reading when the request is sent, one per chunk as the client reads it, one at the end."""
 
 import hashlib
 import importlib.util

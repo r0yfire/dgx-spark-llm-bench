@@ -1,0 +1,75 @@
+{
+ "stream": "recorded-tensorfold.sse",
+ "readings": [
+  2190916.958590781,
+  2190916.961476988,
+  2190919.708469923,
+  2190919.800109018,
+  2190919.878966261,
+  2190919.958076511,
+  2190920.037074698,
+  2190920.115164404,
+  2190920.193240751,
+  2190920.271330665,
+  2190920.35065074,
+  2190920.429048654,
+  2190920.507906729,
+  2190920.585998499,
+  2190920.664181646,
+  2190920.741738153,
+  2190920.820415123,
+  2190920.898605949,
+  2190920.976760744,
+  2190921.054363267,
+  2190921.127064751,
+  2190921.127111023,
+  2190921.127116943,
+  2190921.127126815
+ ],
+ "request": {
+  "model": "Qwen3.8-27B-Uncensored",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Request 6f6c2b0bcb4f4f74aee778c454fc3142.\nWrite a detailed, well-structured explanation of how TCP congestion control works (slow start, congestion avoidance, fast retransmit, fast recovery, CUBIC and BBR), with a short worked example."
+   }
+  ],
+  "max_tokens": 64,
+  "extra": {
+   "chat_template_kwargs": {
+    "enable_thinking": false
+   }
+  },
+  "timeout": 600
+ },
+ "record": {
+  "ttft_s": 2.749879142269492,
+  "total_s": 4.168536033947021,
+  "prompt_tokens": 87,
+  "completion_tokens": 64,
+  "cached_tokens": 0,
+  "finish_reason": "length",
+  "first_answer_s": 2.749879142269492,
+  "usage_reported": true,
+  "chunks": 19,
+  "bad_events": 0,
+  "prefill_tps": 31.63775406078333,
+  "decode_tps": 44.4101435886028,
+  "chars_per_token": 5.703125,
+  "text": "TCP congestion control is a critical mechanism in the Transmission Control Protocol that prevents network overload by dynamically adjusting the amount of data sent into the network. It operates on the principle that **packet loss** or **increased latency** indicates congestion.\n\nBelow is a detailed explanation of the core algorithms, followed by a worked example.",
+  "reasoning_text": "",
+  "reasoning_chars": 0,
+  "flags": [],
+  "excluded": false,
+  "reasoning_counted": false
+ },
+ "about": {
+  "family": "tensorfold",
+  "engine": "tensorfold",
+  "model": "qwen27b-abl",
+  "served": "Qwen3.8-27B-Uncensored",
+  "build": "qwen27b-abl:tensorfold",
+  "recorded": "2026-12-20T03:15:57+00:00",
+  "commit": "90feca2286fa9deb8f58ba56815dbf61a4009d57"
+ }
+}

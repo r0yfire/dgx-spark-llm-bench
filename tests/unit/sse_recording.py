@@ -12,6 +12,7 @@ when). Neither holds the key: it went only into the request's Authorization head
 
 import importlib.util
 import json
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,11 +45,17 @@ class Recording:
 
 
 def load_speedtest(script: Path) -> ModuleType:
-    """A fresh load of speedtest.py (the package's copy), as a module of its own."""
+    """A fresh load of a speedtest.py (the package's copy, or the oracle's), as a module of its own. No bytecode is
+    written beside the script: tests/oracle/ must hold only the oracle's files (test_oracle_copy)."""
     spec = importlib.util.spec_from_file_location("speedtest_recorded", script)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    kept = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = kept
     return module
 
 
