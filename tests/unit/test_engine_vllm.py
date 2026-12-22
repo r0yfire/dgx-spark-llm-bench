@@ -629,13 +629,15 @@ def test_container_env_goes_after_the_engines_own_variables_in_order(tmp_path: P
 
 ENGINE_SETS = ["VLLM_API_KEY", "PYTHONPATH", "TORCH_CUDA_ARCH_LIST", "CUTE_DSL_ARCH", "VLLM_USE_FLASHINFER_SAMPLER",
                "VLLM_ENABLE_CUDA_COMPATIBILITY"]  # fmt: skip
-# Every form the screen refuses (docs/engines/vllm.md lists them), each once at least, in any case
+# Every form the screen refuses (docs/engines/vllm.md lists them), each once at least, in any case; the last is a vLLM
+# knob with TOKEN as a word, refused all the same
 CREDENTIALS = ["HF_TOKEN", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "GITHUB_TOKEN", "AUTHORIZATION",
                "BEARER", "PASSPHRASE", "AUTHKEY", "DB_PWD", "COOKIE", "GH_PAT", "hf_token", "GITHUBTOKEN", "AUTHTOKEN",
                "HFTOKEN", "TOKEN_FILE", "MY_SECRETS", "PASSWD", "GCP_CREDENTIALS", "OPENAIAPIKEY", "AUTH_KEY",
-               "ACCESSKEY", "PRIVATE_KEYS", "KEY", "SSH_KEYS", "SESSION_COOKIES", "PAT"]  # fmt: skip
+               "ACCESSKEY", "PRIVATE_KEYS", "KEY", "SSH_KEYS", "SESSION_COOKIES", "PAT",
+               "VLLM_MAX_STOP_TOKEN_IDS"]  # fmt: skip
 # Names the screen lets through (a list of words, not a guarantee: docs/engines/vllm.md): a credential word only as a
-# part of another word (a count of tokens among them: vLLM's tuning knobs), or none
+# part of another word (vLLM's knobs named with TOKENS among them), or none
 NOT_CREDENTIALS = ["TOKENIZERS_PARALLELISM", "VLLM_MAX_TOKENS_PER_EXPERT_FP4_MOE", "VLLM_MAX_TOKENIZE_TOKENS",
                    "MAX_TOKENS", "NUM_TOKENS", "KEYBOARD_LAYOUT", "MONKEY", "ACCESS_KEYBOARD", "PATH_PREFIX",
                    "LD_LIBRARY_PATH", "AEON_DRAFT_LMHEAD_FP8", "AEON_PLE_FILE_DIR"]  # fmt: skip

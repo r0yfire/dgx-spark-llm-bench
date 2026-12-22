@@ -124,6 +124,18 @@ file gets. Nothing is tolerated: no scenario holds an empty key file (each that 
 [difference.tolerates]
 
 [[difference]]
+id = "key-file-not-utf8"
+reason = """The oracle's api_key reads the key file's bytes (`k=$(<"$KEYFILE")`), so a key file that is not UTF-8 text \
+still gives a key, and a start goes on with it. The package reads the key as text (core.apikey.ApiKey): such a file \
+ends every step that reads it so (a start's key environment and readiness checks, the state check, Cybench, and the \
+check of a vLLM build's container_env values) with one line, `error: the API key file <path> is not UTF-8 text`, \
+status 1, naming the file and never its bytes (review of Task 32 round 3, N-b; before, a traceback). Aider's run \
+reads the bytes as the oracle does. spark-llm never writes such a file: its keys are `sk-local-` and hex digits. \
+Nothing is tolerated: no scenario holds a key file that is not UTF-8 text (the harness writes each side's own key, \
+`sk-local-` and 32 hex digits: harness.py)."""
+[difference.tolerates]
+
+[[difference]]
 id = "need-docker-user-unset"
 reason = """With USER unset and a Docker that does not answer, the oracle stops at `<script>: line 247: USER: unbound \
 variable` (set -u, in need_docker's message; status 1, checked on the Spark's bash 5.2.21 with a script file), where \

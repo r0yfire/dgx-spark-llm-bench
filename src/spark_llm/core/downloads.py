@@ -58,6 +58,9 @@ def sibling_link(sibling: Path, name: str) -> str:
     The oracle writes that form for every name, which dangles for one in a subfolder (1214's `IQ2_XXS/<shard>`, which
     a set moved aside or a second set may hold: review of Task 32 round 2, M1); no case of v1.0.0 links one
     (differences.toml, builds-added-since-v1)."""
+    # Assumed, not checked: `sibling` is a child of model_dir's parent, as the oracle's `../$(basename "$o")` assumes.
+    # Every caller holds it: the strata engine's siblings are its glob of the sets' folder (sets()), and each build's
+    # folder and shared_folder are in that folder. A sibling elsewhere would need the path from the link's folder to it.
     up = "../" * len(PurePosixPath(name).parts)
     return f"{up}{sibling.name}/{name}"
 
