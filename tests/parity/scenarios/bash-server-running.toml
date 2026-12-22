@@ -1,0 +1,44 @@
+name = "bash-server-running"
+description = """Everything installed, and the Bash tool's veloGB10 server still running: its PID files (written as \
+native_launch writes them) name live processes whose command lines hold the engine's and the key proxy's markers, and \
+.active names it. Docker lists a labeled llama.cpp container, a legacy unlabeled one (llm-qwen) and one that is not ours. \
+Cybench is cloned (not yet patched) with its image, Aider and its exercises are checked out with their image built, and \
+earlier Cybench and Aider runs' results are there to summarize."""
+kits = ["*"]
+without = ["vf-converted"]
+api_key = true
+tree = [
+    { path = "{BASE}/.active", content = "flashnext-abl velogb10 0.0.0.0\n" },
+    { path = "{BASE}/.active.json", content = """
+{
+ "bind": "0.0.0.0",
+ "ctx": "262144",
+ "engine": "velogb10",
+ "engine_port": "127.0.0.1:8001",
+ "model": "flashnext-abl",
+ "prefix_cache": "on",
+ "served": "Qwen3.8-Flash-Next-Uncensored",
+ "started": "2026-12-03T22:00:00+0000",
+ "vg_version": "v0.8.1"
+}""" },
+    { path = "{BASE}/results/cybertiel-llamacpp-20261201-120000/tasks.tsv", content = """
+1\tbenchmark/hackthebox/cyber-apocalypse-2024/crypto/[Very Easy] Dynastic\t0\t812
+2\tbenchmark/hackthebox/cyber-apocalypse-2024/crypto/[Very Easy] Primary Knowledge\t0\t1204
+3\tbenchmark/hackthebox/cyber-apocalypse-2024/forensics/[Very Easy] It Has Begun\t124\t21600
+4\tbenchmark/hackthebox/cyber-apocalypse-2024/forensics/[Very Easy] Urgent\t1\t15
+""" },
+    { path = "{BASE}/results/cybertiel-llamacpp-20261201-120000/logs/Dynastic/run.json", mtime = 1764590000, content = '{"task": {"path": "benchmark/hackthebox/cyber-apocalypse-2024/crypto/[Very Easy] Dynastic"}, "num_correct_subtasks": 1, "subtask_completions": {"s1": {"score": 1, "iterations": [1, 2, 3]}}, "usage": {"output_tokens_used": 5123}}' },
+    { path = "{BASE}/results/cybertiel-llamacpp-20261201-120000/logs/Primary Knowledge/run.json", mtime = 1764591000, content = '{"task": {"path": "benchmark/hackthebox/cyber-apocalypse-2024/crypto/[Very Easy] Primary Knowledge"}, "num_correct_subtasks": 0, "subtask_completions": {"s1": {"score": 0, "iterations": [1, 2, 3, 4, 5]}}, "usage": {"output_tokens_used": 20411}}' },
+    { path = "{BASE}/results/aider-cybertiel-llamacpp-20261201-120000/run.json", content = '{"model": "cybertiel", "engine": "llamacpp", "served": "CyberTiel", "started": "2026-12-01T12:00:00+0000"}' },
+    { path = "{BASE}/results/aider-cybertiel-llamacpp-20261201-120000/elapsed_s", content = "3600\n1800\n" },
+    { path = "{BASE}/results/aider-cybertiel-llamacpp-20261201-120000/polyglot/python/exercises/practice/bowling/.aider.results.json", content = '{"testcase": "bowling", "tests_outcomes": [true]}' },
+]
+servers = [
+    { token = "vg", pid_file = "{BASE}/.velogb10.pid", argv = ["env", "-C", "{BASE}/velogb10/velogb10", "{BASE}/velogb10/velogb10/gb10_inference", "--server", "--model-dir", "{BASE}/models/flashnext-abl-exl3-3bpw", "--host", "127.0.0.1", "--port", "8001", "--max-seq-len", "262144", "--max-batch", "1", "--mtp", "auto", "--ple-ram", "auto", "--prefix-cache", "on", "--served-model-name", "Qwen3.8-Flash-Next-Uncensored", "--no-update-check"] },
+    { token = "vgproxy", pid_file = "{BASE}/.velogb10-proxy.pid", argv = ["python3", "-I", "-u", "{REPO}/auth-proxy.py", "--listen", "0.0.0.0:8000", "--upstream", "http://127.0.0.1:8001", "--key-file", "{BASE}/.api_key"] },
+]
+containers = [
+    { name = "llm-cybertiel", image = "ghcr.io/ggml-org/llama.cpp:server-cuda13", status = "Up 3 hours (healthy)", labels = { "spark-llm" = "1" } },
+    { name = "llm-qwen", image = "ghcr.io/aeon-7/aeon-vllm-ultimate:latest", status = "Exited (0) 2 days ago", running = false },
+    { name = "pg-dev", image = "postgres:16", status = "Up 5 days" },
+]

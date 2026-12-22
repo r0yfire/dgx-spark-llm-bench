@@ -1,0 +1,5 @@
+name = "deepseek-one-set"
+description = """Strata and ISTA-DASLab's DeepSeek set installed (hashed), AtomicChat's set not yet: its install links shards \
+1-3 from ISTA's folder and downloads only shard 4."""
+kits = ["machine-cuda", "state-folders", "hf-venv", "hf-cli", "ds-ista", "ds-shared", "ds-pack-deepseek41", "st-*"]
+api_key = true

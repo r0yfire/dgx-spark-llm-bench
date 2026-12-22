@@ -1,0 +1,47 @@
+# veloGB10 (sf-stav/veloGB10, now sf-stav/VeloEngine), the native release for the GB10 (sm_121), pinned by version AND
+# by the tarball's SHA-256 recorded here (the same value as the release's SHA256SUMS line; the release's own file is
+# never what the download is checked against). It has no API-key option, so it listens on 127.0.0.1:VG_PORT only and
+# auth-proxy.py serves BIND:PORT, refusing any request without the key.
+name = "velogb10"
+title = "veloGB10 native release (GB10 only)"
+order = 40
+kind = "native"
+formats = ["EXL3"]
+auth = "proxy"
+max_ctx = 262144  # it serves Flash-Next up to its native 262,144 tokens (no YaRN)
+
+[pins]
+# Held at the Bash tool's release, in its folder, with its marker: v1.0.0 finds its server by the binary's path
+# (VG_MARK, velogb10/velogb10/gb10_inference), so a release anywhere else is one v1.0.0 can neither stop nor report,
+# and a release unpacked there would change what v1.0.0 runs. Move to v0.8.6 (its latest; EXL3 shards load faster
+# since v0.8.2) once v1.0.0 no longer shares the state folder.
+version = "v0.8.1"
+# The tarball is velogb10-<version>-gb10-sm121.tar.gz (the engine names it), from <releases>/<version>/.
+tarball_sha256 = "109a53c41e0d79e0b740bf0bb4efee074026275750fc9ba7c4f373c8c92d635b"
+# The Bash tool's URL: GitHub redirects the old name's downloads to the new one (curl follows it, and the tarball is
+# checked against tarball_sha256). Its API answers the old name with a redirect, which pins check does not follow, so
+# pins check asks under the name now (renamed_to).
+releases = "https://github.com/sf-stav/veloGB10/releases/download"
+renamed_to = "sf-stav/VeloEngine"
+
+[tracks]  # what `spark-llm pins check` follows: the release is held (it reports what upstream has, never "outdated")
+version = "held: the Bash tool finds a running server by this release's path; v0.8.6 when the Bash tool no longer shares the state folder"
+
+[paths]  # under the state folder
+folder = "velogb10"
+pid_file = ".velogb10.pid"
+proxy_pid_file = ".velogb10-proxy.pid"
+
+[[env]]
+name = "VG_PORT"  # the engine's own port, on 127.0.0.1 only
+default = "8001"
+pattern = "[0-9]+"
+differs_from = "PORT"
+message = "VG_PORT must be a port number other than PORT ({PORT}), not '{VG_PORT}'"
+checked = "engine_start"
+
+[[env]]
+name = "VG_PREFIX_CACHE"  # reuse a conversation's prefix on its next turn (off is veloGB10's own default)
+default = "on"
+choices = ["on", "off"]
+message = "VG_PREFIX_CACHE must be on or off, not '{VG_PREFIX_CACHE}'"

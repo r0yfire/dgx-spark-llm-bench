@@ -1,0 +1,35 @@
+{"argv": ["docker", "info"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "ghcr.io/ggml-org/llama.cpp:server-cuda13"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "spark-llm-aider-benchmark:5dc9490bb35f"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{.Id}}", "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{.Id}}", "ghcr.io/ggml-org/llama.cpp:server-cuda13"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{.Id}}", "qwen38-flash-dgx:v0.33-01731a10"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{.Id}}", "myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{.Id}}", "lmsysorg/sglang@sha256:efac853b46811ccb760545b7b29e7119bdf907537ccf6e863fac3011fe8b98de"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{.Id}}", "spark-llm-aider-benchmark:5dc9490bb35f"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", "qwen38-flash-dgx:v0.33-01731a10"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", "myllmbox/qwen38-flash-next-vllm@sha256:bc42593a5bbfd1a07e295b503d7685d951e587ed7ac50fa0c26adb57614f005f"], "same": true, "differs": []}
+{"argv": ["docker", "image", "inspect", "-f", "{{index .Config.Labels \"qwen38.base\"}}", "qwen38-flash-dgx:v0.33-01731a10"], "same": true, "differs": []}
+{"argv": ["docker", "ps", "-a", "--format", "{{.Names}}"], "same": true, "differs": []}
+{"argv": ["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"], "same": true, "differs": []}
+{"argv": ["docker", "ps", "-a", "--filter", "name=^/?qwen38-flash-next$", "--format", "  {{.Names}}  {{.Status}}  {{.Image}}"], "same": true, "differs": []}
+{"argv": ["docker", "ps", "-aq", "--no-trunc"], "same": true, "differs": []}
+{"argv": ["df", "-BG", "--output=avail", "{BASE}"], "same": true, "differs": []}
+{"argv": ["free", "-g"], "same": true, "differs": []}
+{"argv": ["ss", "-ltn", "( sport = :8000 )"], "same": true, "differs": []}
+{"argv": ["ss", "-ltn", "( sport = :8001 )"], "same": true, "differs": []}
+{"argv": ["ss", "-ltn", "( sport = :8002 )"], "same": true, "differs": []}
+{"argv": ["hostname", "-I"], "same": true, "differs": []}
+{"argv": ["ip", "-4", "route", "get", "1.1.1.1"], "same": true, "differs": []}
+{"argv": ["git", "-C", "{BASE}/polystrata", "rev-parse", "HEAD"], "same": true, "differs": []}
+{"argv": ["git", "-C", "{BASE}/strata-dsv41/strata-0.2.13", "rev-parse", "HEAD"], "same": true, "differs": []}
+{"argv": ["git", "-C", "{BASE}/blazux", "rev-parse", "HEAD"], "same": true, "differs": []}
+{"argv": ["git", "-C", "{BASE}/myllmbox/recipe", "rev-parse", "HEAD"], "same": true, "differs": []}
+{"argv": ["git", "-C", "{BASE}/aider-bench/aider", "rev-parse", "HEAD"], "same": true, "differs": []}
+{"argv": ["git", "-C", "{BASE}/aider-bench/aider", "status", "--porcelain"], "same": true, "differs": []}
+{"argv": ["git", "-C", "{BASE}/aider-bench/polyglot-benchmark", "rev-parse", "HEAD"], "same": true, "differs": []}
+{"argv": ["git", "-C", "{BASE}/aider-bench/polyglot-benchmark", "status", "--porcelain"], "same": true, "differs": []}

@@ -1,0 +1,53 @@
+# vLLM, the Spark build (the AEON image). Its own key check guards only /v1, /v2, /inference and /cohere, so every
+# vLLM server here also loads the key-checking middleware, and POST /invocations must refuse a request without the key.
+name = "vllm"
+title = "vLLM, Spark build (AEON image)"
+order = 50
+kind = "docker"
+formats = ["NVFP4"]
+auth = "middleware"
+must_refuse_extra = ["/invocations"]
+
+# Pinned by digest: the image the tag below named on 2026-12-21 (2026-12-15-v0.35.0-omni-dflash2-ngram-disk-qwen4-
+# sm121-slim-attnin-lmfp8: vLLM 0.35.0 with AEON's Qwen4 MoE support, which vLLM 0.35.0 itself lacks). The Bash tool's
+# default is the tag itself, which named vLLM 0.29.0 when the package first pinned it. VLLM_IMAGE set to anything
+# else runs that image as given.
+[[env]]
+name = "VLLM_IMAGE"
+default = "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e"
+
+[image_tags]  # the tag the pinned image was read from: cleanup removes it with the digest
+VLLM_IMAGE = "ghcr.io/aeon-7/aeon-vllm-ultimate:latest"
+
+[[env]]
+name = "VLLM_GPU_UTIL"  # unified memory: stay at or below 0.8
+default = "0.70"
+
+[[env]]
+# --speculative-config. MTP with 4 draft tokens, measured on the Spark against 2 and 6 (Qwen3.8-27B NVFP4: +10% decode
+# over 2, 6 no better). VLLM_SPEC= (empty) turns speculative decoding off.
+name = "VLLM_SPEC"
+default = '{"method":"mtp","num_speculative_tokens":4}'
+keep_empty = true
+
+[[options]]
+name = "server_args"  # set_model_args: the flags the model adds to `vllm serve`
+type = "list"
+required = true
+
+[[options]]
+# Added after v1.0.0: variables the build's container gets, each passed as `-e NAME=VALUE` after the engine's
+# own. The values are the model file's, as written, never read from the environment (committed, so the gate's secret
+# scan covers them). A name the engine sets itself (the key's, PYTHONPATH, the GB10's), a name for a credential (a
+# heuristic: engine.py CREDENTIAL) and a value that holds the API key are refused at the engine's first step, before
+# the lock, Docker or any download, so nothing is stopped and no secret goes on docker's command line.
+name = "container_env"
+type = "map"
+
+[[options]]
+name = "drafter"  # needs_drafter: the DFlash2 drafter's folder under models/, mounted when VLLM_SPEC names dflash
+type = "str"
+
+[[options]]
+name = "drafter_repo"  # the setting holding the repo the drafter is downloaded from (see tensorfold's)
+type = "setting"

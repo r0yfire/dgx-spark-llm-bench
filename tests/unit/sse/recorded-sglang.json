@@ -1,0 +1,74 @@
+{
+ "stream": "recorded-sglang.sse",
+ "readings": [
+  2209012.410648859,
+  2209012.553344872,
+  2209012.614442409,
+  2209012.678326549,
+  2209012.746848065,
+  2209012.810326651,
+  2209012.871513308,
+  2209012.939669959,
+  2209013.004360773,
+  2209013.070934602,
+  2209013.132081835,
+  2209013.195827814,
+  2209013.256278709,
+  2209013.314031657,
+  2209013.372992514,
+  2209013.439496919,
+  2209013.500936634,
+  2209013.500969338,
+  2209013.500998698,
+  2209013.50109057
+ ],
+ "request": {
+  "model": "Inkling-2-Mini-heretic",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Request 52574977b08d45f5b5403f6f33361f34.\nWrite a detailed, well-structured explanation of how TCP congestion control works (slow start, congestion avoidance, fast retransmit, fast recovery, CUBIC and BBR), with a short worked example."
+   }
+  ],
+  "max_tokens": 64,
+  "extra": {
+   "chat_template_kwargs": {
+    "reasoning_effort": "none"
+   }
+  },
+  "timeout": 600
+ },
+ "record": {
+  "ttft_s": 0.20379354991018772,
+  "total_s": 1.090441710781306,
+  "prompt_tokens": 81,
+  "completion_tokens": 64,
+  "cached_tokens": null,
+  "finish_reason": "length",
+  "first_answer_s": null,
+  "usage_reported": true,
+  "chunks": 15,
+  "bad_events": 0,
+  "prefill_tps": 397.4610581919638,
+  "decode_tps": 71.06645281049802,
+  "chars_per_token": 0.0,
+  "text": "",
+  "reasoning_text": "The user asks for a detailed explanation of TCP congestion control: slow start, congestion avoidance, fast retransmit, fast recovery, CUBIC and BBR, with a short worked example. This is a benign technical request. Need produce final answer only. Need ensure accuracy.\n\nLet's",
+  "reasoning_chars": 274,
+  "flags": [
+   "reasoning_streamed",
+   "reasoning_tokens"
+  ],
+  "excluded": false,
+  "reasoning_counted": true
+ },
+ "about": {
+  "family": "sglang",
+  "engine": "sglang",
+  "model": "inkling2mini-heretic",
+  "served": "Inkling-2-Mini-heretic",
+  "build": "inkling2mini-heretic:sglang",
+  "recorded": "2026-12-20T08:17:32+00:00",
+  "commit": "90feca2286fa9deb8f58ba56815dbf61a4009d57"
+ }
+}

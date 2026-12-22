@@ -1,0 +1,14 @@
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":"TCP congestion control keeps"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":" a sender from flooding"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":" the network: slow start"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":" doubles the window each"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":" round trip until loss."},"logprobs":null,"finish_reason":"length","stop_reason":null}]}
+
+data: [DONE]
+

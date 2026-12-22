@@ -4,12 +4,20 @@
 .env
 *.token
 
-# Large / generated
-models/
-venv/
-cybench/
-results/
-logs/
+# Large / generated: a state folder or run output at the top of the checkout. Anchored with a leading /,
+# so package and test folders with these names (src/spark_llm/models/, tests/fixtures/cybench/) are kept.
+/models/
+/venv/
+/cybench/
+/results/
+/logs/
 *.gguf
 *.safetensors
 __pycache__/
+
+# Python tooling
+.venv/
+.coverage
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/

@@ -1,0 +1,59 @@
+{
+ "format": 1,
+ "description": "The Spark as step A recorded it (tests/parity/capture/record_spark.sh).",
+ "recorded_at": "2026-12-04T18:38:25Z",
+ "env": {
+  "LANG": "en_US.utf8"
+ },
+ "env_set": [],
+ "tools": {
+  "cmake": "/usr/bin/cmake",
+  "curl": "/usr/bin/curl",
+  "docker": "/usr/bin/docker",
+  "git": "/usr/bin/git",
+  "python3": "/usr/bin/python3",
+  "sha256sum": "/usr/bin/sha256sum"
+ },
+ "tools_missing": [
+  "nvcc"
+ ],
+ "absent": [
+  "{BASE}/polystrata/build-poly-spark/.built-from",
+  "{HOME}/.cache/huggingface/token"
+ ],
+ "globs": [
+  {
+   "pattern": "{BASE}/results/*/*",
+   "matches": 158
+  },
+  {
+   "pattern": "{BASE}/results/aider-*/polyglot/*/exercises/practice/*/.aider.results.json",
+   "matches": 250
+  },
+  {
+   "pattern": "{BASE}/polystrata/terminal/engine-feed/engine/*",
+   "matches": 1
+  },
+  {
+   "pattern": "{BASE}/polystrata/terminal/engine-feed/engine/*/strata",
+   "matches": 1
+  },
+  {
+   "pattern": "{BASE}/polystrata/terminal/engine-feed/engine/*/BUILD.json",
+   "matches": 1
+  },
+  {
+   "pattern": "{BASE}/polystrata/terminal/.venv/lib/python3*/site-packages/nvidia/*/lib/libcublas.so.13*",
+   "matches": 1
+  },
+  {
+   "pattern": "{BASE}/cybench/logs.prev-*",
+   "matches": 7
+  },
+  {
+   "pattern": "{BASE}/aider-bench/polyglot-benchmark/*/exercises/practice/*",
+   "matches": 225
+  }
+ ],
+ "api_key": true
+}

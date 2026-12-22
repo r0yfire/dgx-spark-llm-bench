@@ -1,0 +1,5 @@
+name = "image-missing"
+description = "Everything installed but the Docker images: every build on a Docker engine misses its image."
+kits = ["*"]
+without = ["img-*", "vf-converted", "cybench-*", "aider-*"]
+api_key = true

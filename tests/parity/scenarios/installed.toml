@@ -1,0 +1,6 @@
+name = "installed"
+description = """Every build of the oracle's MODELS table installed (synthetic): weights, engines, recipes, packs, images, \
+the Hugging Face CLI and the key. The oracle's own missing_for reports nothing for any build (test_harness.py)."""
+kits = ["*"]
+without = ["vf-converted", "img-cybench", "cybench-*", "aider-*", "img-aider"]
+api_key = true

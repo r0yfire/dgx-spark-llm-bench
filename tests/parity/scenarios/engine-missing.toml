@@ -1,0 +1,6 @@
+name = "engine-missing"
+description = """Weights, images and packs installed, but no native engine, no strata-poly build and no recipe checkout: \
+every build on tensorfold, velogb10, polystrata, strata, vllm-flash and vllm-myllmbox misses its engine."""
+kits = ["*"]
+without = ["tf-engine", "vg-engine", "ps-poly-build", "ps-engine", "st-engine", "vf-checkout", "vm-checkout", "vf-converted", "img-cybench", "cybench-*", "aider-*", "img-aider"]
+api_key = true

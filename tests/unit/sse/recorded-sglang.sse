@@ -1,0 +1,37 @@
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":null,"role":"assistant","content":""},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":"The user asks for a"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" detailed explanation of TCP"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" congestion control:"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" slow start, congestion avoidance,"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" fast retransmit, fast recovery, CU"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":"BIC and BBR,"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" with a short"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" worked example. This"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" is a benign technical"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" request. Need produce"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" final"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":" answer only"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":". Need ensure accuracy"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":".\n\n"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":"Let's"},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[{"index":0,"delta":{"reasoning_content":null},"logprobs":null,"finish_reason":"length","matched_stop":null}]}
+
+data: {"id":"e21927db09af4aa58a04d7299fc8d11e","object":"chat.completion.chunk","created":1797754652,"model":"Inkling-2-Mini-heretic","choices":[],"usage":{"prompt_tokens":81,"total_tokens":145,"completion_tokens":64,"prompt_tokens_details":null,"reasoning_tokens":64,"completion_tokens_details":{"reasoning_tokens":64}}}
+
+data: [DONE]

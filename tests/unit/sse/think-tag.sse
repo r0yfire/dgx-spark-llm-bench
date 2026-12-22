@@ -1,0 +1,16 @@
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":"<think>"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":"The user asks about TCP;"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":" be brief.</think>"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":"Slow start doubles"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[{"index":0,"delta":{"content":" the window."},"logprobs":null,"finish_reason":"length","stop_reason":null}]}
+
+data: {"id":"chatcmpl-7d2c41f0a9b84e5f","object":"chat.completion.chunk","created":1764835200,"model":"Qwen3.8-27B-Abliterated","choices":[],"usage":{"prompt_tokens":64,"total_tokens":85,"completion_tokens":21}}
+
+data: [DONE]
+

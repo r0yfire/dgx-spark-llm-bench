@@ -1,0 +1,13 @@
+# Tokens per second of the running model (prefill and decode), the long-context needle check, the agent loop, and
+# --parity's greedy answers to fixed prompts: speedtest.py beside this file, the oracle's byte for byte, run as
+# `python3 speedtest.py ...` against the server .active names (spark-llm.sh speed, 1653-1675).
+name = "speed"
+title = "Speed: prefill and decode tokens per second, the needle, the agent loop, and parity answers"
+
+[[env]]
+name = "SPEED_RUNS"  # --runs: runs of each case (${SPEED_RUNS:-3}), passed on as given
+default = "3"
+
+[[env]]
+name = "SPEED_NEEDLE"  # a needle check of this many tokens after the cases, when above 0 (${SPEED_NEEDLE:-0})
+default = "0"

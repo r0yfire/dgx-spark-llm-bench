@@ -1,0 +1,16 @@
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1764835200,"id":"chatcmpl-Rq1x0b7mK2fT9cY4","model":"Inkling-2-Mini-heretic","system_fingerprint":"b7120-3c1d2e4f","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":"The user asks about"}}],"created":1764835200,"id":"chatcmpl-Rq1x0b7mK2fT9cY4","model":"Inkling-2-Mini-heretic","system_fingerprint":"b7120-3c1d2e4f","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" TCP congestion control;"}}],"created":1764835200,"id":"chatcmpl-Rq1x0b7mK2fT9cY4","model":"Inkling-2-Mini-heretic","system_fingerprint":"b7120-3c1d2e4f","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" explain slow start first."}}],"created":1764835200,"id":"chatcmpl-Rq1x0b7mK2fT9cY4","model":"Inkling-2-Mini-heretic","system_fingerprint":"b7120-3c1d2e4f","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"Slow start doubles"}}],"created":1764835200,"id":"chatcmpl-Rq1x0b7mK2fT9cY4","model":"Inkling-2-Mini-heretic","system_fingerprint":"b7120-3c1d2e4f","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" the congestion window."}}],"created":1764835200,"id":"chatcmpl-Rq1x0b7mK2fT9cY4","model":"Inkling-2-Mini-heretic","system_fingerprint":"b7120-3c1d2e4f","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":"length","index":0,"delta":{}}],"created":1764835200,"id":"chatcmpl-Rq1x0b7mK2fT9cY4","model":"Inkling-2-Mini-heretic","system_fingerprint":"b7120-3c1d2e4f","object":"chat.completion.chunk","usage":{"completion_tokens":21,"prompt_tokens":64,"total_tokens":85},"timings":{"prompt_n":64,"prompt_ms":31.2,"predicted_n":21,"predicted_ms":410.5}}
+
+data: [DONE]
+

@@ -1,0 +1,126 @@
+# PolyStrata (simplexai-labs/PolyStrata, pinned to a commit of its main branch), run natively. Upstream now builds on
+# aarch64 (the fix r0yfire's fork carried is upstream now: strata/platform/cpu_relax.hpp). One engine name,
+# two engine programs behind the same server (serve/server.py --engine strata), the same key, PID file and stop; each
+# build names its program in the option engine_program:
+#   poly    strata-poly, built here from the pinned commit for the GB10 (sm_121); it drafts with the GGUF's own MTP head
+#   strata  the Strata project's engine from PolyStrata's signed release, with a tuned DFlash2 drafter PolyStrata
+#           fetches (the build's options drafter_set and drafter_file)
+name = "polystrata"
+# v1.0.0's title, printed as the Bash tool printed it (printed messages keep its wording); the pin follows upstream
+title = "PolyStrata (r0yfire fork), natively"
+order = 10
+kind = "native"
+formats = ["GGUF"]
+auth = "native"  # serve/server.py takes the key from STRATA_API_KEY
+
+[pins]
+# The cuBLAS / CUDA runtime wheels setup.py installs for the Strata engine (CUDA_WHEELS at PS_REF), as pip requirements.
+cuda_wheels = "nvidia-cublas==13.0.2.14 nvidia-cuda-runtime==13.0.96"
+
+[tracks]  # what `spark-llm pins check` follows: the wheels are held (it reports what upstream has, never "outdated")
+cuda_wheels = "held: PolyStrata's setup.py names these at PS_REF (CUDA_WHEELS): they move with PS_REF, not on their own"
+
+[paths]  # under the state folder
+# The package's own checkout of PS_REF, with PolyStrata's environment, the strata-poly build and the Strata engine's
+# store in it: the Bash tool's is polystrata/, where the package never writes (differences.toml, polystrata-checkout).
+# The data folder is the one both use (its packs' stamps name no commit; PS_MARK is in it). The name sorts where
+# polystrata/ does, before polystrata-data/, so cleanup lists the state folder in the Bash tool's order.
+folder = "polystrata-checkout"
+data = "polystrata-data"  # packs, run configs, the drafters
+pid_file = ".polystrata.pid"
+engine_store = "polystrata-checkout/terminal/engine-feed"  # the Strata engine, from `strata update --no-control`
+
+# Upstream at 1244899 (the first results used the fork's commit, as the Bash tool pinned it): it serves
+# Qwen4-35B-A3B on strata-poly and carries the aarch64 fix the fork existed for. The repo is cloned only when the
+# package's checkout is missing: an existing one keeps its own origin. The Bash tool keeps the fork and its commit
+# (differences.toml, bumped-engines).
+[[env]]
+name = "PS_REPO"
+default = "https://github.com/simplexai-labs/PolyStrata.git"
+
+# Bumping it: compare terminal/tools/iq_pack.py (and what it imports), strata_tokenizer.py's export and
+# strata_control/drafting.py with the Bash tool's 34e454b, since polystrata-data/ is shared and its stamps name no
+# commit (differences.toml, polystrata-checkout; test_install.py, DATA_CHECKED_AT, fails until then). Check too that
+# terminal/data/expert-profile-qwen4.txt is still there (the qwen4 build's expert_profile, which the start copies from
+# the checkout) and that terminal/setup.py's install_qwen4 still writes the run config the options arch and
+# expert_profile follow (test_poly_family.py, SHIPPED_PROFILES_CHECKED_AT, fails until then).
+[[env]]
+name = "PS_REF"
+default = "12448999b7fa0197296f225e4db0bdead3cb8fa7"
+
+[[env]]
+# EXPERIMENTAL. on: PolyStrata's refusal-direction projection (setup's --experimental-speed-projection on), for the
+# builds with the option refusal_projection_file only (the oracle refuses it with any other build on every start:
+# "PS_REFUSAL_PROJECTION=on is for <model> on <engine> only (the projection was made for the stock model)", the builds
+# named from the ones that carry the option).
+name = "PS_REFUSAL_PROJECTION"
+default = "off"
+choices = ["on", "off"]
+message = "PS_REFUSAL_PROJECTION must be on or off, not '{PS_REFUSAL_PROJECTION}'"
+
+[[options]]
+name = "engine_program"  # ps_kind: poly (strata-poly) or strata (the Strata engine)
+type = "str"
+required = true
+choices = ["poly", "strata"]
+
+[[options]]
+name = "pack_args"  # ps_pack_args: tools/iq_pack.py's extra arguments for the build's pack (none when absent)
+type = "list"
+
+[[options]]
+name = "ple_shard"  # ps_ple_gguf: the GGUF shard that holds the PLE (n-gram) table, for --ple-gguf
+type = "str"
+choices = ["first", "last"]
+
+[[options]]
+# strata-poly only (engine_program poly; added after v1.0.0): a GGUF in the build's folder that holds the
+# PLE (n-gram) table in place of the split's last shard, which is then never downloaded (ISTA-DASLab's Qwen4 sets
+# publish it once, under ngram/). Passed as --ple-gguf <folder>/<ple_table>; never the first GGUF; missing names it.
+name = "ple_table"
+type = "str"
+
+[[options]]
+# strata-poly only (added after v1.0.0): the run config's "arch", the family's architecture as PolyStrata's
+# setup writes it (terminal/setup.py at PS_REF, install_qwen4: "arch": fam["arch"]). On strata-poly, serve/server.py
+# applies a model card's sampling only for "qwen4exp"; it puts the reasoning effort at the end for "qwen4exp" or a
+# shared-prefix or conversation cache, which the run configs spark-llm writes never turn on.
+name = "arch"
+type = "str"
+
+[[options]]
+# strata-poly only (added after v1.0.0): the expert profile the checkout ships for the family
+# (terminal/data/<expert_profile>), copied into the pack as expert-profile.txt when it has none, as PolyStrata's setup
+# does (prepare_expert_profile); the engine then keeps its own copy, which it updates as it routes.
+name = "expert_profile"
+type = "str"
+
+[[options]]
+name = "set_name"  # ps_set_name: PolyStrata's name for the model's set (the run config's model_name)
+type = "str"
+
+[[options]]
+name = "engine_env"  # ps_engine_env: the engine's variables (the run config's "env"; none when absent)
+type = "map"
+
+[[options]]
+# The set whose tuned DFlash2 drafter `strata drafting fetch --model` installs (drafting.TUNED_NAME, pinned SHA-256),
+# for the Strata engine program.
+name = "drafter_set"
+type = "str"
+
+[[options]]
+name = "drafter_file"  # where that fetch puts the drafter, under the data folder (paths.data); the run's --draft-model
+type = "str"
+
+[[options]]
+# The model the drafter was tuned for, as the install names it: `Fetching the DFlash2 drafter (PolyStrata's tuned one
+# for <drafter_title>)` (spark-llm.sh 395), for the Strata engine program.
+name = "drafter_title"
+type = "str"
+
+[[options]]
+# ps_projection: the build PS_REFUSAL_PROJECTION=on applies to, and its projection file, in the PolyStrata checkout
+# (paths.folder) at PS_REF.
+name = "refusal_projection_file"
+type = "str"

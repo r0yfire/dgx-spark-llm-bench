@@ -1,0 +1,70 @@
+[project]
+name = "spark-llm"
+dynamic = ["version"]
+description = "Install, serve, benchmark and clean up open-weight models on an NVIDIA DGX Spark."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.15"
+dependencies = ["pydantic>=2"]
+
+[project.scripts]
+spark-llm = "spark_llm.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/spark_llm/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/spark_llm"]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6", "mypy>=2.4.1"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py315"
+# The Bash tool's standalone scripts keep their form, byte for byte, wherever they are: the package's copies
+# (src/spark_llm/benchmarks/speed/speedtest.py, src/spark_llm/core/data/auth-proxy.py), which it runs as programs, and
+# the oracle's (tests/oracle/).
+extend-exclude = ["speedtest.py", "auth-proxy.py"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+files = ["src", "tests/fakes"]
+# The package's byte copies of the oracle's standalone scripts keep their form: it runs them as programs and never
+# imports them, and they are not typed. Regular expressions on the paths mypy finds under `files`, from the repo root.
+exclude = ['^src/(.+/)?auth-proxy\.py$', '^src/(.+/)?speedtest\.py$']
+python_version = "3.15"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not spark'"
+strict_markers = true
+# Set explicitly: pytest's default also skips folders named build, dist and venv, so a test folder of that name under
+# tests/ would not be collected, silently.
+norecursedirs = [".*", "*.egg", "_darcs", "CVS", "node_modules", "{arch}"]
+# Set from the folder by tests/conftest.py; tools/gate.sh runs tests/integration and tests/parity on the Spark.
+markers = [
+    "integration: tests under tests/integration: real adapters against local stand-ins",
+    "parity: tests under tests/parity: the package and the Bash oracle run the same scenarios",
+    "spark: tests under tests/spark: need the real Spark; skipped unless SPARK_LLM_SPARK_TESTS=1",
+]
+
+[tool.coverage.run]
+source = ["spark_llm"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
