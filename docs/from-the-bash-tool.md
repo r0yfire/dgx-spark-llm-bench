@@ -12,7 +12,7 @@ Version 1.0.0 of this repository was two Bash scripts, `spark-llm.sh` and `aider
 
 ## Defaults that changed
 
-The two images the Bash tool pulled by tag are pinned by digest now, to the image each tag named on 2026-12-21 (newer than the ones the results were measured with, and serving Qwen4). spark-llm pulls them by digest when it installs a vLLM or llama.cpp build, so that first install downloads them again, and the images the Bash tool pulled by tag stay as they are:
+The two images the Bash tool pulled by tag are pinned by digest now, to the image each tag named on 2026-12-21 (newer than the ones the first results were measured with, and serving Qwen4; the results of [2026-12-22](results.md#bumped-engines-and-new-models) ran on them). spark-llm pulls them by digest when it installs a vLLM or llama.cpp build, so that first install downloads them again, and the images the Bash tool pulled by tag stay as they are:
 
 | Setting | Default in the Bash tool | Purpose |
 |---|---|---|
@@ -21,7 +21,7 @@ The two images the Bash tool pulled by tag are pinned by digest now, to the imag
 
 [Settings](../README.md#settings) has the package's defaults. Setting either variable runs that image as given, as before. The other downloads the Bash tool left floating are pinned too ([What is pinned](../README.md#what-is-pinned)).
 
-Some engines moved past the Bash tool's pins, each for its own reason ([bumped-engines](../tests/parity/INTENTIONAL_DIFFERENCES.md#bumped-engines)): PolyStrata's upstream serves Qwen4 and now builds on aarch64 itself, TensorFold `1.4.7` is its latest release, with CUDA fixes for Flash-Next and FP8 KV, and blazux's recipe fixes a parser bug that could hide an answer already generated. PolyStrata's title still says "(r0yfire fork)", as v1.0.0 printed it. The results were measured with the Bash tool's:
+Some engines moved past the Bash tool's pins, each for its own reason ([bumped-engines](../tests/parity/INTENTIONAL_DIFFERENCES.md#bumped-engines)): PolyStrata's upstream serves Qwen4 and now builds on aarch64 itself, TensorFold `1.4.7` is its latest release, with CUDA fixes for Flash-Next and FP8 KV, and blazux's recipe fixes a parser bug that could hide an answer already generated. PolyStrata's title still says "(r0yfire fork)", as v1.0.0 printed it. The first results were measured with the Bash tool's, which this table lists (those of [2026-12-22](results.md#bumped-engines-and-new-models) were measured with the package's):
 
 | Setting | Default in the Bash tool | Purpose |
 |---|---|---|

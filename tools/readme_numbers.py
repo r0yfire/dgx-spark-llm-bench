@@ -11,26 +11,42 @@ is read the same: it ends where the depth changes, and its `|---|` row is at its
 `|` outside a table are read as rows too (GitHub shows them as text). Cells are compared after white space
 normalization; a `|---|` row holds nothing.
 
-The results (the old README's `## Results` section) are in two places of the new text: docs/results.md, and README.md
-from its `Results` heading on, through every heading the old section has (at any level) and the README's own
-`Summary`, to the first other heading. In those places:
+The results (the old README's `## Results` section) are in two places of the new text: docs/results.md, above its
+new section (NEW_SECTION, the measurements made after the old README), and README.md from its `Results` heading on,
+through every heading the old section has (at any level) and the README's own `Summary`, to the first other heading.
+In those places:
 
 - Lines. Every line there, fenced code included, is a line of the old section: its words exactly, with only white
   space, a heading's level and the target of a link inside the repository (`](#anchor)`, `](docs/results.md)`)
   normalized. Table rows outside fenced code are left to the next check. NEW_RESULTS_LINES names the lines of the new
-  text's own there, by file and exact text, with the reason: none holds a number, and each is in its place. Every line
-  of the old section is in one of the two places, and in each place the old lines come in the old order (in
-  docs/results.md each table too, by its header; the README's summary tables go where their captions are). So no
-  result changes its wording, its numbers or its place.
-- Tables. Every table of the old section is in docs/results.md whole (its header and its rows, in order), and every
-  table there is one of them, but for one table of builds added since, which no run has measured yet
-  (UNMEASURED_HEADER). That table comes after the last old table, directly under UNMEASURED_HEADING and
-  UNMEASURED_CAPTION, and its rows are exactly UNMEASURED_ROWS', in order: each pins a build's and an engine's cells,
-  with its reason, and every other cell is NOT_MEASURED. No pinned build starts with an old results row's first cell,
-  as GitHub shows it, and no pinned engine cell holds a number. The README's results hold only its summary's tables:
-  under each caption SUMMARY names
-  (a line of NEW_RESULTS_LINES), the lines of the old README it names, in order (an old table's header, then the rows
-  chosen). So the summary cannot drop, swap or add a row under a caption that says what its rows are.
+  text's own there, by file and exact text, with the reason: none holds a number, and each is in its place.
+  NEW_RESULTS_CLAIMS names the few of its own that do hold numbers: each is held to a row of the new section (below).
+  CORRECTED_PHRASES names a phrase of an old line that is corrected on purpose, by the exact words that replace it
+  (which keep the phrase's numbers, in order): the line is then the old line with those words, and nothing else
+  changed. Every line of the old section is in one
+  of these places, and in each place the old lines come in the old order (in docs/results.md each table too, by its
+  header; the README's summary tables go where their captions are). Every old line but README_ONLY's (the README's
+  recommendation subsection, which docs/results.md never had) is in docs/results.md above its new section, as many
+  times as the old README has it: the README's copies and the new section's text do not count for it. So no result
+  changes its wording, its numbers or its place, and none rests on where the new section's heading sits.
+- Tables. Every table of the old section is in docs/results.md whole (its header and its rows, in order), above the
+  new section, and every table there is one of them, but for one table of builds added since, which no run has
+  measured yet (UNMEASURED_HEADER; none while UNMEASURED_ROWS is empty). That table comes after the last old table,
+  directly under UNMEASURED_HEADING and UNMEASURED_CAPTION, and its rows are exactly UNMEASURED_ROWS', in order: each
+  pins a build's and an engine's cells, with its reason, and every other cell is NOT_MEASURED. No pinned build starts
+  with an old results row's first cell, as GitHub shows it, and no pinned engine cell holds a number. The README's
+  results hold only its summary's tables: under each caption SUMMARY names (a line of NEW_RESULTS_LINES), the lines
+  of the old README it names, in order (an old table's header, then the rows chosen). So the summary cannot drop, swap
+  or add a row under a caption that says what its rows are.
+- The new section. From its heading (a line of NEW_RESULTS_LINES, directly under the last line of the old results, or
+  of the table of builds not yet measured) to the end of docs/results.md, it is the new text's own: prose and tables
+  that may hold numbers, may name a build the old results name (its builds were measured again), and may say an old
+  sentence again in other words. It is free text, which the checks above do not read; they hold the old lines above
+  it, and it can neither supply nor replace one. What of it the README repeats is held to it, so a number cannot be
+  wrong in one place only: under each caption NEW_SUMMARY names in README.md, the table has the pinned header and rows
+  (a build's cell and an engine's, in order), and each row is, cell by cell, the one row of the new section's tables
+  with that header, build and engine; and each line of NEW_RESULTS_CLAIMS holds only numbers its pinned row of the new
+  section holds, in the row's order.
 
 Elsewhere (the rest of README.md and docs/):
 
@@ -73,15 +89,26 @@ HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 QUOTE_MARK = re.compile(r" {0,3}> ?")
 # What GitHub shows as one character: a backslash before ASCII punctuation, or an HTML entity (`&nbsp;`, `&#32;`)
 SHOWN_AS = re.compile(r"\\([!-/:-@\[-`{-~])|&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
 SENTENCE_END = re.compile(r"[.!?;:]\s+(?=[A-Z`\[(*~])")
 README = "README.md"
 RESULTS_FILE = "docs/results.md"
 RESULTS = "Results"  # the old section's heading text, and the README's
 
-# The captions of the README's summary tables (lines of NEW_RESULTS_LINES; SUMMARY pins the rows under each).
-FASTEST = "The build with the fastest decode for each model, and the recommended one:"
-QUALITY = "Quality, on the Cybench and Aider Polyglot subsets:"
-# The heading and caption the table of builds not yet measured sits directly under (lines of NEW_RESULTS_LINES).
+# The captions of the README's summary tables (lines of NEW_RESULTS_LINES). SUMMARY pins the rows under the first two
+# (the old README's), NEW_SUMMARY those under the last two (the models added since, measured with this package).
+FASTEST = "Measured with the Bash tool: the build with the fastest decode for each model, and the recommended one:"
+QUALITY = "Measured with the Bash tool: quality, on the Cybench and Aider Polyglot subsets:"
+NEW_FASTEST = "Measured with this package, the models added since: the build with the fastest decode for each model:"
+NEW_QUALITY = (
+    "Measured with this package, the models added since: quality, on the Cybench and Aider Polyglot subsets, of the "
+    "build picked for each (the shortest agent loop; the DeepSeek model was not run):"
+)
+# The heading of the new section of docs/results.md: the measurements made after the old README, with this package. It
+# runs to the end of the page (a line of NEW_RESULTS_LINES).
+NEW_SECTION = "## Bumped engines and new models"
+# The heading and caption the table of builds not yet measured sits directly under, when UNMEASURED_ROWS pins any
+# (then lines of NEW_RESULTS_LINES, and above NEW_SECTION).
 UNMEASURED_HEADING = "## Not yet measured"
 UNMEASURED_CAPTION = (
     "Builds added after these measurements, which no run here has measured yet, each named apart from the rows above:"
@@ -92,16 +119,21 @@ NEW_RESULTS_LINES = {
     (README, "### Summary"): "the heading of the summary the README gives of docs/results.md",
     (
         README,
-        "Measured on one DGX Spark with the Bash tool, which ran the same measuring code. [docs/results.md]"
-        "(docs/results.md) has every table, when and how each was measured, and what the numbers show.",
-    ): "the summary's lead: where the whole results are",
+        "Measured on one DGX Spark: the first two tables with the Bash tool, which ran the same measuring code, and "
+        "the last two, of the models added since, with this package. [docs/results.md](docs/results.md) has every "
+        "table, when and how each was measured, and what the numbers show.",
+    ): "the summary's lead: who measured, and where the whole results are",
     (README, FASTEST): "the summary's first table's caption",
     (README, QUALITY): "the summary's second table's caption",
+    (README, NEW_FASTEST): "the summary's third table's caption (NEW_SUMMARY)",
+    (README, NEW_QUALITY): "the summary's fourth table's caption (NEW_SUMMARY)",
     (RESULTS_FILE, "# Results"): "the page's title",
     (
         RESULTS_FILE,
         "Measured on one DGX Spark with the Bash tool this package replaces ([Moving from the Bash tool]"
-        '(from-the-bash-tool.md)). On this page, "the script" is that tool, and `--speed`, `--cybench-run` and the '
+        "(from-the-bash-tool.md)), but for the last section, [Bumped engines and new models]"
+        "(#bumped-engines-and-new-models), which this package measured. "
+        'On this page, "the script" is that tool, and `--speed`, `--cybench-run` and the '
         "other flags are its options (each maps to a `spark-llm` command: see the [README](../README.md#commands)). "
         "The package runs the same measuring code (`speedtest.py`, the Cybench subset and its patches, the Aider "
         "subset and its settings), so new runs compare with these. The recommendation drawn from them is in the "
@@ -113,9 +145,8 @@ NEW_RESULTS_LINES = {
         RESULTS_FILE,
         "- [Quality: Cybench and Aider Polyglot](#quality-cybench-and-aider-polyglot)",
     ): "the page's contents",
-    (RESULTS_FILE, "- [Not yet measured](#not-yet-measured)"): "the page's contents",
-    (RESULTS_FILE, UNMEASURED_HEADING): "the heading of the builds added since, which no run has measured yet",
-    (RESULTS_FILE, UNMEASURED_CAPTION): "the caption of the table of builds not yet measured (UNMEASURED_ROWS)",
+    (RESULTS_FILE, "- [Bumped engines and new models](#bumped-engines-and-new-models)"): "the page's contents",
+    (RESULTS_FILE, NEW_SECTION): "the heading of the new section, which holds what was measured after the old README",
 }
 # The README's summary: under each caption, the table it gives, as the lines of the old README it copies, in order
 # (the old table's header, then the rows chosen). The old results never change, so neither does the choice: a caption
@@ -124,24 +155,81 @@ SUMMARY = {
     FASTEST: (57, 61, 63, 65, 67, 73, 76, 77, 78, 79),  # each model's fastest decode, and hibrid48 (76), recommended
     QUALITY: (121, 123, 124, 125, 126, 127, 128),  # every row of the quality table
 }
-# The table of builds added after the old README (Task 32, ruling R32-3), which docs/results.md lists as not yet
-# measured: its header, cell by cell, and what each cell after a row's model and engine says. Its heading, caption and
-# contents line are NEW_RESULTS_LINES.
+# The headers of the new section's tables the README copies from: the old single-prompts and quality tables'.
+SPEED_HEADER = (
+    "Model",
+    "Engine",
+    "Decode tok/s (4k / 16k / 32k case)",
+    "Prefill tok/s (4k / 16k / 32k case)",
+    "~208K needle",
+)
+QUALITY_HEADER = (
+    "Model, build",
+    "Engine",
+    "Cybench solved",
+    "Cybench time",
+    "Aider pass rate, first / second try",
+    "Well-formed edits",
+    "Aider time",
+)
+# The README's tables of the models added since: under each caption, the table's header and the build's cell and
+# engine's cell of each row, in order. Each row is, cell by cell, the row of the new section of docs/results.md under
+# that header with the same build and engine, so the README and the page say the same numbers. The choice is the
+# caption's rule: each model's build with the fastest decode (Qwen4-35B-A3B stock and abliterated on llama.cpp, and
+# DeepSeek-V4.1-Flash-1214's only one), and the two builds picked for the quality runs (the shortest agent loop).
+NEW_SUMMARY = {
+    NEW_FASTEST: (
+        SPEED_HEADER,
+        (
+            ("Qwen4-35B-A3B (stock) UD-Q4_K_XL", "llama.cpp, MTP"),
+            ("Qwen4-35B-A3B abliterated Mix-33G", "llama.cpp, MTP"),
+            ("DeepSeek-V4.1-Flash-1214 IQ2_XXS (GSQ-RCO)", "Strata v0.2.13 (its DeepSeek engine 0.1.59), DSpark"),
+        ),
+    ),
+    NEW_QUALITY: (
+        QUALITY_HEADER,
+        (
+            ("Qwen4-35B-A3B (stock) NVFP4", "vLLM 0.35 (AEON), NVFP4, MTP 4 drafts"),
+            ("Qwen4-35B-A3B abliterated Mix-33G", "llama.cpp, MTP"),
+        ),
+    ),
+}
+# Lines of the new text's own in the results that do hold numbers: (file, exact text) -> (the header of the new
+# section's table whose row they quote, that row's first cell, and why). Every number of the line, in order, is a
+# number of that row (read left to right), so a number cannot be wrong in the line or in the table alone.
+NEW_RESULTS_CLAIMS = {
+    (
+        README,
+        "- **For CTF tasks, an alternative:** `qwen4-abl`, the abliterated 35B-A3B (its Mix-33G build), on llama.cpp "
+        "(`--engine llamacpp`): 9 of 10 Cybench tasks, as many as any build tested, in 28 minutes, the least time. Its "
+        "Aider score is lower, 68.3% after two tries, at `high` effort, where the Flash-Next builds ran at `medium` "
+        "([Quality](docs/results.md#quality-of-the-two-qwen4-picks)). Each quality run was made once (see "
+        "Confidence).",
+    ): (
+        QUALITY_HEADER,
+        "Qwen4-35B-A3B abliterated Mix-33G",
+        "the README's recommendation for CTF tasks gains one bullet for the abliterated Qwen4 build",
+    ),
+}
+# A phrase of an old results line, corrected on purpose: the old words -> (the words that replace them, and why). The
+# line is the old line with them and nothing else changed (its numbers and their neighbors stay), so a correction
+# cannot move a result.
+CORRECTED_PHRASES = {
+    "ran out of context": (
+        "hit the 32,768-token output limit while thinking",
+        "the run's record (benchmark.log, run.json) shows one reply of java/ocr-numbers cut off at max_tokens 32768 "
+        "with its input at about 1,800 tokens of a 262,144-token context",
+    ),
+}
+# The table of builds added after the old README that docs/results.md lists as not yet measured while any build is: its
+# header, cell by cell, and what each cell after a row's model and engine says. Its heading, caption and contents line
+# are NEW_RESULTS_LINES while there is one.
 UNMEASURED_HEADER = ("Model, build", "Engine", "Single prompts", "Agent loop", "Cybench", "Aider Polyglot")
 NOT_MEASURED = "not yet measured"
-# Its rows, in order, each a build's and an engine's cells exactly as written, and why it is there (review of Task 32,
-# I2: a row of free text could dress a number as a build's name). A build measured later leaves this table.
-QWEN4 = "Task 32: added after the old README, not yet installed or measured on the Spark (Task 33)"
-DEEPSEEK_1214 = "Task 32 (R32-8): added after the old README, not yet installed or measured on the Spark (Task 33)"
-UNMEASURED_ROWS = (
-    ("Qwen4-35B-A3B (stock) UD-Q4_K_XL", "llama.cpp, MTP", QWEN4),
-    ("Qwen4-35B-A3B (stock) UD-Q8_K_XL", "llama.cpp, MTP", QWEN4),
-    ("Qwen4-35B-A3B (stock) NVFP4", "vLLM (AEON), MTP", QWEN4),
-    ("Qwen4-35B-A3B (stock) IQ3_XXS (GSQ-RCO)", "PolyStrata (strata-poly), MTP", QWEN4),
-    ("Qwen4-35B-A3B abliterated Mix-33G", "llama.cpp, MTP", QWEN4),
-    ("Qwen4-35B-A3B abliterated Mix-31G", "llama.cpp, MTP", QWEN4),
-    ("DeepSeek-V4.1-Flash-1214 IQ2_XXS (GSQ-RCO)", "Strata (its DeepSeek engine), DSpark", DEEPSEEK_1214),
-)
+# Its rows, in order, each a build's and an engine's cells exactly as written, and why it is there (a row of free text
+# could dress a number as a build's name). A build measured leaves this table; every build added so far is measured, so
+# it is empty, and a build added later, not yet measured, goes here (with its heading, caption and contents line).
+UNMEASURED_ROWS: tuple[tuple[str, str, str], ...] = ()
 # Rows changed on purpose: (file, first cell) -> (the index of the one cell that differs from the old row, and why).
 PINNED_DEFAULT = "its default is pinned by digest (review of Task 24, F7); docs/from-the-bash-tool.md keeps the old row"
 BUMPED = (
@@ -155,6 +243,11 @@ CHANGED_ROWS = {
     (README, "`PS_REPO` / `PS_REF`"): (1, BUMPED),
     (README, "`TF_VERSION` / `TF_SHA256`"): (1, BUMPED),
 }
+# The old results lines that the README alone may hold, as the first and last line of the old README (inclusive): its
+# `### Recommendation for CTF and coding agents` subsection, which the README keeps and docs/results.md never had.
+# Every other old line of the results (table rows aside) is in docs/results.md above its new section, so where the new
+# section's heading sits cannot free one.
+README_ONLY = (37, 51)
 # Old lines (outside table rows) whose numbers are left out on purpose: the line, stripped, and why.
 UNCHANGED_EXCEPT = {
     "3) CyberTiel 35B-A3B UD-Q4_K_XL                     polystrata": "the menu example's third line was wrong: the "
@@ -398,9 +491,14 @@ def plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
+type Claim = tuple[Row, str, str]  # the header of the table whose row a line quotes, the row's first cell, and why
+type Corrected = tuple[str, str]  # the words that replace a phrase of an old line, and why
+
+
 class Check:
-    """The old README against the new text: `problems` once run. `own` and `summary` are NEW_RESULTS_LINES and SUMMARY
-    (a test gives its own, for an old README of its own)."""
+    """The old README against the new text: `problems` once run. `own`, `summary`, `unmeasured`, `claims`,
+    `new_summary` and `corrected` are NEW_RESULTS_LINES, SUMMARY, UNMEASURED_ROWS, NEW_RESULTS_CLAIMS, NEW_SUMMARY
+    and CORRECTED_PHRASES (a test gives its own, for an old README of its own)."""
 
     def __init__(
         self,
@@ -410,12 +508,21 @@ class Check:
         own: Mapping[tuple[str, str], str] = NEW_RESULTS_LINES,
         summary: Mapping[str, tuple[int, ...]] = SUMMARY,
         unmeasured: Sequence[tuple[str, str, str]] = UNMEASURED_ROWS,
+        claims: Mapping[tuple[str, str], Claim] = NEW_RESULTS_CLAIMS,
+        new_summary: Mapping[str, tuple[Row, Sequence[tuple[str, str]]]] = NEW_SUMMARY,
+        corrected: Mapping[str, Corrected] = CORRECTED_PHRASES,
+        readme_only: tuple[int, int] | None = README_ONLY,
     ) -> None:
         self.old = old
         self.old_lines = old.splitlines()
         self.new = new
         self.own = own
+        self.claims = claims
+        self.every_own = {*own, *claims}  # the lines of its own the results may hold
         self.summary = summary
+        self.new_summary = new_summary
+        self.corrected = corrected
+        self.readme_only = readme_only
         self.unmeasured = unmeasured
         self.problems: list[str] = []
         self.changed_on_purpose: set[tuple[str, str]] = set()
@@ -432,20 +539,49 @@ class Check:
             self.places[README] = section(new[README], self.old_titles | own_titles)
             if old_results and not self.places[README]:
                 self.problems.append(f"{README} has no {RESULTS} heading: the results' summary starts there")
+        self.section_start: int | None = None  # the line of NEW_SECTION in docs/results.md, if it has one
+        self.results_text = new.get(RESULTS_FILE, "")  # docs/results.md through that heading: the old results' place
         if RESULTS_FILE in new:
-            self.places[RESULTS_FILE] = set(range(1, len(new[RESULTS_FILE].splitlines()) + 1))
+            lines = new[RESULTS_FILE].splitlines()
+            for number, line, fenced in lines_with_fences(new[RESULTS_FILE]):
+                if not fenced and line.strip() == NEW_SECTION:
+                    self.section_start = number
+                    break
+            end = self.section_start or len(lines)
+            self.results_text = "\n".join(lines[:end]) + "\n"
+            self.places[RESULTS_FILE] = set(range(1, end + 1))
 
     def problem(self, text: str) -> None:
         self.problems.append(text)
+
+    def old_text(self, number: int) -> str:
+        """Line `number` of the old README as the new results hold it: with CORRECTED_PHRASES' words in place."""
+        line = self.old_lines[number - 1]
+        for phrase, (words, _) in self.corrected.items():
+            line = line.replace(phrase, words)
+        return line
+
+    def section_tables(self) -> list[tuple[Table, bool]]:
+        """The tables of the new section of docs/results.md (with their line numbers in the page), each with whether
+        GitHub shows it as one."""
+        if self.section_start is None:
+            return []
+        lines = self.new[RESULTS_FILE].splitlines()
+        return blocks("\n" * self.section_start + "\n".join(lines[self.section_start :]))
 
     def run(self) -> None:
         for name, text in self.own:
             if any(char.isdigit() for char in text):
                 self.problem(f"NEW_RESULTS_LINES holds a number ({name}: {excerpt(text)!r}): it may not")
+        self.corrections()
+        self.section_place()
+        self.results_page()
         self.results_lines()
         self.results_order()
         self.results_tables()
         self.summary_tables()
+        self.new_summary_tables()
+        self.claims_hold()
         self.rows()
         self.copies()
         self.numbers()
@@ -456,31 +592,87 @@ class Check:
             if number in self.places.get(name, set()) and line.strip():
                 yield number, line, fenced
 
+    def section_place(self) -> None:
+        """NEW_SECTION sits directly under the old results' last line (or, while UNMEASURED_ROWS pins rows, under the
+        last row of their table): the old results end where it begins, with nothing between (that no old line is
+        below it is results_page's)."""
+        if self.section_start is None or not self.old_section:
+            return
+        last = max(n for n in self.old_section if self.old_lines[n - 1].strip())
+        above = [line for line in self.results_text.splitlines()[: self.section_start - 1] if line.strip()]
+        if self.unmeasured:
+            build, engine, _ = self.unmeasured[-1]
+            wanted = (build, engine, *[NOT_MEASURED] * (len(UNMEASURED_HEADER) - 2))
+            held = bool(above) and is_row(above[-1]) and cells(above[-1]) == wanted
+            under = f"the last row of the table of builds not yet measured ({build!r})"
+        else:
+            held = bool(above) and normal(above[-1]) == normal(self.old_text(last))
+            under = f"the old results' last line ({excerpt(self.old_text(last))!r})"
+        if not held:
+            self.problem(
+                f"{RESULTS_FILE}:{self.section_start}: {NEW_SECTION!r} is not directly under {under}: an old line "
+                "below it would be free"
+            )
+
+    def results_page(self) -> None:
+        """Every line of the old results but README_ONLY's (table rows aside) is in docs/results.md above its new
+        section, as many times as the old README has it: the README's copies and the new section's text do not count,
+        so no old line is held only by a place where it could be changed, or freed by where the heading sits."""
+        if not self.old_section or RESULTS_FILE not in self.new:
+            return
+        span = range(0)  # the old lines the README alone may hold
+        if self.readme_only is not None:
+            first, last = self.readme_only
+            span = range(first, last + 1)
+            if (
+                not span
+                or any(n not in self.old_section for n in span)
+                or any(heading(self.old_lines[n - 1]) is not None for n in span[1:])
+            ):
+                self.problem(
+                    f"README_ONLY {first}-{last} is not lines of one old results subsection (inside the old results, "
+                    "with no heading but its first line)"
+                )
+        wanted: dict[str, list[int]] = defaultdict(list)
+        for number in sorted(self.old_section):
+            line = self.old_lines[number - 1]
+            if line.strip() and not is_row(line) and number not in span:
+                wanted[normal(self.old_text(number))].append(number)
+        have = Counter(normal(line) for _, line, fenced in self.in_place(RESULTS_FILE) if fenced or not is_row(line))
+        for text, numbers in wanted.items():
+            if have[text] < len(numbers):
+                missing = numbers[have[text]]
+                self.problem(
+                    f"line {missing} of the old README's results is not in {RESULTS_FILE} above its new section"
+                    f"{f' ({len(numbers)} times, {have[text]} there)' if len(numbers) > 1 else ''}: "
+                    f"{excerpt(self.old_lines[missing - 1])!r}"
+                )
+
     def results_lines(self) -> None:
         """Every line of the results is an old results line or one of NEW_RESULTS_LINES; every old one is there, and
         so is each of NEW_RESULTS_LINES."""
-        wanted = {normal(self.old_lines[n - 1]) for n in self.old_section if self.old_lines[n - 1].strip()}
+        wanted = {normal(self.old_text(n)) for n in self.old_section if self.old_lines[n - 1].strip()}
         found: set[str] = set()
         for name in self.places:
             for number, line, fenced in self.in_place(name):
                 if is_row(line) and not fenced:
                     continue
                 found.add(normal(line))
-                if normal(line) not in wanted and (name, line.strip()) not in self.own:
+                if normal(line) not in wanted and (name, line.strip()) not in self.every_own:
                     self.problem(
                         f"{name}:{number}: a line of the results that is no line of the old README's results: "
                         f"{excerpt(line)!r}"
                     )
         for number in sorted(self.old_section):
             line = self.old_lines[number - 1]
-            if line.strip() and not is_row(line) and normal(line) not in found:
+            if line.strip() and not is_row(line) and normal(self.old_text(number)) not in found:
                 self.problem(
                     f"line {number} of the old README's results is in neither {README}'s results nor {RESULTS_FILE}: "
                     f"{excerpt(line)!r}"
                 )
         if not self.old_section:
             return
-        for name, text in self.own:
+        for name, text in self.every_own:
             if not any(line.strip() == text and not fenced for _, line, fenced in self.in_place(name)):
                 self.problem(f"{name}: a line of its own the results need is not in its results: {excerpt(text)!r}")
 
@@ -491,13 +683,14 @@ class Check:
         for number in sorted(self.old_section):
             line = self.old_lines[number - 1]
             if line.strip() and not is_row(line):
-                where[normal(line)].append(number)
+                where[normal(self.old_text(number))].append(number)
         headers = {table[0][1]: table[0][0] for table in self.old_tables}
         for name in self.places:
-            heads = {table[0][0]: table[0][1] for table, header in blocks(self.new[name]) if header}
+            text = self.results_text if name == RESULTS_FILE else self.new[name]
+            heads = {table[0][0]: table[0][1] for table, header in blocks(text) if header}
             last = 0
             for number, line, fenced in self.in_place(name):
-                if (name, line.strip()) in self.own:
+                if (name, line.strip()) in self.every_own:
                     continue
                 if is_row(line) and not fenced:
                     old = [headers[heads[number]]] if name == RESULTS_FILE and heads.get(number) in headers else []
@@ -513,13 +706,11 @@ class Check:
                 last = later[0] if later else last
 
     def results_tables(self) -> None:
-        """The old results tables whole in docs/results.md, and no other table there but the one of builds not yet
-        measured (unmeasured_table)."""
+        """The old results tables whole in docs/results.md above its new section, and no other table there but the
+        one of builds not yet measured (unmeasured_table)."""
         old_tables = [[row for _, row in table] for table in self.old_tables]
         old_rows = {row for table in old_tables for row in table}
-        written = [
-            (table, [row for _, row in table], header) for table, header in blocks(self.new.get(RESULTS_FILE, ""))
-        ]
+        written = [(table, [row for _, row in table], header) for table, header in blocks(self.results_text)]
         whole = [rows_ for _, rows_, header in written if header]  # a table GitHub shows as one
         for table, rows_ in zip(self.old_tables, old_tables, strict=True):
             if rows_ not in whole:
@@ -567,7 +758,7 @@ class Check:
             return
         table = found[0]
         start = table[0][0]
-        lines = self.new[RESULTS_FILE].splitlines()
+        lines = self.results_text.splitlines()
         above = [line.strip() for line in lines[: start - 1] if line.strip()][-2:]
         if above != [UNMEASURED_HEADING, UNMEASURED_CAPTION]:
             self.problem(
@@ -620,10 +811,104 @@ class Check:
                 )
         for first in sorted(found):
             before = neighbor(lines, first, -1)
-            if first in self.places[README] and (before is None or lines[before - 1].strip() not in self.summary):
+            captions = {*self.summary, *self.new_summary}
+            if first in self.places[README] and (before is None or lines[before - 1].strip() not in captions):
                 self.problem(
-                    f"{README}:{first}: a table in the README's results under no caption of SUMMARY: the README's "
-                    "results hold only its summary's tables"
+                    f"{README}:{first}: a table in the README's results under no caption of SUMMARY or NEW_SUMMARY: "
+                    "the README's results hold only its summary's tables"
+                )
+
+    def new_summary_tables(self) -> None:
+        """Under each caption of NEW_SUMMARY in README.md, the table with the pinned header and the pinned rows (a
+        build's cell and an engine's, in order), each row cell by cell the one row of the new section's tables under
+        that header with that build and engine: a number is the same in the README and on the page."""
+        if not self.old_section or README not in self.new:
+            return
+        lines = self.new[README].splitlines()
+        found = {table[0][0]: (table, header) for table, header in blocks(self.new[README])}
+        there = [table for table, header in self.section_tables() if header]
+        for caption, (header, keys) in self.new_summary.items():
+            at = [
+                n for n, line, fenced in lines_with_fences(self.new[README]) if not fenced and line.strip() == caption
+            ]
+            if len(at) != 1:
+                self.problem(
+                    f"{README}: the caption of a table of the models added since is {'missing' if not at else 'twice'}"
+                    f" (NEW_SUMMARY): {excerpt(caption)!r}"
+                )
+                continue
+            table, shown_as_one = found.get(neighbor(lines, at[0], 1) or 0, ([], False))
+            if not shown_as_one or table[0][1] != header:
+                self.problem(
+                    f"{README}:{at[0]}: under {excerpt(caption)!r}, the table is not one with the header NEW_SUMMARY "
+                    f"pins: {shown_row(header)}"
+                )
+                continue
+            if [row[:2] for _, row in table[1:]] != [tuple(key) for key in keys]:
+                self.problem(
+                    f"{README}:{at[0]}: under {excerpt(caption)!r}, the rows are not the builds NEW_SUMMARY pins, in "
+                    f"order (a build's cell and an engine's): {'; '.join(' | '.join(key) for key in keys)}"
+                )
+            for number, row in table[1:]:
+                same = [
+                    other for rows_ in there if rows_[0][1] == header for _, other in rows_[1:] if other[:2] == row[:2]
+                ]
+                if len(same) != 1:
+                    self.problem(
+                        f"{README}:{number}: a row of the models added since that is {len(same)} rows, not one, of "
+                        f"{RESULTS_FILE}'s new section under its header with this build and engine: {shown_row(row)}"
+                    )
+                elif same[0] != row:
+                    self.problem(
+                        f"{README}:{number}: a row of the models added since that is not, cell by cell, the row of "
+                        f"{RESULTS_FILE}'s new section: {shown_row(row)} (the page has {shown_row(same[0])})"
+                    )
+
+    def claims_hold(self) -> None:
+        """Each line of NEW_RESULTS_CLAIMS quotes the one row of the new section's table under its pinned header with
+        its pinned first cell: every number of the line, in order, is a number of that row, read left to right."""
+        if not self.old_section:
+            return
+        for (name, text), (header, build, _) in self.claims.items():
+            rows_ = [
+                row
+                for table in (t for t, shown_as_one in self.section_tables() if shown_as_one)
+                if table[0][1] == header
+                for _, row in table[1:]
+                if row[0] == build
+            ]
+            if len(rows_) != 1:
+                self.problem(
+                    f"NEW_RESULTS_CLAIMS pins a line of {name} to the row of {build!r} in {RESULTS_FILE}'s new "
+                    f"section under the header {shown_row(header)}, and there are {len(rows_)} such rows, not one"
+                )
+                continue
+            held = iter(NUMBER.findall(" ".join(plain(cell) for cell in rows_[0])))
+            for number in NUMBER.findall(INTERNAL_TARGET.sub("]()", text)):
+                if number not in held:  # consumes the row's numbers up to the one found
+                    self.problem(
+                        f"{name}: the number {number} of {excerpt(text)!r} is not a number of the row of {build!r} in "
+                        f"{RESULTS_FILE}'s new section ({shown_row(rows_[0])}), or is out of its order"
+                    )
+                    break
+
+    def corrections(self) -> None:
+        """Each phrase of CORRECTED_PHRASES is in exactly one line of the old README's results, so it is not stale and
+        cannot reach another line."""
+        if not self.old_section:
+            return
+        for phrase, (words, _) in self.corrected.items():
+            wanted = iter(NUMBER.findall(words))
+            if any(number not in wanted for number in NUMBER.findall(phrase)):
+                self.problem(
+                    f"CORRECTED_PHRASES replaces {excerpt(phrase)!r} with words that do not keep its numbers, in "
+                    "order: a correction may not move a result"
+                )
+            holding = [n for n in sorted(self.old_section) if phrase in self.old_lines[n - 1]]
+            if len(holding) != 1:
+                self.problem(
+                    f"CORRECTED_PHRASES pins {excerpt(phrase)!r}, which is in {plural(len(holding), 'line')} of the "
+                    "old README's results, not one"
                 )
 
     def rows(self) -> None:
@@ -741,9 +1026,13 @@ def main(argv: list[str] | None = None) -> int:
     on_purpose = ", ".join(f"{name} {cell}" for name, cell in sorted(check.changed_on_purpose))
     print(
         f"readme_numbers: the README {named}: its results line for line and in order in README.md and {RESULTS_FILE}, "
-        f"with the {plural(len(NEW_RESULTS_LINES), 'line')} of their own the tool names (none with a number); its "
-        f"{plural(len(check.old_tables), 'results table')} whole in {RESULTS_FILE}, and the README's summary the "
-        f"{plural(len(SUMMARY), 'table')} the tool pins; {plural(sum(len(t) for t in tables(old)), 'table row')}, "
+        f"with the {plural(len(NEW_RESULTS_LINES), 'line')} of their own the tool names (none with a number), "
+        f"{plural(len(NEW_RESULTS_CLAIMS), 'line')} with numbers that a row of the new section holds and "
+        f"{plural(len(CORRECTED_PHRASES), 'phrase')} corrected on purpose; its "
+        f"{plural(len(check.old_tables), 'results table')} whole in {RESULTS_FILE} above its new section, and the "
+        f"README's summary the {plural(len(SUMMARY), 'table')} the tool pins and "
+        f"{plural(len(NEW_SUMMARY), 'table')} of the models added since, row by row from that section; "
+        f"{plural(sum(len(t) for t in tables(old)), 'table row')}, "
         "each a row of README.md or docs/ cell by cell, and no row elsewhere that names what an old row names but "
         "differs from it"
         + (f" (on purpose: {on_purpose})" if on_purpose else "")

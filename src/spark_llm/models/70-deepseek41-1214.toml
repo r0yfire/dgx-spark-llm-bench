@@ -9,12 +9,15 @@
 # and no --engram-meta (Strata v0.2.13's tools/dsv41/pack_gguf.py: main, engram_is_last_shard). The drafter is
 # Unsloth's 1214 DSpark (Q8_0, 8 GB), in a shared folder of 1214's own (1017's files cannot be reused); the pack's
 # drafter settings, the run config's and the expert profile are 1017's 2.00 bpw set's, as the geometry and the expert
-# allocation are the same (the profile is refined on the Spark before it is measured: docs/engines/strata.md).
+# allocation are the same (the profile is refined on the Spark, by serving, before it is measured:
+# docs/engines/strata.md).
 #
 # Strata pins none of these (its setup.py names 1017's files only), so the build is pinned to each repo's main on
 # 2026-12-21 (the Hugging Face revision API), with the Hub's SHA-256 of every file at that revision, which the engine
-# checks; `spark-llm pins check` follows both repos. Added after the Bash tool and not measured yet. No Cybench
-# sampling, as for 1017's sets. disk_gb is the default: the strata engine computes what an install still downloads.
+# checks; `spark-llm pins check` follows both repos. Added after the Bash tool; measured on 2026-12-22 (docs/results.md,
+# "DeepSeek-V4.1-Flash-1214"), after its profile was refined by serving 24 mixed prompts. No Cybench sampling and no
+# Aider settings, as for 1017's sets, so the package runs neither for it. disk_gb is the default: the strata engine
+# computes what an install still downloads.
 
 [[models]]
 id = "deepseek41-1214"

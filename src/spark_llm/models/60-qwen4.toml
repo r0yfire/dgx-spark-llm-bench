@@ -9,9 +9,10 @@
 # its card recommends where the memory allows, and Mix-31G), each one file with the MTP head and the n-gram table in
 # it (the repo is gated: accept its terms on Hugging Face first).
 #
-# None of these is measured yet, and none was installed when they were added: each build is pinned to its repo's
-# main on 2026-12-21 (the Hugging Face revision API), the revision their first install downloads. A model's first
-# build is its default engine; llama.cpp is first for both models until they are measured.
+# Each build is pinned to its repo's main on 2026-12-21 (the Hugging Face revision API), the revision the first install
+# downloaded; all six were measured on 2026-12-22 (docs/results.md, "Bumped engines and new models"). A model's first
+# build is its default engine, and llama.cpp stays first for both models: it has the fastest decode (the README's
+# rule). vLLM has the shortest agent loop and the fastest prefill for the stock model.
 
 [[models]]
 id = "qwen4"
@@ -60,7 +61,8 @@ served = "Qwen4-35B-A3B"
 # recipes/spark-single-nvfp4.sh): Qwen4's parsers, and the n-gram (PLE) table read in place from the checkpoint's own
 # safetensors (vLLM's upstream disk offload, which writes nothing: vLLM v0.35.0 docs/features/engram.md, "Disk offload
 # (Qwen4Exp)"), with the image's own file-backed table, which it would build under /ple in the container, turned off.
-# The checkpoint carries its MTP head, which VLLM_SPEC's default drafts with (Task 33 measures 1, 2 and 4 tokens).
+# The checkpoint carries its MTP head, which VLLM_SPEC's default drafts with: 4 tokens, which decoded fastest at 4k and
+# 16k against 1 and 2 (docs/results.md, "Qwen4 drafting on vLLM").
 server_args = [
     "--reasoning-parser", "qwen4", "--enable-auto-tool-choice", "--tool-call-parser", "qwen4",
     "--engram-config", '{"disk_offload": true}',

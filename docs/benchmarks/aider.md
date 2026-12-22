@@ -40,6 +40,15 @@ spark-llm aider stats        # Aider's report of the latest run
 | `AIDER_EFFORT` | none | the reasoning effort, through the chat template (unset: the template's own default) |
 | `AIDER_MAX_TOKENS` | `32768` | the output limit of each reply |
 
+## Reading the stats
+
+`spark-llm aider stats` prints Aider's own `stats.txt`. Two of its counters are easy to misread:
+
+- `exhausted_context_windows` counts replies Aider got no answer from because a token limit was hit: a context overflow, or a reply cut off at the output limit (`AIDER_MAX_TOKENS`, 32,768 tokens by default). Aider shows the same "has hit a token limit!" message and "Input tokens: ~N of 0" for both ("of 0": it has no limits on file for these models). In the runs here every one counted was the second kind, a reply cut off at 32,768 tokens: all but one were still thinking, and the one that was not, a Qwen4 reply, was a few dozen tokens into its edit. In the two Qwen4 runs the longest prompt was about 26,000 tokens, and the one of the Inkling-2-Mini heretic run (java/ocr-numbers) had an input of about 1,800 tokens, against a context of 262,144. Such a reply ends the try with no edit, and Aider then offers a link ("Open URL for more info?").
+- `user_asks` counts Aider's own questions to the user, which the benchmark answers "yes" at once: "Attempt to fix lint errors?" after an edit (Aider's built-in linter flags some valid C++ and the model is asked to fix it, whichever model it is), and "Open URL for more info?" after a cut-off reply. It does not count the model's questions to the user, which show only as a failed first try.
+
+Neither counter is a score: a cut-off reply counts as one failed try, and the lint and link prompts are answered and written to the exercise's chat history (`.aider.chat.history.md`).
+
 ## Pins
 
 Aider and the exercises are pinned by commit (`aider_ref` and `polyglot_ref` in `src/spark_llm/benchmarks/aider/benchmark.toml`). The benchmark image is tagged `spark-llm-aider-benchmark:<the first 12 characters of aider_ref>`, so a new commit builds a new image; the setup skips the build while Docker holds that tag. What the Dockerfile at that commit fetches while it builds (its base image, the language toolchains, the packages it installs) is not pinned ([what floats](../security.md#what-floats-and-why)).

@@ -15,10 +15,10 @@ max_ctx = 262144  # the model's native window (the recipe's YaRN option is not u
 recipe_repo = "https://github.com/blazux/qwen3.8-Flash-DGX.git"
 # Bumping it means reading the base image again from the new commit's Dockerfile (its FROM line): the install refuses
 # a recipe whose Dockerfile does not start FROM images.base.
-# 26370b8 (Task 31; the results used the Bash tool's commit, tests/parity/differences.toml, bumped-engines): its patch
-# 25 fixes a parser alignment bug that could hide an answer already generated; patch 26 is opt-in. The Dockerfile's
-# FROM, serve.sh and the fp8 converter are unchanged. Bumping it also means diffing tools/, scripts/ and profiles/
-# with the Bash tool's 01731a1, since blazux-hf/ is shared (differences.toml, vllm-flash-recipe-checkout;
+# 26370b8 (Task 31; the first results used the Bash tool's commit, tests/parity/differences.toml, bumped-engines):
+# its patch 25 fixes a parser alignment bug that could hide an answer already generated; patch 26 is opt-in. The
+# Dockerfile's FROM, serve.sh and the fp8 converter are unchanged. Bumping it also means diffing tools/, scripts/ and
+# profiles/ with the Bash tool's 01731a1, since blazux-hf/ is shared (differences.toml, vllm-flash-recipe-checkout;
 # test_engine_vllm_flash.py, CACHE_CHECKED_AT, fails until then).
 recipe_ref = "26370b82b603ef12f5714393d551de0b223ed6e6"
 

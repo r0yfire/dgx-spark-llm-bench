@@ -30,10 +30,10 @@ data = "polystrata-data"  # packs, run configs, the drafters
 pid_file = ".polystrata.pid"
 engine_store = "polystrata-checkout/terminal/engine-feed"  # the Strata engine, from `strata update --no-control`
 
-# Upstream at 1244899 (Task 31; the results used the fork's commit, as the Bash tool pinned it): it serves Qwen4-35B-A3B
-# on strata-poly and carries the aarch64 fix the fork existed for. The repo is cloned only when the package's checkout
-# is missing: an existing one keeps its own origin. The Bash tool keeps the fork and its commit (differences.toml,
-# bumped-engines).
+# Upstream at 1244899 (Task 31; the first results used the fork's commit, as the Bash tool pinned it): it serves
+# Qwen4-35B-A3B on strata-poly and carries the aarch64 fix the fork existed for. The repo is cloned only when the
+# package's checkout is missing: an existing one keeps its own origin. The Bash tool keeps the fork and its commit
+# (differences.toml, bumped-engines).
 [[env]]
 name = "PS_REPO"
 default = "https://github.com/simplexai-labs/PolyStrata.git"
