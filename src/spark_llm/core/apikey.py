@@ -1,6 +1,7 @@
 """The API key: made once (mode 600) in the state folder's `.api_key`, and read from there. It never goes on a command
 line: servers get it from that file or from their environment, and the package's requests send it as a header."""
 
+import contextlib
 import re
 import secrets
 
@@ -47,6 +48,17 @@ class ApiKey:
             raise SparkLlmError(f"the API key file {key_file} is not UTF-8 text") from None
         return _WHITE_SPACE.split(text, maxsplit=1)[0]
 
+    def check(self) -> None:
+        """Refuse, in one line, a key file that is not UTF-8 text (as `_key_text` does), before a start stops or
+        launches anything, in a dry run too: the start's later reads of the key (the launch's environment, the
+        readiness check, the state check) would refuse it only once the old server is stopped and the new one is up.
+        The file is only read: a missing or empty one is made by the start later; one that cannot be read (a folder
+        at the name, no permission) is left to those later reads, as before."""
+        files, key_file = self._ctx.files, self._ctx.paths.key_file
+        if files.is_file(key_file):
+            with contextlib.suppress(OSError):
+                self._key_text()
+
     def existing(self) -> str | None:
         """The key when the key file holds one, else None: read, never made, in a dry run too (container_env checks its
         values against it before anything runs; a key made later is random, so no value written before holds it)."""
@@ -57,7 +69,7 @@ class ApiKey:
 
     def env(self, name: str) -> dict[str, str]:
         """`{name: key}` for a server's environment; `{}` under --dry-run, where the key is never read (a launch
-        reused as the dry-run preview shows the command without it, as vllm_start and vf_start do; engine map G7)."""
+        reused as the dry-run preview shows the command without it, as vllm_start and vf_start do)."""
         if self._ctx.settings.dry_run:
             return {}
         return {name: self.read()}

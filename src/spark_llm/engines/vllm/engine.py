@@ -1,6 +1,6 @@
 """vLLM, the Spark build (AEON image), in Docker (spark-llm.sh: needs_drafter 282-283, install 293, set_model_args 1284,
 missing_for 1302-1305, the auth module before stop_all 1546, vllm_start 1485-1505, wait_ready 1435, write_active
-1573-1576; engine map 1.5).
+1573-1576).
 
 vLLM's own key check guards only some routes, so the server also loads the key-checking middleware (core.vllm), whose
 module a real start writes before it stops what serves; the key reaches the container by name only (`-e
@@ -8,7 +8,7 @@ VLLM_API_KEY`), from the docker client's environment. Everything else a start co
 `launch`, which is also the dry run's preview: the config.json correction, the image's own PYTHONPATH, the speculative
 decoding settings (VLLM_SPEC: unset is the MTP default, empty is off) and the DFlash2 drafter a dflash spec needs.
 
-Since v1.0.0 (Task 32), a build may give its container variables of its own (the option container_env), and a dflash
+Since v1.0.0, a build may give its container variables of its own (the option container_env), and a dflash
 spec on a build with no DFlash2 drafter is refused at once, where vLLM would refuse it only once the container runs."""
 
 import re

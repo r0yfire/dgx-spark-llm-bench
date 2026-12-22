@@ -51,7 +51,7 @@ def _option_value(value: object) -> OptionValue:
 
 def compact_json(value: object) -> str:
     """`value` as the oracle writes such JSON: compact, keys in their order (thinking_off, CYBENCH_EXTRA_BODY): speed's
-    --extra-body from thinking_off (spark-llm.sh 1651, 1662) and, from Task 22, Cybench's CYBENCH_EXTRA_BODY (1750),
+    --extra-body from thinking_off (spark-llm.sh 1651, 1662) and Cybench's CYBENCH_EXTRA_BODY (1750),
     whose JSON tests/unit/test_declarations.py checks against the oracle's."""
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
@@ -68,7 +68,7 @@ PINNED_IMAGE = re.compile(r"(?P<repo>[a-z0-9][a-z0-9._/:-]*)@sha256:[0-9a-f]{64}
 def check_image_tags(
     image_tags: Mapping[str, str], images: Mapping[str, str], env: list[EnvSetting], *, table: str = "image_tags"
 ) -> None:
-    """Each `image_tags` entry: the tag an image pinned by digest was read from (Task 24), keyed by the image's name
+    """Each `image_tags` entry: the tag an image pinned by digest was read from, keyed by the image's name
     in its file (an `images` key, or the setting whose default it is). The image must be pinned by digest, and the tag
     a tag of the same repo (`<repo>:<tag>`). `tracks` entries are checked the same way (`table` names the table)."""
     defaults = {setting.name: setting.default for setting in env}
@@ -84,7 +84,7 @@ def check_image_tags(
             raise ValueError(f"{table}.{name}: {tag!r} is not a tag of {repo}")
 
 
-# A `tracks` value that holds its pin: `held: <why it must not move>` (ruling R25-7).
+# A `tracks` value that holds its pin: `held: <why it must not move>`, which pins check shows instead of a newer value.
 HELD = "held: "
 # The ends of a [pins] key that holds a commit (`ref`, `recipe_ref`, `commit`), cloned from its `<prefix>repo`.
 COMMIT_KEY_ENDS = ("ref", "commit")
@@ -117,9 +117,10 @@ def release_key(pins: Mapping[str, str], env: list[EnvSetting]) -> str | None:
 
 def check_renamed(pins: Mapping[str, str]) -> None:
     """`renamed_to`: the GitHub repository a `releases` URL names, under its name now (`<owner>/<repo>`). pins check
-    asks GitHub's API about the release there, since GitHub answers the old name with a redirect it does not follow
-    (R30-11); the downloads keep `releases`, which GitHub redirects to the new name (veloGB10 keeps the Bash tool's
-    URL: R31-12). Never the name `releases` already has, in any case: that would say nothing was renamed."""
+    asks GitHub's API about the release there, since GitHub answers the old name with a redirect it does not follow;
+    the downloads keep `releases`, which GitHub redirects to the new name (veloGB10 keeps the Bash tool's URL, by
+    which v1.0.0 finds its server). Never the name `releases` already has, in any case: that would say nothing was
+    renamed."""
     if "renamed_to" not in pins:
         return
     match = GITHUB_RELEASES.fullmatch(pins.get("releases", ""))
@@ -404,7 +405,7 @@ class EngineSpec(_Schema):
 def _inside_state_folder(path: str) -> bool:
     """Whether `path`, joined to the state folder (Engine.path), names something strictly inside it, spelled one
     way: relative, and every `/`-separated part a name, not empty (`a//b`, `a/`), blank, `.` or `..`. `.` alone would
-    be the state folder itself, which `cleanup weights` would then remove (checkpoint 4, F1)."""
+    be the state folder itself, which `cleanup weights` would then remove."""
     return not path.startswith("/") and all(part.strip() and part not in (".", "..") for part in path.split("/"))
 
 
@@ -428,7 +429,7 @@ class BenchmarkSpec(_Schema):
 
 
 class ToolPins(_Schema):
-    """tools.toml: the tools installed from PyPI, each at its pinned version (the Spark's, Task 24; "" would install
+    """tools.toml: the tools installed from PyPI, each at its pinned version (the Spark's; "" would install
     the latest, as the oracle does, and tests/unit/test_pins.py refuses it)."""
 
     pypi: dict[str, str]

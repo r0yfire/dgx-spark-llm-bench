@@ -1,8 +1,8 @@
-"""What PolyStrata and Strata share (engine map S4, S5, S6): Strata's `serve/server.py`, which both start with the key
+"""What PolyStrata and Strata share: Strata's `serve/server.py`, which both start with the key
 in its environment (spark-llm.sh ps_start 537-541, st_start 771-776); the run config the engine's own interpreter
 writes before a start or prints for a dry run, from a here-document of the engine's (ps_strata_json 436-479 with
 ps_strata_config 490-495 and ps_start 531-535; st_json 724-748 with st_config 749-753 and st_start 766-769), with the
-two lines a dry run says before it (one copy of them: review of Task 19, F6); the stamp a pack carries (ps_pack_want,
+two lines a dry run says before it (one copy of them); the stamp a pack carries (ps_pack_want,
 ps_pack_ok 374-375 and 412; st_pack_want, st_pack_ok 694-695 and 712); and a value of a JSON file such as a run config
 read and printed as the oracle's python3 reads and prints it into `$(...)` (ps_engine_version 481-488, st_cfg_get
 754-760).
@@ -59,7 +59,7 @@ class RunConfigScript:
     def write(self, model: str, config: Path, args: Sequence[str]) -> None:
         """`<x>_json write <model> <config> >&2 || die "could not write the <label> run config of <model>"`: the
         interpreter writes `config`, and what it says, on stdout or stderr, goes to stderr as it says it (a run with
-        `stdout_to_stderr`: engine map G8; checkpoint 4, F9). It changes the machine, so it is a run: a dry run would
+        `stdout_to_stderr`). It changes the machine, so it is a run: a dry run would
         only print its line (no start calls it then: prepare is a real run's step). A folder that is not there fails as
         `( cd <folder> && ... )` does: the shell's line on stderr, nothing run, then the error."""
         ctx = self._ctx
@@ -78,7 +78,7 @@ class RunConfigScript:
         say `(dry run: no run config to show: <label> or its <engine> engine is not installed under
         <installed_under>)`. The preview runs under the oracle's set -e, so a failure (the interpreter's own message
         already on stderr) ends the run with the interpreter's status and no `error:` line of the package's
-        (CommandFailed, shown; engine map G13)."""
+        (CommandFailed, shown)."""
         console = self._ctx.console
         if not installed:
             missing = f"{self.label} or its {self.engine} engine is not installed under {installed_under}"
@@ -110,7 +110,7 @@ def read_json(files: Files, path: Path) -> object:
     """The JSON file `path` as the oracle's python3 reads it (`json.load(open(path))`, `json.loads(path.read_text())`):
     its bytes decoded as strict UTF-8 (the codec python3 opens text with on the Spark, under its UTF-8 locale and in
     Python's UTF-8 mode under C), then parsed. So a byte-order mark, UTF-16 or bytes that are not UTF-8 fail as they
-    fail there (review of Task 19, F5); `json.loads` of the bytes would sniff the encoding and take them. Raises
+    fail there; `json.loads` of the bytes would sniff the encoding and take them. Raises
     OSError when the file cannot be read and ValueError (UnicodeDecodeError, JSONDecodeError) when it is not such
     JSON."""
     return json.loads(files.read_bytes(path).decode("utf-8"))

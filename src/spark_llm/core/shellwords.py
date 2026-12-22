@@ -3,10 +3,10 @@
 Aider extras) passes on from a variable's text. Shell semantics, not the engine contract (core.engine), which uses
 it through Engine.words.
 
-Also the other shell semantics the engines and benchmarks share, each spelled once (review of Task 22, F3): how the
+Also the other shell semantics the engines and benchmarks share, each spelled once: how the
 Bash script's tools take a program's output as lines (`lines`), how an unquoted `$(...)` splits it into words without
 globbing (`words`), how test(1) reads an integer operand (`bash_integer`), and the last line of the traceback one of
-the Bash tools' python3 programs dies with (`traceback_last_line`; checkpoint 5, F9)."""
+the Bash tools' python3 programs dies with (`traceback_last_line`)."""
 
 import re
 from pathlib import Path

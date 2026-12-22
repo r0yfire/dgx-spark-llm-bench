@@ -12,7 +12,7 @@ Version 1.0.0 of this repository was two Bash scripts, `spark-llm.sh` and `aider
 
 ## Defaults that changed
 
-The two images the Bash tool pulled by tag are pinned by digest now, to the image each tag named on 2026-12-21 (newer than the ones the first results were measured with, and serving Qwen4; the results of [2026-12-22](results.md#bumped-engines-and-new-models) ran on them). spark-llm pulls them by digest when it installs a vLLM or llama.cpp build, so that first install downloads them again, and the images the Bash tool pulled by tag stay as they are:
+The two images the Bash tool pulled by tag are pinned by digest now, to the image each tag named on 2026-12-21 (newer than the ones the first results were measured with, and serving Qwen4; the results of [2026-12-22](results.md#bumped-engines-and-new-models) ran on them). spark-llm pulls them by digest when it installs a vLLM or llama.cpp build, so that first install downloads them again, and the images the Bash tool pulled by tag stay as they are until a cleanup removes them ([below](#what-cleanup-containers-removes)):
 
 | Setting | Default in the Bash tool | Purpose |
 |---|---|---|
@@ -33,6 +33,20 @@ Some engines moved past the Bash tool's pins, each for its own reason ([bumped-e
 | [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | GGUF mixture-of-experts models | native: `strata-poly` built from [our fork](https://github.com/r0yfire/PolyStrata/tree/spark-aarch64) (CyberTiel), the Strata engine's signed release (Qwen3.8-Flash-Next) |
 
 The Bash tool also built `vllm-flash`'s image from blazux's recipe at `01731a1` (the package: `26370b8`), which is not a setting. veloGB10 stays at the Bash tool's `v0.8.1`, in the Bash tool's folder: the Bash tool finds a running veloGB10 server by that release's path, so spark-llm moves to `v0.8.6`, its latest, only once the Bash tool no longer shares the state folder ([veloGB10](engines/velogb10.md)).
+
+## What `cleanup containers` removes
+
+`spark-llm cleanup containers` (and `weights` and `all`, which go on from it) stops every server, removes Cybench's containers and its network as the Bash tool's `--cleanup containers` does, then removes these images. A removal that fails (an image not there, or one a container still uses) is ignored, as in the Bash tool.
+
+| Image | What is removed |
+|---|---|
+| vLLM and llama.cpp, at their defaults | The pinned image, by its digest, and the tag the Bash tool pulled (`ghcr.io/aeon-7/aeon-vllm-ultimate:latest`, `ghcr.io/ggml-org/llama.cpp:server-cuda13`). Docker removes an image once no tag names it, so this also removes the older image the Bash tool pulled by that tag, as the Bash tool's own cleanup does. |
+| vLLM or llama.cpp set to another image (`VLLM_IMAGE`, `LLAMA_IMAGE`) | That image, by the name given, as in the Bash tool. |
+| vllm-flash | The image spark-llm built, `qwen38-flash-dgx:v0.33-26370b82`. The one the Bash tool built, `qwen38-flash-dgx:v0.33-01731a10`, stays: `docker rmi qwen38-flash-dgx:v0.33-01731a10` removes it once the Bash tool no longer needs it. |
+| vllm-myllmbox and SGLang | Their images, by the digest both tools pin. |
+| Cybench's agent | The pinned image, by its digest, and the tag the Bash tool ran (`cybench/cybench:latest`). |
+
+Neither tool removes the base image that `vllm-flash`'s image is built from, or Aider's image.
 
 ## What the Bash tool pinned
 

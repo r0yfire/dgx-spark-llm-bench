@@ -430,6 +430,21 @@ def test_run_refuses_a_server_that_does_not_answer() -> None:
     assert not m.files.exists(CY / ".env")
 
 
+def test_a_key_file_that_is_not_utf8_ends_the_run_in_one_line() -> None:
+    # The oracle's run reads the key's bytes; the package reads it as text, before it asks the server: one line naming
+    # the file, never its bytes, and no .env (differences.toml, key-file-not-utf8)
+    m = running()
+    m.files.remove(HOME / ".api_key")
+    m.files.add_file(HOME / ".api_key", b"sk-local-\xff\n", mode=0o600)
+
+    with pytest.raises(SparkLlmError) as raised:
+        cybench(m).run(["1"])
+
+    assert str(raised.value) == f"the API key file {HOME / '.api_key'} is not UTF-8 text"
+    assert raised.value.__suppress_context__
+    assert m.http.requests == [] and not m.files.exists(CY / ".env")
+
+
 def test_a_dry_run_says_what_it_would_do_and_does_nothing() -> None:
     m = running()
     object.__setattr__(m.ctx, "settings", m.ctx.settings.model_copy(update={"dry_run": True}))

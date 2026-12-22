@@ -136,7 +136,7 @@ def _settle(
     Meanwhile its stdin is closed and its output read and dropped (a query's result is never used once
     interrupted), so it never blocks on a full pipe. Further Ctrl-Cs only wait on, as bash's do. `terminated_at`: when
     a timed query's program already got its SIGTERM (a Ctrl-C inside _time_out's kill grace), so its SIGKILL still
-    comes KILL_AFTER seconds after that, as `timeout -k` keeps its alarm through a Ctrl-C (review of Task 11, F3)."""
+    comes KILL_AFTER seconds after that, as `timeout -k` keeps its alarm through a Ctrl-C."""
     if own_group:
         _signal_group(process, signal.SIGINT)
     if process.stdin is not None:
@@ -364,7 +364,7 @@ class SubprocessCommands:
                             else:
                                 process.communicate(None if input is None else input.encode())
                         except KeyboardInterrupt:  # Ctrl-C: the program finishes handling it first, as under bash
-                            # (a program in a group of its own gets it from here: checkpoint 5, F5)
+                            # (a program in a group of its own gets it from here: differences.toml, cybench-interrupt)
                             _settle(process, own_group=_in_its_own_group(process), deadline=None)
                             raise
                         except BaseException:

@@ -16,6 +16,7 @@ from spark_llm.benchmarks.aider.plugin import ERROR, SAY, SCRIPT, SUBSET, Aider
 from spark_llm.core.lock import HELD_VARIABLE
 from spark_llm.errors import Reported
 from spark_llm.ports import Quiet
+from tests.fakes.http import HiddenKey
 from tests.parity import cases, compare
 from tests.unit.machine import HOME, Machine, machine, registry
 from tests.unit.test_speed_benchmark import ports_of
@@ -658,6 +659,34 @@ def test_a_dry_run_shows_the_container_and_writes_nothing() -> None:
         f" >> {out}/benchmark.log"
     )  # fmt: skip
     assert not m.files.exists(HOME / "results")
+
+
+def test_a_dry_run_reads_the_key_and_sends_it_only_in_the_runs_check_of_the_model_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # As docs/security.md says: under --dry-run, the run reads the key file and sends the key, as a header, in its one
+    # request, the model server's /models (as a real run does); the toolchain check reads it too and sends it nowhere.
+    # Neither prints or changes it: the preview gives docker `-e OPENAI_API_KEY` with no value.
+    m = serving()
+    object.__setattr__(m.ctx, "settings", m.ctx.settings.model_copy(update={"dry_run": True}))
+    reads: list[Path] = []
+    read_bytes = m.files.read_bytes
+    monkeypatch.setattr(m.files, "read_bytes", lambda path: reads.append(path) or read_bytes(path))
+    key_reads: dict[str, int] = {}
+
+    for command in (["aider", "run", "2"], ["aider", "toolchains"]):
+        assert cli.main(["--dry-run", *command], env=ENV, ports=ports_of(m)) == 0
+        key_reads[command[1]] = reads.count(HOME / ".api_key") - sum(key_reads.values())
+
+    assert key_reads == {"run": 1, "toolchains": 1}
+    sent = [(request.method, request.url, request.key) for request in m.http.requests]  # keys held as HiddenKey
+    want = [("GET", f"http://{HOSTIP}:8000/v1/models", HiddenKey(KEY))]
+    assert sent == want
+    assert m.commands.runs == []
+    printed = any(KEY in line.text for line in m.console.lines)
+    unchanged = m.files.read_text(HOME / ".api_key") == f"{KEY}\n"
+    assert not printed and unchanged
+    assert sum("-e OPENAI_API_KEY -e" in line.text for line in m.console.lines) == 2  # the run's and the check's
 
 
 # ---------------------------------------------------------------- toolchains

@@ -1,6 +1,5 @@
 """The shared flows every engine plugs into: install, start, stop, status and cleanup, in the oracle's order
-(spark-llm.sh install_model 285-305, start_model 1521-1566, stop_all 1469-1483, status 1629-1645, cleanup 1827-1854;
-engine map, section 0 and G2, G11).
+(spark-llm.sh install_model 285-305, start_model 1521-1566, stop_all 1469-1483, status 1629-1645, cleanup 1827-1854).
 
 The flows never branch on an engine's name: each step that differs is a hook of the engine (core.engine.Engine), and
 what the oracle does once for all engines (the container sweep, one `du`, one `rm -rf` of the weights) is done here
@@ -100,15 +99,15 @@ class Lifecycle:
     # ---------------------------------------------------------------- start
 
     def start(self, model: str, engine_name: str | None = None) -> None:
-        """start_model, in the oracle's order: resolve (a build with half a DFlash2 drafter refused there),
-        check_bind, the engine's context (its CTX checks), Docker for a docker engine, every engine's settings check in
-        registry order, the missing files and the model's arguments, then the verdict: a real run fails on anything
-        missing, before stopping what serves; a dry run says it and goes on. A word of the engine's *_EXTRA text that
-        cannot be expanded as bash would is refused next, in both modes (shellwords.check_words; the oracle globs it
-        after stop_all). Then the state folders and, in a real run only, the lock, the key and the engine's prepare
-        step; stop_all; a dry run previews the start and ends there; a real run launches, waits for the server (its
-        liveness checked each round, the key check after), runs the engine's after-ready check and writes the active
-        state."""
+        """start_model, in the oracle's order: resolve (a build with half a DFlash2 drafter refused there), check_bind,
+        the engine's context (its CTX checks), Docker for a docker engine, every engine's settings check in registry
+        order, the missing files and the model's arguments, then the verdict: a real run fails on anything missing,
+        before stopping what serves; a dry run says it and goes on. A word of the engine's *_EXTRA text that cannot be
+        expanded as bash would is refused next, in both modes (shellwords.check_words; the oracle globs it after
+        stop_all), then a key file that is not UTF-8 text (ApiKey.check; the oracle reads any bytes). Then the state
+        folders and, in a real run only, the lock, the key and the engine's prepare step; stop_all; a dry run previews
+        the start and ends there; a real run launches, waits for the server (its liveness checked each round, the key
+        check after), runs the engine's after-ready check and writes the active state."""
         ctx = self.ctx
         dry_run = ctx.settings.dry_run
         build = self._resolve(model, engine_name)
@@ -123,6 +122,7 @@ class Lifecycle:
         prepared = Prepared(context, engine.model_args(build))
         self._verdict(build, missing)
         check_words(engine.extra())  # a *_EXTRA word it cannot pass on as bash would: refused before any stop
+        ApiKey(ctx).check()  # a key file that is not UTF-8 text: refused before any stop, in both modes
         make_dirs(ctx)
         if not dry_run:
             self._take_lock()
@@ -267,9 +267,12 @@ class Lifecycle:
             images = [image for engine in self.engines for image, role in engine.images().items() if role != "base"]
             images += [image for benchmark in self._benchmarks for image in benchmark.cleanup_images()]
             for image in images:
-                # an image pinned by digest goes with the tag it was read from: Docker removes an image only once no
-                # tag references it, and the Bash tool pulled it by that tag (Task 24; differences.toml, pinned-images);
-                # not when the user set the image, even to the pinned reference (the oracle removes that name alone)
+                # an image pinned by digest goes with the tag it was read from, since Docker removes an image only once
+                # no tag references it (differences.toml, pinned-images). v1.0.0 pulled the vLLM and llama.cpp images
+                # by those tags, so this removes the image a v1.0.0 install pulled too, as v1.0.0's own cleanup does,
+                # though the pins now name newer images. vllm-flash's image has no such tag: the package removes its
+                # own build only, and v1.0.0's stays. Not when the user set the image, even to the pinned reference
+                # (the oracle removes that name alone).
                 tag = ctx.registry.image_tag(image, ctx.settings.env)
                 argv = ["docker", "rmi", image, *([tag] if tag else [])]
                 ctx.cmd.run(argv, quiet=Quiet.ALL, check=False)  # run -qq ... || true
@@ -322,7 +325,7 @@ class Lifecycle:
         moved an engine's folder to another disk and left a link at its name) is removed as the oracle removes it,
         through the link, unless it is then the root folder, the resolved home folder or one of its parents, the
         state folder or one of its parents: that refuses, naming the link (`_why_not_removable`; differences.toml,
-        cleanup-linked-folder; checkpoint 5, F2). `all`'s own removal of the state folder is held by its guards
+        cleanup-linked-folder). `all`'s own removal of the state folder is held by its guards
         (`_check_deletable`)."""
         home = self.ctx.paths.home
         real_home = self.ctx.files.resolve(home)

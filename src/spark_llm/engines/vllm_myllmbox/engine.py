@@ -1,7 +1,7 @@
 """vLLM 0.32 as myllmbox's qwen38-flash-next kit runs it, in Docker, started by the kit's own run.sh (spark-llm.sh:
 VM_* 162-167, vm_link to vm_incomplete 1176-1178, vm_install 1180-1191, vm_recipe 1193-1221, vm_start 1223-1240,
 missing_for 1343-1348, the CTX and BIND checks 1534-1537, the container name 1549, wait_ready 1438-1439, write_active
-1596-1599, status 1641, cleanup 1847 and 1850; engine map 1.7).
+1596-1599, status 1641, cleanup 1847 and 1850).
 
 run.sh runs unmodified at the pinned commit, from a copy of the kit's recipe.yaml with only these lines changed: the
 image by digest, the model (the recipe's line the build names, recipe_model_line, replaced by the build's repo), the
@@ -240,7 +240,7 @@ class VllmMyllmbox(vllm.VllmEngine):
     def preview(self, build: Build, prepared: Prepared) -> None:
         """vm_start's dry-run branch (1226-1231): what it would write and run, then the copy's changed lines, or that
         the recipe is not fetched yet. A recipe without one line for a key ends the run there with python3's message
-        and status 1, as set -e and pipefail end the oracle's preview pipeline (engine map G13)."""
+        and status 1, as set -e and pipefail end the oracle's preview pipeline."""
         ctx = self.ctx
         self._begin()
         ctx.console.say(
@@ -267,7 +267,7 @@ class VllmMyllmbox(vllm.VllmEngine):
         log's last 30 lines, the container removed (silently) when it carries our label, then `myllmbox's run.sh
         failed (see <log>)`. The kit names the container (qwen38-flash-next), so one the owner started with the kit's
         own run.sh has that name too, and run.sh may have failed on that very conflict: the oracle removes whatever
-        has the name (vm_start 1239), the package only its own (checkpoint 4, F10; listed: differences.toml,
+        has the name (vm_start 1239), the package only its own (listed: differences.toml,
         myllmbox-container-label)."""
         ctx = self.ctx
         self._begin()

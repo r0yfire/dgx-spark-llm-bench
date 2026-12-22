@@ -162,6 +162,29 @@ def test_existing_reads_the_key_file_and_never_makes_one(dry_run: bool) -> None:
     assert got == want
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_check_refuses_only_a_key_file_that_is_there_and_not_utf8(dry_run: bool) -> None:
+    # What a start checks before it stops or launches anything: the file is read, never made or changed. No file (the
+    # start makes one later), a folder at the name (left to the later reads, as before) and a key pass.
+    m = machine(dry_run=dry_run)
+    ApiKey(m.ctx).check()
+    assert not m.files.exists(KEY_FILE)
+    folder = machine(dry_run=dry_run)
+    folder.files.add_dir(KEY_FILE)
+    ApiKey(folder.ctx).check()
+    m.files.add_file(KEY_FILE, f"sk-local-{secrets.token_hex(16)}\n", mode=0o600)
+    ApiKey(m.ctx).check()
+    m.files.remove(KEY_FILE)
+    m.files.add_file(KEY_FILE, b"sk-local-\xff\n", mode=0o600)
+
+    with pytest.raises(SparkLlmError) as raised:
+        ApiKey(m.ctx).check()
+
+    assert str(raised.value) == f"the API key file {KEY_FILE} is not UTF-8 text"
+    assert raised.value.__suppress_context__
+    assert m.files.read_bytes(KEY_FILE) == b"sk-local-\xff\n"
+
+
 def test_existing_takes_a_folder_at_the_key_file_for_no_key() -> None:
     m = machine()
     m.files.add_dir(KEY_FILE)

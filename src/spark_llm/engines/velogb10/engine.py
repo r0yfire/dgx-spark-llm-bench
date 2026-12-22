@@ -1,6 +1,6 @@
 """veloGB10's native release, behind the key proxy (spark-llm.sh: the CTX check 1528-1530, missing_for 1332-1336,
 vg_install 922-938, vg_start 951-965, vg_stop 966, vg_served_ctx and vg_check_ctx 969-979, wait_ready 1432-1434,
-write_active 1603-1604, status 1636; engine map 1.4).
+write_active 1603-1604, status 1636).
 
 The engine has no API-key option, so it listens on 127.0.0.1:VG_PORT only and auth-proxy.py serves BIND:PORT,
 refusing any request without the key. The two are one server: either gone, both are stopped (the proxy first)."""

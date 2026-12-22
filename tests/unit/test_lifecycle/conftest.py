@@ -28,6 +28,9 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
         def ensure(self) -> None:
             events.append("ensure_key")
 
+        def check(self) -> None:
+            events.append("check_key")
+
     class ActiveState:
         def __init__(self, ctx: object) -> None: ...
 

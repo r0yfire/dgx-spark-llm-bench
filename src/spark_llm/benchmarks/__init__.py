@@ -1,5 +1,5 @@
 """The benchmarks, and the contract each one keeps: set up, run against the server that serves, summarize a results
-folder (design, Benchmarks), and its part in `cleanup containers`.
+folder, and its part in `cleanup containers`.
 
 A benchmark is a folder, benchmarks/<folder>/ (its name with "-" as "_"), holding its benchmark.toml (the registry
 reads it: its settings, images and pins), its data files, and a plugin.py that names its class BENCHMARK (app finds it
@@ -19,7 +19,7 @@ points (spark-llm.sh 1845-1847): `cleanup_containers` (its containers and networ
 
 Its commands are its own too: the command line asks every declared benchmark's class for its subcommands
 (`add_commands`, in registry order), each of which names the Step it runs; the command line then builds the run's
-context, the lock when the step holds it, and the benchmark, and runs the step (cli; checkpoint 5, F3)."""
+context, the lock when the step holds it, and the benchmark, and runs the step (cli)."""
 
 import argparse
 from abc import ABC, abstractmethod

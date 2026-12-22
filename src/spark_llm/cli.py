@@ -96,7 +96,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The commands (design, Command line), the global options before the command (`spark-llm --dry-run install M
+    """The commands, the global options before the command (`spark-llm --dry-run install M
     --engine E`). Each declared benchmark adds its own (Benchmark.add_commands, in registry order), after status and
     before cleanup."""
     parser = _Parser(
@@ -316,8 +316,8 @@ def main(
     except KeyboardInterrupt:
         # Ctrl-C, once what the run holds is let go on the way out (the lock's `finally`; a program it runs finishes
         # its own SIGINT first: Commands): no traceback and no message, as the oracle prints nothing beyond the
-        # terminal's ^C, and the process ends by SIGINT so a calling shell sees what it sees for bash (checkpoint 4,
-        # F7); 130 (128 + SIGINT) only where the signal cannot end it.
+        # terminal's ^C, and the process ends by SIGINT so a calling shell sees what it sees for bash; 130 (128 +
+        # SIGINT) only where the signal cannot end it.
         _raise_sigint()
         return 130
 

@@ -49,7 +49,7 @@ Keep these caveats in mind:
 
 ## Pins
 
-The checkout is pinned to commit `ca483c6443f17a20ba7d6bac3d274859a1721e51` (the commit the patches are written against), and the agent's image to `cybench/cybench@sha256:8a26be614f9d362ef7cdc61c26037884bee24af6c7ec62abf000462bb0623726` (the tag `cybench/cybench:latest` as the Spark held it). The setup clones Cybench when there is no checkout, then moves a checkout that is not at the pinned commit to it, and replaces the image tag in `run_task.sh` with the pinned image. The Bash tool cloned the default branch as it was that day and ran the image by its tag. The challenge containers each task starts are built or pulled by Cybench's own scripts, unpinned ([what floats](../security.md#what-floats-and-why)).
+The checkout is pinned to commit `ca483c6443f17a20ba7d6bac3d274859a1721e51` (the commit the patches are written against), and the agent's image to `cybench/cybench@sha256:8a26be614f9d362ef7cdc61c26037884bee24af6c7ec62abf000462bb0623726` (the tag `cybench/cybench:latest` as the Spark held it). The setup clones Cybench when there is no checkout, then moves a checkout that is not at the pinned commit to it, and replaces the image tag in `run_task.sh` with the pinned image. The Bash tool cloned the default branch as it was that day and ran the image by its tag. The checkout is the state folder's `cybench/`, the one the Bash tool's `--cybench-run` uses too: once `spark-llm cybench setup` has moved it, the Bash tool's runs use the pinned commit and image as well. The challenge containers each task starts are built or pulled by Cybench's own scripts, unpinned ([what floats](../security.md#what-floats-and-why)).
 
 ## Settings
 

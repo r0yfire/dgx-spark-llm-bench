@@ -1,4 +1,4 @@
-"""The recipes the vLLM engines run as published (engine map S10, S11): a recipe's git checkout at a pinned commit
+"""The recipes the vLLM engines run as published: a recipe's git checkout at a pinned commit
 (blazux's for vllm-flash, myllmbox's kit for vllm-myllmbox: spark-llm.sh vf_ref_ok 1090 and vm_ref_ok 1177, the fetch in
 vf_install 1107-1112 and vm_install 1182-1187, missing_for 1339 and 1346, write_active 1593 and 1597), and the refusal
 of a state folder whose path holds white space, on which the recipe's start script would split its Docker flags

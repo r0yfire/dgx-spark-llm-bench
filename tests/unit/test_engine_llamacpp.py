@@ -13,12 +13,14 @@ import pytest
 from spark_llm import app, cli
 from spark_llm.core import serving
 from spark_llm.core.engine import Launch, Prepared
+from spark_llm.core.lifecycle import Lifecycle
 from spark_llm.core.lock import HELD_VARIABLE
 from spark_llm.engines.llamacpp.engine import LlamaCpp
-from spark_llm.errors import EngineExited
+from spark_llm.errors import EngineExited, SparkLlmError
 from spark_llm.schema import Build
 from spark_llm.settings import Settings
 from tests.fakes import ConsoleLine
+from tests.unit.half_drafter import Lock
 from tests.unit.machine import Machine, machine, registry
 from tests.unit.oracle_shell import call, is_oracle_build, oracle_calls
 
@@ -309,6 +311,32 @@ def test_a_real_start_runs_the_container_waits_and_writes_the_active_state(tmp_p
     ]
     assert m.files.read_text(tmp_path / "spark-llm" / ".active") == "cybertiel llamacpp 127.0.0.1\n"
     assert m.http.unused() == [] and m.commands.unused() == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["start", "dry-start"])
+def test_a_key_file_that_is_not_utf8_is_refused_before_anything_is_stopped_or_launched(
+    dry_run: bool, tmp_path: Path
+) -> None:
+    # The server would read the mounted key file itself, and the start reads the key at its readiness check, once
+    # the server is up: such a file is refused before stop_all instead, in one line naming the file, never its bytes,
+    # and a dry run says the same (differences.toml, key-file-not-utf8). What serves is left as it is.
+    m, _, _ = real_start_machine(tmp_path)
+    object.__setattr__(m.ctx.settings, "dry_run", dry_run)
+    base = tmp_path / "spark-llm"
+    m.files.add_file(base / ".active", "qwen27b vllm 0.0.0.0\n")
+    key_file = base / ".api_key"
+    m.files.remove(key_file)
+    m.files.add_file(key_file, b"sk-local-\xff\n", mode=0o600)
+    lock = Lock()
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, app.engines(m.ctx), lock=lock).start("cybertiel", "llamacpp")
+
+    assert str(raised.value) == f"the API key file {key_file} is not UTF-8 text"
+    assert raised.value.__suppress_context__
+    assert (m.commands.runs, m.console.lines, lock.taken) == ([], [], 0)  # nothing stopped, run or printed
+    assert [call.argv for call in m.commands.queries] == [["docker", "info"], ["docker", "image", "inspect", IMAGE]]
+    assert m.files.read_text(base / ".active") == "qwen27b vllm 0.0.0.0\n"
 
 
 def test_a_start_through_the_cli_holds_the_lock_and_gives_its_children_the_holder(tmp_path: Path) -> None:

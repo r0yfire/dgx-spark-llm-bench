@@ -55,7 +55,7 @@ type = "map"
 required = true
 
 # The Engram table and the GGUF whose header holds its hash parameters, both in the shared folder: ST_ENGRAM and
-# ST_META, pack_gguf's --engram and --engram-meta. Optional since v1.0.0 (Task 32, ruling R32-8): a set whose own
+# ST_META, pack_gguf's --engram and --engram-meta. Optional since v1.0.0: a set whose own
 # shards hold the table and its metadata (DeepSeek-V4.1-Flash-1214's: the table is shard 3, the metadata and token map
 # in shard 1) names neither, and the pack reads all its shards instead (tools/dsv41/pack_gguf.py's main counts an
 # --engram as a shard only when it is the split's last, engram_is_last_shard).
@@ -77,7 +77,7 @@ name = "arch"  # the run config's "arch"
 type = "str"
 required = true
 
-# What the Bash tool has for the model of the sets, from the build (checkpoint 4, F5): st_pack 701-706 and st_json
+# What the Bash tool has for the model of the sets, from the build: st_pack 701-706 and st_json
 # 715-729 (setup.py's dsv41_pack_cmd and dsv41_config_for for an ISTA-DAS set), start_model 1526.
 [[options]]
 name = "drafter_args"  # st_pack: pack_gguf's drafter settings that the set's files do not carry

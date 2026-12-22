@@ -17,6 +17,7 @@ from tests.unit.test_aider_benchmark import (
     AIDER_REPO,
     ENV,
     EXERCISES,
+    HOSTIP,
     IMAGE,
     POLYGLOT_REF,
     POLYGLOT_REPO,
@@ -156,6 +157,22 @@ def test_a_run_without_a_readable_key_file_says_what_bash_says(
     assert m.console.texts("warn") == [f"{key_file}: {reason}"]
     assert capsys.readouterr().err == ""  # nothing more: no `error:` line
     assert not m.files.exists(HOME / "results") and m.commands.runs == []
+
+
+def test_a_key_file_that_is_not_utf8_is_read_as_bytes_as_bash_reads_it() -> None:
+    # `tr -d '[:space:]' < "$KEYFILE"` passes any bytes, and the oracle's curl sends them: the package's run reads the
+    # file's bytes the same way (surrogateescape) and asks the server with them, rather than refuse the file as a
+    # start, the state check and Cybench do (differences.toml, key-file-not-utf8). This server does not answer it.
+    m = serving()
+    m.files.remove(HOME / ".api_key")
+    m.files.add_file(HOME / ".api_key", b"sk-local-\xff \n", mode=0o600)
+    m.http.answer("GET", f"http://{HOSTIP}:8000/v1/models", 0, key="sk-local-\udcff")
+
+    with pytest.raises(Reported, match=r"^the model server does not answer at "):
+        aider(m).run(["2"])
+
+    sent = [request.key == "sk-local-\udcff" for request in m.http.requests]  # bools: no key is shown
+    assert sent == [True]
 
 
 def test_the_key_read_ends_the_run_with_its_message_shown() -> None:

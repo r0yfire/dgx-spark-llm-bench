@@ -1,7 +1,6 @@
 """SGLang (the image engine.toml pins), in Docker, behind the key proxy (spark-llm.sh: SG_IMAGE and SG_PORT 168-172,
 sg_stop_proxy 967, sg_flags and sg_max_ctx 1253-1263, sg_install 1265, sg_start 1267-1279, the CTX check 1538-1540,
-check_options 1370-1372, missing_for 1349-1352, wait_ready 1440-1444, write_active 1600-1602, status 1637; engine map
-1.8).
+check_options 1370-1372, missing_for 1349-1352, wait_ready 1440-1444, write_active 1600-1602, status 1637).
 
 SGLang takes its API key only on its command line, so the container publishes 127.0.0.1:SG_PORT only and
 auth-proxy.py serves BIND:PORT, refusing any request without the key. The two are one server: either gone, both are

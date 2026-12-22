@@ -46,7 +46,7 @@ _AWK_BLANKS = re.compile(r"[ \t\n]+")  # awk's default field separator: runs of 
 def split_source(source: str) -> tuple[str, str]:
     """`repo@revision` as the oracle splits it: `${spec%%@*}` and `${spec#*@}` (without an `@`, both are the whole
     text): link_or_fetch's source of a file (Strata's pinned files). Its one caller is link_or_fetch, so the strata
-    engine (engines/strata) is the only user; the plan keeps it here with the other download pieces."""
+    engine (engines/strata) is the only user; it is kept here with the other download pieces."""
     repo, _, revision = source.partition("@")
     return repo, revision if "@" in source else source
 
@@ -56,7 +56,7 @@ def sibling_link(sibling: Path, name: str) -> str:
     `model_dir`: read from the link's own folder, so one `../` per folder of `name`, then `<sibling>/<name>`. For a
     name with no folder in it, that is the oracle's `../<sibling>/<name>` (st_fetch, spark-llm.sh 634), byte for byte.
     The oracle writes that form for every name, which dangles for one in a subfolder (1214's `IQ2_XXS/<shard>`, which
-    a set moved aside or a second set may hold: review of Task 32 round 2, M1); no case of v1.0.0 links one
+    a set moved aside or a second set may hold); no case of v1.0.0 links one
     (differences.toml, builds-added-since-v1)."""
     # Assumed, not checked: `sibling` is a child of model_dir's parent, as the oracle's `../$(basename "$o")` assumes.
     # Every caller holds it: the strata engine's siblings are its glob of the sets' folder (sets()), and each build's
@@ -95,7 +95,7 @@ class Downloads:
     def ensure_hf_cli(self) -> None:
         """hf_cli: python3 must be there (`need python3`); then, unless `$BASE/venv/bin/hf` is executable, say so and
         make the venv and install huggingface_hub[cli] into it, at its tools.toml pin when one is set
-        (`huggingface_hub[cli]==<version>`, the Spark's since Task 24; the oracle installs the latest). The oracle's
+        (`huggingface_hub[cli]==<version>`, the version the Spark has; the oracle installs the latest). The oracle's
         python3 is the first on PATH; the package's own environment comes first on PATH under `uv run`, so it is left
         out of the venv's PATH as it is for the key proxy (core.pythons.need_python3, make_venv), and the venv gets
         the interpreter the oracle's would."""
@@ -209,7 +209,7 @@ class Downloads:
         the pinned `size` whose `.spark-llm-verified` (beside that file) holds the whole line `<sha256> <size>
         <mtime> <its name>` for its current size and modification time. Any change to either, and it is no longer
         vouched for. Strata's missing files and link_or_fetch ask it, and verify first: the strata engine
-        (engines/strata) is its only user, through them; the plan keeps it here with the other download pieces."""
+        (engines/strata) is its only user, through them; it is kept here with the other download pieces."""
         real = self._real_file(folder, name)
         if real is None:
             return False
@@ -226,7 +226,7 @@ class Downloads:
         real run, fail unless the file is there and has the pinned size, say `Checking <name> against its pinned
         SHA-256`, hash it with `sha256sum < <file>` and fail unless it matches (the file is kept: the message says to
         delete it); then record its line, replacing any line for the same name, and return False (Strata's
-        st_verify). Its one caller is the strata engine's install (engines/strata); the plan keeps it here."""
+        st_verify). Its one caller is the strata engine's install (engines/strata); it is kept here."""
         ctx = self._ctx
         if self.verified(folder, name, sha256, size):
             return True
@@ -318,7 +318,7 @@ class Downloads:
         from `source` (`repo@revision`): with `resume`, by curl from the Hub's resolve URL (fetch with resume: a
         file above huggingface_hub's 50 GB plain-HTTP limit), else by `hf download <repo> <name> --revision
         <revision> --local-dir <model_dir>` (Strata's st_fetch). Its one caller is the strata engine's install
-        (engines/strata); the plan keeps it here with the other download pieces."""
+        (engines/strata); it is kept here with the other download pieces."""
         ctx = self._ctx
         target = Path(f"{model_dir}/{name}")
         if ctx.files.is_symlink(target) and not ctx.files.exists(target):

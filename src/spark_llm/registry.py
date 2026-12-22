@@ -151,7 +151,7 @@ class Registry:
         `images` entry, or a setting's default while `env` does not set the setting. Cleanup removes both (Docker
         removes an image only once no tag references it, and the Bash tool pulled these by their tags). None for any
         other image, and for a setting `env` sets, even to the pinned reference: that value is used as given, and
-        cleanup removes it by that name alone, as the oracle does (review of Task 24, F5)."""
+        cleanup removes it by that name alone, as the oracle does."""
         for pin in self.image_pins():
             if pin.reference == image and not (pin.setting is not None and self.settings[pin.setting].is_set(env)):
                 return pin.tag

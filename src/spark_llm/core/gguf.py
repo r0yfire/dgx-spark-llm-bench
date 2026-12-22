@@ -1,6 +1,6 @@
 """GGUF weights as llama.cpp and PolyStrata find them (spark-llm.sh first_gguf, gguf_shards, missing_shards 354-362):
 the model's first shard, never a separate draft model or image projector in the same folder, and its other shards.
-Shared by the llamacpp engine (Task 13) and polystrata (Task 19)."""
+Shared by the llamacpp and polystrata engines."""
 
 import fnmatch
 import re
@@ -36,7 +36,7 @@ def _found(files: Files, folder: Path) -> list[Path]:
 def first_gguf(files: Files, folder: Path, *, but: Collection[Path] = ()) -> Path | None:
     """first_gguf: `find -H <folder> -name '*.gguf' ! -iname '*mtp-draft*' ! -iname 'mmproj*' | sort | head -1`, the
     model's GGUF (its first shard); None when there is none, or no folder (it may be a link to one). The paths in `but`
-    are never it (a PLE table the build names, which is no model of its own: polystrata's ple_table, Task 32)."""
+    are never it (a PLE table the build names, which is no model of its own: polystrata's ple_table)."""
     if not files.is_dir(folder):
         return None
     found = [path for path in _found(files, folder) if path not in but]

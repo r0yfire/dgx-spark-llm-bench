@@ -17,7 +17,7 @@ releases = "https://github.com/ashhart/TensorFold/releases/download"
 folder = "tensorfold"
 pid_file = ".tensorfold.pid"
 
-# 1.4.7 (Task 31; the first results used the Bash tool's release, tests/parity/differences.toml, bumped-engines): the
+# 1.4.7 (the first results used the Bash tool's release, tests/parity/differences.toml, bumped-engines): the
 # latest release, under the version policy. Since the Bash tool's it fixes, on CUDA, Flash-Next's lean MTP prefill over
 # about 1,400 tokens, its greedy drafts beside another stream and the Qwen FP8 KV ordering (1.3.7), and hardens its
 # server and parsers (1.4.7). Since 1.3.8 it refuses Qwen3.5/3.8 checkpoints with stray tensors (TensorFold #4577), so

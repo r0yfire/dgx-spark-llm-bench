@@ -1,5 +1,5 @@
-"""The gate's guard that no test of a Spark tier is expected to fail or skipped (design, Test-first item 8: no test in
-the parity or integration tiers may be marked expected-to-fail or skipped; the gate checks it), and that the tier ran.
+"""The gate's guard that no test of a Spark tier is expected to fail or skipped (no test in the parity or integration
+tiers may be marked expected-to-fail or skipped; the gate checks it), and that the tier ran.
 
     python3 tools/no_xfail.py TIER REPORT STATUS [--narrowed | --ran-only]
 

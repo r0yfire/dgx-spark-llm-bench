@@ -1,8 +1,7 @@
 """PolyStrata, natively (spark-llm.sh: PS_* 55-70, ps_kind 311, ps_install 313-333, ps_build_poly 335-351, ps_py to
 ps_projection 365-379, ps_strata_install 381-413, ps_set_name and ps_engine_env 416-421, ps_strata_json 436-479,
 ps_engine_version 481-488, ps_strata_config, ps_config and ps_poly_config 490-522, ps_start 524-542, PS_MARK 784,
-missing_for 1310-1321, check_options 1359-1363, wait_ready 1429, stop_all 1474, write_active 1580-1584, status 1635;
-engine map 1.1).
+missing_for 1310-1321, check_options 1359-1363, wait_ready 1429, stop_all 1474, write_active 1580-1584, status 1635).
 
 One engine, two engine programs behind the same server (`serve/server.py --engine strata`), key, PID file and stop;
 each build names its program in the option engine_program (ps_kind):
@@ -11,7 +10,7 @@ each build names its program in the option engine_program (ps_kind):
   strata  the Strata project's engine from PolyStrata's signed update feed, with PolyStrata's tuned DFlash2 drafter
           and the build's pack; PolyStrata's own interpreter writes its run config at every start, resolving the
           engine against its signed manifest in full (ps_strata_json)
-What a model needs comes from its build (engine map P4-P10, 4.2): the pack options, the shard of the PLE table, the
+What a model needs comes from its build: the pack options, the shard of the PLE table, the
 set name, the engine's variables, the drafter and the model it was tuned for, and the refusal projection, whose build
 is the only one
 PS_REFUSAL_PROJECTION=on may start (check_settings)."""
@@ -41,7 +40,7 @@ NINJA_PACKAGE = "ninja"  # installed into its venv from PyPI, at tools.toml's ve
 NO_SHARD = "<first GGUF shard>"  # ps_strata_json's stand-in for a shard that is not downloaded yet
 # what a build of the Strata engine carries
 STRATA_NEEDS = ("set_name", "ple_shard", "drafter_set", "drafter_file", "drafter_title")
-# strata-poly's run config options (added after v1.0.0, Task 32), which a build of the Strata engine may not carry
+# strata-poly's run config options (added after v1.0.0), which a build of the Strata engine may not carry
 POLY_RUN_CONFIG = ("arch", "expert_profile")
 PACK_PROFILE = "expert-profile.txt"  # the pack's expert profile, which strata-poly reads and updates (--expert-profile)
 TOKENIZER_PYTHONPATH = "../engine/third_party/strata-gguf-py"  # tools/strata_tokenizer.py's reader, from terminal/
@@ -96,7 +95,8 @@ else:
 
 @dataclass(frozen=True)
 class StrataBuild:
-    """What a build of the Strata engine carries beyond its program (Task 5 fix report, concern 2)."""
+    """What a build of the Strata engine carries beyond its program: the options STRATA_NEEDS names, as text
+    (PolyStrata.strata checks and reads them)."""
 
     set_name: str  # PolyStrata's name for the model's set (the run config's model_name)
     ple_shard: str  # "first" or "last": the shard that holds the PLE table (--ple-gguf)
@@ -449,7 +449,7 @@ class PolyStrata(SingleNativeServer):
         if has_content(ctx.files, drafter):
             ctx.console.say(f"DFlash2 drafter already here ({drafter})")
         else:
-            # the model it was tuned for comes from the build (drafter_title): no model name here (Task 19 review, F3)
+            # the model it was tuned for comes from the build (drafter_title): no model name here
             title = self.strata(build).drafter_title
             ctx.console.say(f"Fetching the DFlash2 drafter (PolyStrata's tuned one for {title})")
             ctx.cmd.run(["mkdir", "-p", str(self.data)])
@@ -506,7 +506,7 @@ class PolyStrata(SingleNativeServer):
             ctx.console.say_err(f"Exporting {build.model}'s tokenizer for PolyStrata")
             argv = [".venv/bin/python", "tools/strata_tokenizer.py", "--gguf", str(first), "--out", str(pack)]
             env = Environment.inherit(ctx.settings.env).with_(PYTHONPATH=TOKENIZER_PYTHONPATH)
-            # a program that writes (the pack's tokenizer), so a run: `>/dev/null || die` (review of Task 19, F1)
+            # a program that writes (the pack's tokenizer), so a run: `>/dev/null || die`
             if ctx.cmd.run(argv, cwd=self.terminal, env=env, quiet=Quiet.STDOUT, check=False) != 0:
                 raise SparkLlmError("tokenizer export failed")
         profile = pack / PACK_PROFILE

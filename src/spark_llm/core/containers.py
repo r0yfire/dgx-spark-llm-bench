@@ -21,7 +21,7 @@ LOG_TAIL = 60  # docker logs --tail 60 of a container found gone while a start w
 
 # The models of the Bash tool (v1.0.0's MODELS table), frozen: older versions of the script started their containers
 # without the label, as `llm-<model>`. A model added since never had such a container, so it adds no legacy name, and
-# an unlabeled container of its name is someone else's (review of Task 32, I3).
+# an unlabeled container of its name is someone else's.
 BASH_TOOL_MODELS = (
     "cybertiel", "cybertiel-q8", "deepseek41", "deepseek41-abl", "flashnext", "flashnext-abl", "inkling2mini-heretic",
     "qwen27b", "qwen27b-abl",
@@ -98,8 +98,8 @@ class Containers:
         ignored), then runs `cleanup`, what else the engine stops (sglang's key proxy), and the message is
         `container <name> exited (removed)`. With `restarts_allowed` (vllm-flash: vf_alive 1159-1162, whose container
         Docker restarts by its policy) a container that is restarting counts as running too, as long as Docker has
-        restarted it at most that many times (`restarted`). It shows, removes and stops nothing itself (engine map
-        G5, S7)."""
+        restarted it at most that many times (`restarted`). It shows, removes and stops nothing itself: the
+        caller does, in the oracle's order."""
         if self.running(name) if restarts_allowed is None else self.restarted(name, restarts_allowed):
             return
 
@@ -175,7 +175,7 @@ class Containers:
     def image_keys(self, image: str) -> dict[str, str]:
         """A docker engine's first two run config keys (write_active 1574, 1577, 1591, 1595, 1599: `image=<image>`
         and `image_id=$(docker image inspect -f '{{.Id}}' <image> 2>/dev/null || true)`): the image, then its ID
-        (image_id). Every docker engine's run_config starts with them (checkpoint 4, F4)."""
+        (image_id). Every docker engine's run_config starts with them."""
         return {"image": image, "image_id": self.image_id(image)}
 
     def pull(self, image: str, *, if_absent: bool = False) -> None:

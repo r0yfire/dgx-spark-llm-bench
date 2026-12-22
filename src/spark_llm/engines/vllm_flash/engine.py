@@ -1,8 +1,8 @@
 """vLLM v0.33 as blazux's qwen3.8-Flash-DGX recipe builds it, in Docker, started by the recipe's own scripts/serve.sh
 (spark-llm.sh: VF_* 152-158, VF_SETTINGS and VF_MODE 1082-1083, vf_repo to vf_ref_ok 1085-1090, vf_snapshot 1094-1103,
 vf_install 1105-1133, vf_env_keep 1137, vf_start 1139-1158, vf_alive 1159-1162, missing_for 1337-1342, check_options
-1365, the CTX check 1531-1533, wait_ready 1437, write_active 1592-1595, status 1641, cleanup 1847 and 1850; engine map
-1.6).
+1365, the CTX check 1531-1533, wait_ready 1437, write_active 1592-1595, status 1641, cleanup 1847 and
+1850).
 
 The image is built here from the recipe's Dockerfile at the pinned commit (the Dockerfile names the base image by
 digest, which the install checks) and named after that commit. serve.sh reads the checkpoint from a Hugging Face cache

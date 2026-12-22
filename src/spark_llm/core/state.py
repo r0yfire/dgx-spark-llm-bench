@@ -50,7 +50,7 @@ def _unwrap_version(meta: dict[str, object]) -> None:
 
 # The shortest key whose text is looked for inside a run config's values and names (a generated key is `sk-local-` and
 # 32 hex digits, 41 characters): a shorter, hand-made key (`test`, `4`) is part of a path, a flag or an image ID by
-# chance, and is refused only as a whole field (checkpoint 4, F2; differences.toml, active-json-key-check).
+# chance, and is refused only as a whole field (differences.toml, active-json-key-check).
 SCANNED_KEY_LENGTH = 16
 
 
@@ -155,7 +155,7 @@ class ActiveState:
     def _key(self) -> str:
         """The API key when the state folder has one (never made here), else "". A regular file with something in it,
         not `has_content`'s `[ -s ]` (a folder there holds no key): the package's own check that no key reaches
-        .active.json, which the oracle does not make (checkpoint 3, F5)."""
+        .active.json, which the oracle does not make (differences.toml, active-json-key-check)."""
         files, key_file = self._ctx.files, self._ctx.paths.key_file
         if not files.is_file(key_file) or files.size(key_file) == 0:
             return ""

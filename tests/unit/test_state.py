@@ -266,6 +266,21 @@ def test_a_key_of_sixteen_characters_is_refused_inside_a_value() -> None:
         ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: {"extra": f"x{key}x"})
 
 
+def test_a_key_file_that_is_not_utf8_ends_the_state_check_in_one_line() -> None:
+    # The check that no key reaches .active.json reads the key as text: a key file that is not UTF-8 text ends it with
+    # one line naming the file, never its bytes, and .active.json is not written (differences.toml, key-file-not-utf8)
+    m = machine()
+    m.files.add_file(HOME / ".api_key", b"sk-local-\xff\xfe" + secrets.token_hex(15).encode() + b"\n", mode=0o600)
+    m.files.add_file(META, '{\n "model": "an earlier server"\n}')
+
+    with pytest.raises(SparkLlmError) as raised:
+        ActiveState(m.ctx).write(registry().resolve("qwen27b-abl", "vllm"), "262144", lambda: {"extra": "x"})
+
+    assert str(raised.value) == f"the API key file {HOME / '.api_key'} is not UTF-8 text"
+    assert raised.value.__suppress_context__  # the decoding error, and the bytes it quotes, are not shown with it
+    assert m.files.read_text(META) == '{\n "model": "an earlier server"\n}'
+
+
 def test_write_without_a_key_file_makes_none() -> None:
     m = machine()
 

@@ -1,6 +1,6 @@
 """Strata v0.2.13 with its DeepSeek engine, natively (spark-llm.sh ST_* 80-86, the CTX check 1524-1527, st_shared to
 st_start 545-776, ST_MARK 784, missing_for 1322-1327, wait_ready 1430, stop_all 1475, write_active 1585-1588, status
-1635 and 1641; engine map 1.2).
+1635 and 1641).
 
 The last release of the Strata project that runs DeepSeek-V4.1-Flash, from a checkout of its tag: its server, its
 pack tool and the signed engine package published with it (strata-dsv41). An install fetches the pinned files one by
@@ -8,14 +8,14 @@ one, links a shard the set beside it already holds, hashes each once (the verifi
 by its SHA-256 and Strata's own installer (its signed manifest), and packs the set. Every start has Strata's own
 interpreter write the run config, checking every file of the engine package against its manifest.
 
-What a set needs comes from its build (engine map P11, P12, G12; checkpoint 4, F5): its pinned files and the shared
+What a set needs comes from its build: its pinned files and the shared
 ones (each `SHA-256 size name`), where a file is downloaded from when not from the build's repo, the shared folder, the
 Engram, metadata and drafter files the pack reads, the pack's drafter settings and expert profile, the run config's
 arch, end-of-text token, drafter confidence floor and routed experts, and the model the CTX check names; the sets
 beside it are the folders beside the build's own (`models/<the folder of the build's folder>/*/`). No model id or
 model fact is here.
 
-Since v1.0.0 (Task 32, ruling R32-8), a set whose own shards hold the Engram table and its metadata names neither
+Since v1.0.0, a set whose own shards hold the Engram table and its metadata names neither
 (DeepSeek-V4.1-Flash-1214's): its pack reads all its shards. A set's shards may be in a folder of their own inside the
 set's (1214's IQ2_XXS/), which the pack is given as the model's folder. A file above huggingface_hub's plain-HTTP limit
 is the one fetched by curl, as the 1017 sets' Engram is (the only one of theirs above it)."""
@@ -54,7 +54,7 @@ ENGRAM_READS = (("engram", "--engram"), ("engram_meta", "--engram-meta"))
 # The run config of a set, written (or printed, for a dry run) by Strata's own interpreter from its checkout: st_json's
 # here-document, byte for byte once the build's arch, end-of-text token, drafter confidence floor and routed experts
 # are in it (SCRIPT_OPTIONS; tests/unit/test_engine_strata compares it with the oracle's); the model's facts are the
-# build's (engine map G12; checkpoint 4, F5). It is the engine's input, never imported or run by the package itself.
+# build's. It is the engine's input, never imported or run by the package itself.
 RUN_CONFIG_SCRIPT = r"""import json, sys
 from pathlib import Path
 mode, cfg, exe, pack, ctx, name, log, port, src = sys.argv[1:]
@@ -267,7 +267,7 @@ class Strata(SingleNativeServer):
 
     def download(self, build: Build) -> None:
         """Nothing: install_model skips the download for Strata (287); its install fetches each pinned file after the
-        checkout, the environment and the engine package (engine map G9)."""
+        checkout, the environment and the engine package."""
 
     def missing(self, build: Build) -> list[str]:
         """missing_for 1322-1327: each pinned file the verified cache does not vouch for (nothing hashed), then

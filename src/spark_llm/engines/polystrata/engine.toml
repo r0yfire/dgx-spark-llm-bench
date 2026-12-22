@@ -1,5 +1,5 @@
 # PolyStrata (simplexai-labs/PolyStrata, pinned to a commit of its main branch), run natively. Upstream now builds on
-# aarch64 (the fix r0yfire's fork carried until Task 31 is upstream: strata/platform/cpu_relax.hpp). One engine name,
+# aarch64 (the fix r0yfire's fork carried is upstream now: strata/platform/cpu_relax.hpp). One engine name,
 # two engine programs behind the same server (serve/server.py --engine strata), the same key, PID file and stop; each
 # build names its program in the option engine_program:
 #   poly    strata-poly, built here from the pinned commit for the GB10 (sm_121); it drafts with the GGUF's own MTP head
@@ -30,7 +30,7 @@ data = "polystrata-data"  # packs, run configs, the drafters
 pid_file = ".polystrata.pid"
 engine_store = "polystrata-checkout/terminal/engine-feed"  # the Strata engine, from `strata update --no-control`
 
-# Upstream at 1244899 (Task 31; the first results used the fork's commit, as the Bash tool pinned it): it serves
+# Upstream at 1244899 (the first results used the fork's commit, as the Bash tool pinned it): it serves
 # Qwen4-35B-A3B on strata-poly and carries the aarch64 fix the fork existed for. The repo is cloned only when the
 # package's checkout is missing: an existing one keeps its own origin. The Bash tool keeps the fork and its commit
 # (differences.toml, bumped-engines).
@@ -74,14 +74,14 @@ type = "str"
 choices = ["first", "last"]
 
 [[options]]
-# strata-poly only (engine_program poly; added after v1.0.0, Task 32): a GGUF in the build's folder that holds the
+# strata-poly only (engine_program poly; added after v1.0.0): a GGUF in the build's folder that holds the
 # PLE (n-gram) table in place of the split's last shard, which is then never downloaded (ISTA-DASLab's Qwen4 sets
 # publish it once, under ngram/). Passed as --ple-gguf <folder>/<ple_table>; never the first GGUF; missing names it.
 name = "ple_table"
 type = "str"
 
 [[options]]
-# strata-poly only (added after v1.0.0, Task 32): the run config's "arch", the family's architecture as PolyStrata's
+# strata-poly only (added after v1.0.0): the run config's "arch", the family's architecture as PolyStrata's
 # setup writes it (terminal/setup.py at PS_REF, install_qwen4: "arch": fam["arch"]). On strata-poly, serve/server.py
 # applies a model card's sampling only for "qwen4exp"; it puts the reasoning effort at the end for "qwen4exp" or a
 # shared-prefix or conversation cache, which the run configs spark-llm writes never turn on.
@@ -89,7 +89,7 @@ name = "arch"
 type = "str"
 
 [[options]]
-# strata-poly only (added after v1.0.0, Task 32): the expert profile the checkout ships for the family
+# strata-poly only (added after v1.0.0): the expert profile the checkout ships for the family
 # (terminal/data/<expert_profile>), copied into the pack as expert-profile.txt when it has none, as PolyStrata's setup
 # does (prepare_expert_profile); the engine then keeps its own copy, which it updates as it routes.
 name = "expert_profile"

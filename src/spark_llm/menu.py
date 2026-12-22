@@ -108,7 +108,7 @@ def _show(ctx: Ctx, builds: Sequence[Build]) -> None:
 def _numbered(choice: str, builds: Sequence[Build]) -> Build | None:
     """The build whose number `choice` is (ASCII digits only, read as a decimal number), or None. A number with more
     digits than the last build's (leading zeros aside) is none, as the oracle's test answers a number beyond its
-    integers: it is never converted, so no length of line can make int() refuse it (review of Task 26, F1)."""
+    integers: it is never converted, so no length of line can make int() refuse it."""
     if _NUMBER.fullmatch(choice) is None:
         return None
     digits = choice.lstrip("0")

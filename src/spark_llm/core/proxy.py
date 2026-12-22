@@ -80,7 +80,7 @@ class KeyProxySidecar:
     def check_alive(self, cleanup: Callable[[], None]) -> None:
         """wait_ready's check of the proxy (spark-llm.sh 1434, 1443-1444): it runs, else EngineExited(`auth-proxy.py
         exited`), whose tail is the last 20 lines of its log and whose `cleanup` is the engine's: either half gone,
-        both are stopped (engine map S1, S2). It shows and stops nothing itself."""
+        both are stopped. It shows and stops nothing itself."""
         if not self.alive():
             raise EngineExited("auth-proxy.py exited", lambda: self.show_log_tail(self.LOG_TAIL), cleanup)
 

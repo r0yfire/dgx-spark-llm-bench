@@ -155,12 +155,13 @@ def spies(m: Machine, events: list[str], missing: tuple[str, ...] = ()) -> list[
 def package_steps(events: list[str]) -> list[str]:
     """The package's steps as the oracle names them: every engine's settings check is one check_options step (the
     oracle checks them all in one function, the package engine by engine, in registry order); the context step is
-    left out (the oracle checks CTX inline, without a function: test_context_comes_before_need_docker), and so is
-    the lock (new: test_start_takes_the_lock_once_the_state_folder_is_made)."""
+    left out (the oracle checks CTX inline, without a function: test_context_comes_before_need_docker), and so are
+    the lock (new: test_start_takes_the_lock_once_the_state_folder_is_made) and the key file's check (new: the
+    oracle reads any bytes; test_start_checks_the_key_file_before_anything_is_made_or_stopped)."""
     found: list[str] = []
     for event in events:
         name = "check_options" if event.startswith("check_options ") else event
-        if name in ("context", "lock", "run_config", "check_alive") or (
+        if name in ("context", "lock", "check_key", "run_config", "check_alive") or (
             name == "check_options" and found[-1:] == [name]
         ):
             continue

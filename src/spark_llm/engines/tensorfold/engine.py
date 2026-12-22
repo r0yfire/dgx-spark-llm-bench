@@ -1,6 +1,6 @@
 """TensorFold's native release (spark-llm.sh: TF_* 129-137, check_options 1366, missing_for 1328-1331, tf_bin and
 tf_install 849-869, tf_model_path, tf_env and tf_prompt_cache 871-892, tf_start 894-905, native_stop 1476, wait_ready
-1431, write_active 1589-1591, status 1635; engine map 1.3).
+1431, write_active 1589-1591, status 1635).
 
 One server, started from the release folder's binary on BIND:PORT with the key file as its own option. What a model
 needs comes from its build: the subfolder its include names (the model path), the DFlash2 drafter, the prompt cache

@@ -1,9 +1,9 @@
-"""The benchmark lock, `<state folder>/.bench.lock` (design, DRY building blocks): install, start and every benchmark
+"""The benchmark lock, `<state folder>/.bench.lock`: install, start and every benchmark
 hold it, so two runs never overlap; stop, status, cleanup and list never take it. It is a flock(2) on the file
 (Files.lock), the same lock tools/gate.sh and the owner's scripts take with plain `flock`. New in the package: the
 Bash script has no lock (tests/parity/differences.toml, bench-lock).
 
-Why stop, status and cleanup never take it (kept as designed, checkpoint 2): a wedged server can always be stopped
+Why stop, status and cleanup never take it: a wedged server can always be stopped
 and looked at, even while a benchmark holds the lock (a stop that waited for the lock would wait for the very run it
 is meant to end); status only reads; and cleanup is an explicit, confirmed (or --yes), destructive action of the
 user's, who asked for it to happen now, so it does not wait for a run either, even one that is downloading into
@@ -38,8 +38,7 @@ the lock from one that just took it: a run that inherited a descriptor on the lo
 did `exec 9>>lock` and never locked it, or unlocked it with `flock -u 9` and kept it open) takes the lock through that
 descriptor if the holder that made the run's first try fail lets go during the scan. The run then goes on as nested,
 writes no holder line (a waiting run names an unknown process), and the lock stays with the parent's open file
-description after the run ends, for as long as the parent keeps it open; exclusion holds throughout (re-review of the
-Task 12 fix, N1; ruling R12-6)."""
+description after the run ends, for as long as the parent keeps it open; exclusion holds throughout."""
 
 import contextlib
 import os

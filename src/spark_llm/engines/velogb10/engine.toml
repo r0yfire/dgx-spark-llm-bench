@@ -11,7 +11,7 @@ auth = "proxy"
 max_ctx = 262144  # it serves Flash-Next up to its native 262,144 tokens (no YaRN)
 
 [pins]
-# Held at the Bash tool's release, in its folder, with its marker (R31-12): v1.0.0 finds its server by the binary's path
+# Held at the Bash tool's release, in its folder, with its marker: v1.0.0 finds its server by the binary's path
 # (VG_MARK, velogb10/velogb10/gb10_inference), so a release anywhere else is one v1.0.0 can neither stop nor report,
 # and a release unpacked there would change what v1.0.0 runs. Move to v0.8.6 (its latest; EXL3 shards load faster
 # since v0.8.2) once v1.0.0 no longer shares the state folder.
@@ -20,7 +20,7 @@ version = "v0.8.1"
 tarball_sha256 = "109a53c41e0d79e0b740bf0bb4efee074026275750fc9ba7c4f373c8c92d635b"
 # The Bash tool's URL: GitHub redirects the old name's downloads to the new one (curl follows it, and the tarball is
 # checked against tarball_sha256). Its API answers the old name with a redirect, which pins check does not follow, so
-# pins check asks under the name now (R30-11).
+# pins check asks under the name now (renamed_to).
 releases = "https://github.com/sf-stav/veloGB10/releases/download"
 renamed_to = "sf-stav/VeloEngine"
 

@@ -4,7 +4,7 @@ where other machines and the benchmarks' containers reach the server (public_hos
 write_env, 1735, and aider-polyglot.sh's host_ip, 165, share).
 
 These work over plain values (the served name, the engine's name, the routes it must refuse, its liveness check); the
-engines are wired into them by the start (Task 13)."""
+engines are wired into them by the start."""
 
 import re
 from collections.abc import Callable, Sequence

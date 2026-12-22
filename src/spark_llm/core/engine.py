@@ -1,13 +1,13 @@
 """The engine contract: what the shared flows (core.lifecycle) ask of every engine, and the pieces engines share.
 
-Derived from the map of all nine engines' behavior in the Bash script (engine map, section 2: the contract with the
-amendments G1-G14). The Lifecycle calls the hooks in the oracle's order: `context`, every engine's `check_settings`,
-`missing`, `model_args` and the missing verdict before anything is stopped; `prepare` (real run) before `stop_all`;
-`launch` (real run) or `preview` (dry run) after it; then `check_alive` each round of readiness, `after_ready` and
-`run_config`. An engine holds no model id: what a model needs comes from its builds' options (engine map, section 4).
+Derived from what all nine engines do in the Bash script. The Lifecycle calls the hooks in the oracle's order:
+`context`, every engine's `check_settings`, `missing`, `model_args` and the missing verdict before anything is stopped;
+`prepare` (real run) before `stop_all`; `launch` (real run) or `preview` (dry run) after it; then `check_alive` each
+round of readiness, `after_ready` and `run_config`. An engine holds no model id: what a model needs comes from its
+builds' options.
 
 Each engine lives in `engines/<folder>/engine.py` and names its class `ENGINE` there (app.engine_class finds it by
-folder); every engine the registry declares has one (Task 20 wired the last).
+folder); every engine the registry declares has one.
 """
 
 from abc import ABC, abstractmethod
@@ -32,7 +32,7 @@ type ImageRole = Literal["pulled", "built", "base"]
 
 @dataclass(frozen=True)
 class Prepared:
-    """What a start passes from its checks to the launch, built by the Lifecycle in every mode (engine map G1, G3).
+    """What a start passes from its checks to the launch, built by the Lifecycle in every mode.
 
     `context` is the CTX text the engine passes on: `engine.context(build)`, the raw CTX or the engine's default when
     CTX is unset (strata's 1048576), so the preview, the run config and `.active.json` all get it. `model_args` are
@@ -47,7 +47,7 @@ class Prepared:
 @dataclass(frozen=True)
 class Launch:
     """What `launch` started: its container (docker engines), and the facts it computed after stop_all that the run
-    config records (`facts`: vLLM's config fix), so the contract holds no engine's own field (G1)."""
+    config records (`facts`: vLLM's config fix), so the contract holds no engine's own field."""
 
     container: str | None = None
     facts: Mapping[str, str] = field(default_factory=dict)
@@ -79,9 +79,9 @@ DRAFTER_LABEL = "DFlash2 drafter"  # how the install and the missing items name 
 
 def dflash2_drafter(ctx: Ctx, build: Build) -> ExtraDownload | None:
     """The build's DFlash2 drafter, which TensorFold and vLLM share (spark-llm.sh drafter_27b 282 and install_model
-    288-291; engine map S19): the download an install makes, `hf download <repo> [--revision <revision>] --local-dir
+    288-291): the download an install makes, `hf download <repo> [--revision <revision>] --local-dir
     <state folder>/models/<option drafter>` from the repo the setting its option drafter_repo names holds, whose folder
-    a start reads (`local_dir`). The setting's revision pins its default repo only (Task 24: the oracle downloads the
+    a start reads (`local_dir`). The setting's revision pins its default repo only (the oracle downloads the
     repo's head); another repo is downloaded as given. None for a build with neither option. Nothing in the schema
     ties the two together, so a build with one and not the other is refused (SparkLlmError): by an install or a start
     as soon as it resolves the build (Lifecycle), and wherever an engine asks for its drafter."""
@@ -132,7 +132,7 @@ class NativeServer:
 
 
 def weights_missing(ctx: Ctx, folder: Path, marker: str = "config.json") -> list[str]:
-    """missing_for's weights item (engine map S16; spark-llm.sh 1303, 1329, 1333, 1338, 1344, 1350): `[ -s
+    """missing_for's weights item (spark-llm.sh 1303, 1329, 1333, 1338, 1344, 1350): `[ -s
     <folder>/<marker> ] || echo "weights (<folder>)"`, as a list of none or that one item. The marker is the file a
     complete download of the build holds: config.json for most, model.safetensors.index.json for vllm-myllmbox."""
     return [] if has_content(ctx.files, folder / marker) else [f"weights ({folder})"]
@@ -239,18 +239,19 @@ class Engine(ABC):
     def preview(self, build: Build, prepared: Prepared) -> None:
         """A dry run's start, after stop_all, in place of `launch`: by default `launch` itself, whose changes go
         through Commands.run (printed, not run) and whose key comes from ApiKey.env (empty under dry run): exact for
-        an engine whose start function has no dry-run branch of its own (G4)."""
+        an engine whose start function has no dry-run branch of its own."""
         self.launch(build, prepared)
 
     @abstractmethod
     def launch(self, build: Build, prepared: Prepared) -> Launch:
         """Start the server, after stop_all (the engine's start function, 1550-1561). The checks the oracle makes
-        there (the engine's own port, the config fix, the recipe copy) are here, never in `prepare` (G14)."""
+        there (the engine's own port, the config fix, the recipe copy) are here, never in `prepare`, as in the
+        oracle."""
 
     @abstractmethod
     def check_alive(self, build: Build, launch: Launch) -> None:
         """wait_ready's liveness check (1428-1446): EngineExited when the server is gone, carrying the tail to show
-        and the cleanup; it prints and stops nothing itself (G5)."""
+        and the cleanup; it prints and stops nothing itself (wait_ready does)."""
 
     def after_ready(self, build: Build, prepared: Prepared) -> None:  # noqa: B027 - a hook most engines leave empty
         """A check once the server answers (1564): nothing by default."""
@@ -261,7 +262,7 @@ class Engine(ABC):
 
     def stop(self) -> None:  # noqa: B027 - a hook the docker engines leave empty
         """Stop this engine's native processes (stop_all 1474-1478). A docker engine stops nothing of its own: the
-        container sweep is shared (G11)."""
+        container sweep is shared."""
 
     def status_lines(self) -> list[str]:
         """This engine's lines in `status` (1635-1637): none by default."""
@@ -291,7 +292,7 @@ class Engine(ABC):
 class SingleNativeServer(Engine):
     """An engine whose start runs one native server and nothing beside it (TensorFold, PolyStrata, Strata): `identity()`
     names the server (its PID file, marker and label) and `log(build)` is the log it writes. From those this gives the
-    hooks the three engines share word for word (checkpoint 4, F4): the liveness check (wait_ready 1429-1431: `tail
+    hooks the three engines share word for word: the liveness check (wait_ready 1429-1431: `tail
     -40 <log>; die "<label> exited"`), native_stop of the server and its native_status line. `stop` and
     `status_lines` go through `identities()`, the hook the oracle-backed identity tests check, so what those tests
     prove is what stop and status use."""

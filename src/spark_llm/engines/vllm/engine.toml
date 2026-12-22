@@ -10,8 +10,8 @@ must_refuse_extra = ["/invocations"]
 
 # Pinned by digest: the image the tag below named on 2026-12-21 (2026-12-15-v0.35.0-omni-dflash2-ngram-disk-qwen4-
 # sm121-slim-attnin-lmfp8: vLLM 0.35.0 with AEON's Qwen4 MoE support, which vLLM 0.35.0 itself lacks). The Bash tool's
-# default is the tag itself, which named vLLM 0.29.0 when Task 24 pinned it. VLLM_IMAGE set to anything else runs that
-# image as given.
+# default is the tag itself, which named vLLM 0.29.0 when the package first pinned it. VLLM_IMAGE set to anything
+# else runs that image as given.
 [[env]]
 name = "VLLM_IMAGE"
 default = "ghcr.io/aeon-7/aeon-vllm-ultimate@sha256:b6fefb133ea668ced7fdd276c5950cb0da07722870d95e53a2941d1540a9b95e"
@@ -36,7 +36,7 @@ type = "list"
 required = true
 
 [[options]]
-# Added after v1.0.0 (Task 32): variables the build's container gets, each passed as `-e NAME=VALUE` after the engine's
+# Added after v1.0.0: variables the build's container gets, each passed as `-e NAME=VALUE` after the engine's
 # own. The values are the model file's, as written, never read from the environment (committed, so the gate's secret
 # scan covers them). A name the engine sets itself (the key's, PYTHONPATH, the GB10's), a name for a credential (a
 # heuristic: engine.py CREDENTIAL) and a value that holds the API key are refused at the engine's first step, before

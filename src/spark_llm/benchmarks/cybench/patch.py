@@ -1,7 +1,7 @@
 """Cybench's patch for a local OpenAI-compatible endpoint: the base URL, the sampling, the tokenizer and Linux
 networking. It is the Python of spark-llm.sh's cybench_setup (its `python3 - "$CYBENCH_DIR"` heredoc, 1684-1724),
-moved: the same substitutions, in the same order, with the same checks, written the same way (design, Anti-goals:
-"the Cybench subset, its patches and settings"). The package applies it in its own process, through the Files port.
+moved: the same substitutions, in the same order, with the same checks, written the same way, so a
+Cybench result is the oracle's to compare. The package applies it in its own process, through the Files port.
 
 Each file says it is patched (`SPARK_PATCHED`, `LOCAL_REGISTERED`), so a second setup changes nothing; the
 tokenizer line is replaced every time, which leaves the same bytes. A pattern a file lacks fails the patch with the
@@ -52,11 +52,11 @@ RUN_TASK_SUBS = (("\t-it \\\n\t--pull always \\\n", "\t--add-host host.docker.in
 
 def pin_image(files: Files, root: Path, tag: str, image: str) -> None:
     """run_task.sh runs the image by `image_name="<tag>"`: pinned, it runs `image` (the tag's digest on the Spark,
-    benchmark.toml) instead. Not part of the oracle's patch (Task 24; differences.toml, pinned-images): applied after
+    benchmark.toml) instead. Not part of the oracle's patch (differences.toml, pinned-images): applied after
     it, and to a checkout the Bash tool patched too (its marker would keep the patch from touching the script again).
     A script that names the pinned image already is left as it is. One an earlier setup pinned to another digest of
-    the tag's repo (the pin since bumped: `spark-llm pins check`, then a manual edit) gets the new one (review of Task
-    24, F3). One that names none of these fails as a pattern the patch lacks does."""
+    the tag's repo (the pin since bumped: `spark-llm pins check`, then a manual edit) gets the new one. One that
+    names none of these fails as a pattern the patch lacks does."""
     path = root / RUN_TASK
     text = read(files, path)
     pinned, floating = f'image_name="{image}"', f'image_name="{tag}"'

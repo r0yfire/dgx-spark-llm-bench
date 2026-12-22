@@ -1,5 +1,5 @@
 """A git checkout's head as the Bash script reads it, `$(git -C <folder> rev-parse HEAD ...)`: the one place the package
-spells it (engine map S18; review of Task 20, N2; checkpoint 4, F4)."""
+spells it, for every engine and benchmark that pins a checkout."""
 
 from pathlib import Path
 

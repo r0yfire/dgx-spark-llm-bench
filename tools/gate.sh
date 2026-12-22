@@ -5,7 +5,7 @@
 #
 # The Mac half: uv sync --locked (fails on a stale uv.lock), ruff check, ruff format --check, mypy, the unit
 # tests with coverage, the secret scan, the docs (tools/check_links.py: links inside the repository lead somewhere;
-# tools/readme_numbers.py: every table row and number of the README at ORACLE_COMMIT is in README.md or docs/,
+# tools/readme_numbers/: every table row and number of the README at ORACLE_COMMIT is in README.md or docs/,
 # unchanged, each number in its own sentence; no em dash in README.md, docs, CONTRIBUTING.md or CHANGELOG.md), the oracle drift check (tests/oracle/ is the Bash tools at the commit
 # ORACLE_COMMIT names, and origin/main holds the same Bash tools; never fetched).
 # The Spark half: copies this working tree to ~/spark-llm-pkg-test on the Spark, then, holding the benchmark lock
@@ -19,16 +19,19 @@
 # privilege), whose conftest refuses to run anywhere else. Both tier folders must be there (a missing one fails the
 # gate before anything runs). The gate prints each tier's pytest status, and then tools/no_xfail.py reads the tier's
 # JUnit report and fails the gate on any test expected to fail, skipped, or marked xfail and passed there (a tier
-# whose every module skipped at import, pytest's status 5, included: design, Test-first item 8), and on a report that
-# holds no test case at all (nothing ran: only a tier that extra args selecting tests, -k or -m, selected nothing of
-# may hold none). The Mac's test run must have run a test too (tools/no_xfail.py --ran-only). The lock is a flock
-# that only serializes the runs that take it: this gate, the owner's benchmark scripts and, later, the package's
-# benchmarks. spark-llm.sh does not take it, so the gate does not wait for a --speed or --cybench-run started with the
-# Bash tool. The tests themselves keep off the Spark's real state, ports 8000-8002 and the model it may be serving;
-# opening the lock creates ~/spark-llm/.bench.lock when it is missing (and fails when ~/spark-llm is), the one file
-# the gate puts in the real state folder. Every tier must run a test (pytest's status 5 fails it); with extra pytest
-# args that select tests (-k, -m), a tier may select none, but a run that selects no test of either (for example
-# `-- -k <expr>` matching only Mac tests) fails the gate; args that only report or stop early never excuse a tier.
+# whose every module skipped at import, pytest's status 5, included: no test of the Spark tiers may be skipped or
+# expected to fail), and on a report that holds no test case at all (nothing ran: only a tier that extra args selecting
+# tests, -k or -m, selected nothing of may hold none). The Mac's test run must have run a test too (tools/no_xfail.py
+# --ran-only). The lock is a flock that only serializes the runs that take it: this gate, the owner's benchmark scripts
+# and, later, the package's benchmarks. spark-llm.sh does not take it, so the gate does not wait for a --speed or
+# --cybench-run started with the Bash tool. The tests themselves keep off the Spark's real state, ports 8000-8002 and
+# the model it may be serving; opening the lock creates ~/spark-llm/.bench.lock when it is missing (and fails when
+# ~/spark-llm is), the one file the gate puts in the real state folder. Every tier must run a test (pytest's status 5
+# fails it); with extra pytest args that select tests (-k, -m), a tier may select none, but a run that selects no test
+# of either (for example `-- -k <expr>` matching only Mac tests) fails the gate; args that only report or stop early
+# never excuse a tier. A run with -k or -m ends `gate: passed (<halves>, narrowed by -k/-m)`, never like a full run's
+# `gate: passed (<halves>)`. Before the copy to the Spark, the gate names any untracked file under tests/ (a warning:
+# the copy takes it along).
 # The Mac runs every other test under tests/ (tests/conftest.py ties each tier to its folder; tests/spark is left out
 # by addopts). With no option both halves run; extra pytest args go to every test run. Neither half passes on a
 # PYTEST_ variable of the caller's environment (PYTEST_ADDOPTS, PYTEST_PLUGINS, ...), which could add args or plugins
@@ -212,18 +215,18 @@ mac_half() {
     --junitxml="$report" ${pytest_args[@]+"${pytest_args[@]}"}
   step "the tests ran (tools/no_xfail.py --ran-only)" \
     "${run[@]}" python -I tools/no_xfail.py tests "$report" 0 --ran-only
-  step "secret scan" "${run[@]}" python tools/secret_scan.py --literals-file "$GATE_LITERALS"
+  step "secret scan" "${run[@]}" python -I tools/secret_scan.py --literals-file "$GATE_LITERALS"
   # The docs: every link inside the repository leads somewhere, every table row and number of the README at
   # ORACLE_COMMIT (the Bash tool's results) is in README.md or docs/, unchanged and in its sentence, and no doc holds
   # an em dash.
   step "links (tools/check_links.py)" "${run[@]}" python -I tools/check_links.py
-  step "README numbers (tools/readme_numbers.py)" "${run[@]}" python -I tools/readme_numbers.py
+  step "README numbers (tools/readme_numbers/)" "${run[@]}" python -I tools/readme_numbers
   step "no em dash in README.md, docs, CONTRIBUTING.md and CHANGELOG.md" no_em_dash
   # Offline: tests/oracle/ against the files at ORACLE_COMMIT, and those against origin/main's Bash tools as origin/main
   # already is here (fetch first to compare with GitHub's main), followed along its own commits; the wrappers are never
   # compared.
   step "oracle drift (tests/oracle/ is ORACLE_COMMIT's, and origin/main's Bash tools are the same)" \
-    "${run[@]}" python tools/oracle_drift.py --against origin/main
+    "${run[@]}" python -I tools/oracle_drift.py --against origin/main
 }
 
 # The part that runs on the Spark, fed to `bash -s` over ssh. Everything is inside one function, called on the
@@ -373,6 +376,17 @@ gate_remote "$@" </dev/null
 REMOTE
 REMOTE_SCRIPT="$ARGS_CHECK"$'\n'"$REMOTE_SCRIPT"
 
+# warn_untracked_tests: name the untracked files under tests/ (not ignored), which the copy to the Spark takes along
+# with the rest of the working tree: an untracked conftest.py there could change what a tier runs. A warning, not a
+# refusal; outside a git checkout it names none.
+warn_untracked_tests() {
+  local untracked
+  untracked=$(git ls-files --others --exclude-standard -- tests 2>/dev/null) || return 0
+  [ -n "$untracked" ] || return 0
+  printf '\ngate: warning: untracked files under tests/, copied to the Spark with the working tree:\n' >&2
+  printf '%s\n' "$untracked" | sed 's/^/  /' >&2
+}
+
 spark_half() {
   local host=${SPARK_LLM_GATE_HOST:-}
   if [ -z "$host" ]; then
@@ -384,6 +398,7 @@ spark_half() {
   # An exact copy: whatever is not in the working tree is deleted there, ignored files and caches included. That
   # takes the Spark's .venv too (an rsync protect rule is not honored by macOS's openrsync); uv rebuilds it from its
   # cache in about a second.
+  warn_untracked_tests
   step "copy the working tree to the Spark (~/$REMOTE_DIR)" \
     rsync -a --delete --delete-excluded -e "ssh ${SPARK_LLM_GATE_SSH_OPTS:-}" \
     --exclude-from=.gitignore --exclude=/.git/ --exclude=.venv/ --exclude=__pycache__/ --exclude=.mypy_cache/ \
@@ -400,4 +415,7 @@ case $halves in
   spark) spark_half ;;
   both) mac_half; spark_half ;;
 esac
-printf '\ngate: passed (%s)\n' "$halves"
+# A run whose extra args select tests (-k, -m) says so, since a tier may then have selected none of its tests.
+narrowing=""
+if selects_tests ${pytest_args[@]+"${pytest_args[@]}"}; then narrowing=", narrowed by -k/-m"; fi
+printf '\ngate: passed (%s%s)\n' "$halves" "$narrowing"

@@ -404,6 +404,26 @@ def test_a_tf_extra_word_bash_cannot_be_matched_on_is_refused_before_anything_is
     assert m.console.lines == []
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["start", "dry-start"])
+def test_a_key_file_that_is_not_utf8_is_refused_before_anything_is_stopped_or_launched(
+    dry_run: bool, tmp_path: Path
+) -> None:
+    # TensorFold reads the key file itself (--api-key-file) and the start reads it at the readiness check, once the
+    # server runs: such a file is refused before stop_all instead, in one line, in a dry run too
+    m = home_machine(tmp_path, dry_run=dry_run)
+    install(m, tmp_path, BUILDS[2])
+    key_file = base(tmp_path) / ".api_key"
+    m.files.add_file(key_file, b"sk-local-\xff\n", mode=0o600)
+    lock = Lock()
+
+    with pytest.raises(SparkLlmError) as raised:
+        Lifecycle(m.ctx, app.engines(m.ctx), lock=lock).start(BUILDS[2].model, "tensorfold")
+
+    assert str(raised.value) == f"the API key file {key_file} is not UTF-8 text"
+    assert (m.processes.stops, m.processes.launches, lock.taken) == ([], [], 0)  # no engine stopped or launched
+    assert (m.commands.runs, m.console.lines) == ([], [])
+
+
 # ---------------------------------------------------------------- liveness, stop and status
 
 

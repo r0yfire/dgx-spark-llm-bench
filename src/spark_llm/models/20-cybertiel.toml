@@ -1,7 +1,7 @@
 # CyberTiel Coder 35B-A3B (a GGUF MoE model with an MTP draft head), in two quantizations of the same repo, both at
 # the revision models/cybertiel-q4 on the Spark came from (its download metadata, read 2026-12-06; the Spark's Hugging
 # Face cache's refs/main for the repo agrees). The Q8 builds were never installed on the Spark, so they are pinned to
-# that same revision of the repo, the one the Spark holds; its files include the Q8 GGUF (Task 24, ruling R24-6).
+# that same revision of the repo, the one the Spark holds; its files include the Q8 GGUF.
 #
 # Each build is a row of the Bash tool's MODELS table; a model's first build is its default engine.
 

@@ -12,7 +12,7 @@ commit tests/oracle/ORACLE_COMMIT names. Two checks:
   wrappers (the first with tests/oracle/ORACLE_COMMIT, where this branch is merged), in that commit's tests/oracle/
   from there on. So the ref's last commit with the Bash tools at its root must hold ORACLE_COMMIT's files (a later fix
   there is drift until it is ported: tests/oracle/ copied from that commit and ORACLE_COMMIT moved to it, whether or
-  not the ref has been merged into this branch, review of Task 27, F1), and once the ref holds the wrappers, its
+  not the ref has been merged into this branch), and once the ref holds the wrappers, its
   tests/oracle/ must too; an edit of a wrapper at its root is never drift.
 
 Exit status 1 names each problem, 0 when there is none, 2 for an unknown ref or an ORACLE_COMMIT this checkout cannot

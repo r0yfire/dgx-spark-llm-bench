@@ -95,7 +95,7 @@ class Cybench(Benchmark):
         (`(dry run: skipping patch and image pull)`). A real run then moves the checkout to the pinned commit unless
         it is there (_pin), patches it (patch.py: a pattern it lacks ends the run as the oracle's python3 does, its
         message on stderr, status 1; so does a file it cannot read, with the last line of python3's traceback) and
-        makes run_task.sh run the image pinned by digest (patch.pin_image, Task 24), pulls the image and writes the
+        makes run_task.sh run the image pinned by digest (patch.pin_image), pulls the image and writes the
         subset file."""
         ctx = self.ctx
         downloads = Downloads(ctx)
@@ -135,8 +135,7 @@ class Cybench(Benchmark):
         """The checkout at the pinned commit: when `git rev-parse HEAD` there is not it (a clone just made, a checkout
         an earlier setup could not pin, one the Bash tool cloned), the commit is fetched (one commit deep, as the
         clone) and checked out. A failure ends the setup with git's status and message before anything is patched,
-        and the next setup tries again: an unpinned checkout is never patched and called ready (review of Task 22,
-        F2)."""
+        and the next setup tries again: an unpinned checkout is never patched and called ready."""
         commit, folder = self.spec.pins["commit"], str(self.folder)
         if checkout_head(self.ctx, self.folder) == commit:
             return
@@ -228,7 +227,7 @@ class Cybench(Benchmark):
         Ctrl-C during the task (which Commands.run sends on to timeout's process group, so the task stops now): the run
         says `interrupted: stopping task <index>`, removes the task's containers as above, and ends by the interrupt,
         with no tasks.tsv line, no later task and no copy of the logs. The oracle waits for the task to end, then
-        carries on (differences.toml, cybench-interrupt; checkpoint 5, F5)."""
+        carries on (differences.toml, cybench-interrupt)."""
         ctx = self.ctx
         ctx.console.say(f"[{index}/{n}] {task}")
         start = int(ctx.clock.monotonic())

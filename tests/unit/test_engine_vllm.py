@@ -725,6 +725,29 @@ def test_a_key_file_that_is_not_utf8_ends_the_start_in_one_line(action: str, tmp
     assert (m.commands.calls, m.console.lines, lock.taken) == ([], [], 0)
 
 
+@pytest.mark.parametrize("action", ["start", "dry-start"])
+def test_a_key_file_that_is_not_utf8_is_refused_before_the_running_container_is_stopped(
+    action: str, tmp_path: Path
+) -> None:
+    # A build without container_env reads the key first for the container's environment, after stop_all: the start
+    # refuses such a file before that, so llm-old keeps running and neither the middleware nor a container is made
+    m, _, _ = real_start_machine(tmp_path, "qwen27b")
+    object.__setattr__(m.ctx.settings, "dry_run", action.startswith("dry"))
+    base = tmp_path / "spark-llm"
+    key_file = base / ".api_key"
+    m.files.remove(key_file)
+    m.files.add_file(key_file, b"sk-local-\xff\n", mode=0o600)
+    lock = Lock()
+
+    with pytest.raises(SparkLlmError) as raised:
+        getattr(Lifecycle(m.ctx, app.engines(m.ctx), lock=lock), action.removeprefix("dry-"))("qwen27b", "vllm")
+
+    assert str(raised.value) == f"the API key file {key_file} is not UTF-8 text"
+    assert (m.commands.runs, m.console.lines, lock.taken) == ([], [], 0)  # llm-old not removed, nothing run
+    assert not any(call.argv[:2] == ["docker", "ps"] for call in m.commands.queries)
+    assert not m.files.exists(base / "vllm-auth")
+
+
 def test_without_a_key_file_no_value_holds_the_key(tmp_path: Path) -> None:
     m, key, _ = real_start_machine(tmp_path, "qwen4", config=NVIDIA_CONFIG)
     build = with_container_env(m, tmp_path / "copy", f'{{ HOLDS = "prefix-{key}" }}')

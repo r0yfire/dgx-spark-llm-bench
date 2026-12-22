@@ -1,4 +1,4 @@
-"""`spark-llm pins check` (design, Pins and updates): for every pin in the model, engine and benchmark files and
+"""`spark-llm pins check`: for every pin in the model, engine and benchmark files and
 tools.toml, whether upstream has something newer. It only reads, from the public sources: the Hugging Face revision
 API (with HF_TOKEN when it is set, sent to huggingface.co only), a registry's manifests (HEAD, behind the registry's
 anonymous pull token), `git ls-remote`, GitHub's latest release and PyPI's JSON. It needs no GPU, no Docker and no state
@@ -77,8 +77,8 @@ class Pin:
     """One pin: its `kind`, `name` (where it is declared: `<model>:<engine>`, `<owner> pins.<key>`, a setting...), the
     `source` upstream is asked (a Hugging Face repo, an image's repository, a git URL, GitHub's `owner/repo`, a PyPI
     project), its `current` value (a commit, `sha256:<digest>`, a version or tag) and what it follows there, `track`
-    (a branch, an image tag, a git ref, `latest`). `held`: why it must not move, when its file says so (ruling
-    R25-7); "" for a pin that follows upstream."""
+    (a branch, an image tag, a git ref, `latest`). `held`: why it must not move, when its file says so; ""
+    for a pin that follows upstream."""
 
     kind: Kind
     name: str
@@ -245,9 +245,10 @@ def _path(name: str) -> str:
 
 
 # What a GitHub redirect means for a release pin: GitHub answers a renamed or transferred repository's API with a
-# redirect to /repositories/<id>/... (R30-11: sf-stav/veloGB10, now sf-stav/VeloEngine). No redirect is followed (the
+# redirect to /repositories/<id>/... (sf-stav/veloGB10, now sf-stav/VeloEngine). No redirect is followed (the
 # Http port's rule); the pin moves to the new name in its file, or names it in `renamed_to` where the downloads keep
-# the old URL, which GitHub redirects (veloGB10, at the Bash tool's release and URL: R31-12).
+# the old URL, which GitHub redirects (veloGB10, held at the Bash tool's release and URL, by which v1.0.0 finds its
+# server).
 MOVED = "the repository moved (renamed or transferred): move the pin to its new name (no redirect is followed)"
 _REDIRECTS = (301, 302, 307, 308)
 

@@ -50,7 +50,7 @@ prints for a path of the state folder (status's disk lines, cleanup's usage) is 
 unit, still fails the case): it counts the blocks the file system gives the materialized tree, which are not the same
 on every run. On the Spark's ext4 the same tree, written in the same order, sometimes gets one block more
 in a folder of a few blocks: the folder's blocks fell in more pieces than the 4 extents its inode holds, so it needs a
-block of extent tree too (its size, st_size, is the same; checkpoint 4, ruling CP4-3). The sizes add nothing to the
+block of extent tree too (its size, st_size, is the same). The sizes add nothing to the
 comparison: both sides start from the same materialized tree, du runs before cleanup changes anything and status
 changes nothing, and every file a run adds, removes or changes is compared with its size by the tree comparison
 (test_du_sizes.py shows a real tree difference, and a du without `-h`, still fail the case). The one block more could
@@ -163,7 +163,7 @@ The parity tier runs on the Spark while it may be serving a model.
 
 ## The recorded scenario
 
-One scenario is recorded from the Spark (design, "Test-first and the parity tests", item 4; plan Task 8): a folder
+One scenario is recorded from the Spark: a folder
 `scenarios/<name>/` (`spark`) instead of a TOML file, which `scenario.load_recorded` reads. It is made in two steps,
 and the oracle never runs outside the sandbox:
 
@@ -190,8 +190,8 @@ and the oracle never runs outside the sandbox:
   write anything that still names the machine: `/home/<user>`, `<user>@`, its host name, or any address step A saw
   but the host's (the route's `src`, which the oracle reads as the host's address and which is never rewritten, the
   gateway, a listener's address, every word of `hostname -I` when step A keeps them). Step A keeps those words from
-  the next recording on: the committed `spark` recording predates it, and the review found no other address of the
-  machine in it. It also refuses two listings of one path that disagree (a folder that changes while step A runs:
+  the next recording on: the committed `spark` recording predates it, and a search of it found no other address of
+  the machine in it. It also refuses two listings of one path that disagree (a folder that changes while step A runs:
   the recording is then made again). The key file is left out (`api_key`: the harness writes a fresh key); another
   secret file gets a dummy text. The loader puts what was listed under a link where the link leads (a target outside
   the state folder and the home goes under `{HOME}/.spark-llm-link-targets`, the link made to lead there).
@@ -239,8 +239,8 @@ Every case has one owner: the task whose landing makes it pass, the latest task 
 - if it passes, strict XPASS fails the run: either its owner has landed (add the task to `LANDED`) or its owner is
   wrong (correct it in `cases.owner`).
 
-When a task lands, it adds its number to `LANDED`, and every case it owns must pass. Since Task 23 (Aider) every
-owner has landed, so no case is expected to fail: `tools/no_xfail.py` runs in the gate on each Spark tier's JUnit
+When a task lands, it adds its number to `LANDED`, and every case it owns must pass. Every
+owner has landed now, so no case is expected to fail: `tools/no_xfail.py` runs in the gate on each Spark tier's JUnit
 report and fails the gate on any expected failure or skip in `tests/parity` and `tests/integration` (a tier whose
 every module skipped at import, pytest's status 5, included). It also fails on a test marked xfail that passed
 (XPASS): pytest's report holds it as a plain pass, so `tests/conftest.py` records it on the test case as the
@@ -268,11 +268,11 @@ Both tier folders must exist: a missing one fails the gate. The Mac's own test r
   (`test_intentional_differences_are_machine_readable_and_listed` checks they agree). Scope what it tolerates to
   the cases its reason names with `actions` and `dry_run` (`compare.applies`; the comparator gets the case), so the
   same difference elsewhere is still reported. A transitional difference (one an engine task removes) says so in its
-  reason. A pin the package has and the oracle lacks (Task 24: a build's or the drafter's revision, an image's digest,
+  reason. A pin the package has and the oracle lacks (a build's or the drafter's revision, an image's digest,
   a tool's version) is a `pins` tolerance: it maps only that exact value, read from the declarations, back to the
   oracle's form (`compare.resolve_pin`), and the world answers the pinned form as it answers the oracle's
   (`world._downloads`, `world._pinned_images`, and the kits' images listed by both names).
-  A pin both have that the package moved (Task 31: an engine's version, its tarball's SHA-256, a commit, a repository)
+  A pin both have that the package moved (an engine's version, its tarball's SHA-256, a commit, a repository)
   is a `bump` pin: `{bump = "<SETTING>" or "<engine>:<pin>", oracle = "<the oracle's value, exactly>"}`, with `chars`
   for a value's first characters. The comparator reads the declared value as the oracle's everywhere
   (`compare.BumpPin`), and the package's side gets the oracle's scenario and world with the oracle's value read as the
@@ -280,16 +280,16 @@ Both tier folders must exist: a missing one fails the gate. The Mac's own test r
   oracle at the declared values (`tests/unit/oracle_shell.py`); `tests/unit/test_parity_bumps.py` checks each pair.
   An image pin moved since the Spark was recorded keeps the image ID its tag has there in `world.BUMPED_IMAGE_IDS`.
   A message the package words differently on purpose is an `output` tolerance: one side's whole line, exactly, read
-  as the other side's (`compare._swap_line`; Task 27's `aider-model-settings-message`).
-  A build the package has and the oracle lacks (Task 32: a model added since v1.0.0) is an `added` pin,
+  as the other side's (`compare._swap_line`; `aider-model-settings-message`, for one).
+  A build the package has and the oracle lacks (a model added since v1.0.0) is an `added` pin,
   `{added = "<model>:<engine>"}` in `builds-added-since-v1`: the comparator drops the package's `spark-llm list` row
   and menu row for that build (`compare.AddedBuild`), and nothing else, so every other line of a list or menu is still
   compared. The build must be in the registry under its model's id (not an alias) and in no oracle row, and the
   pins go in registry order (model files by name, then models and builds as each file lists them), all checked by
   `tests/parity/test_harness_added.py`. The menu's last case reads one past the registry's last build
   (`cases._menu`).
-- **The package's command line**: `Case.package_argv` maps each action to the design's `spark-llm` commands (global
-  options first). The task that adds a command adjusts it if its options differ.
+- **The package's command line**: `Case.package_argv` maps each action to the package's `spark-llm` commands (global
+  options first). A command added later is mapped there too.
 
 ## Speed
 

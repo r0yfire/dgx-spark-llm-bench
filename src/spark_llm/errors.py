@@ -50,8 +50,8 @@ class EngineExited(SparkLlmError):
     server's log as the oracle does, with the program itself writing to the terminal (`tail -40 <log>`, `docker logs
     --tail 60 <container> 2>&1`: serving.show_log_tail, Containers.show_logs), so it comes out exactly as that program
     prints it; and `cleanup`, which stops what is left (the other half of a server behind the key proxy) and says so.
-    serving.wait_ready shows the tail, runs the cleanup, then fails with `message`, in that order (engine map G5); the
-    liveness check itself never prints or stops anything."""
+    serving.wait_ready shows the tail, runs the cleanup, then fails with `message`, in that order, as the oracle
+    does; the liveness check itself never prints or stops anything."""
 
     def __init__(
         self,

@@ -58,6 +58,21 @@ def test_start_takes_the_lock_once_the_state_folder_is_made(steps: list[str]) ->
     assert steps[steps.index("make_dirs") + 1 : steps.index("make_dirs") + 3] == ["lock", "ensure_key"]
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_start_checks_the_key_file_before_anything_is_made_or_stopped(dry_run: bool, steps: list[str]) -> None:
+    # ApiKey.check, a read of the key file that refuses one that is not UTF-8 text, comes with the checks before
+    # anything is made, locked, stopped or launched: after the settings checks and the missing verdict, before
+    # make_dirs, and so in a real run before the lock and ensure_key
+    m = machine(dry_run=dry_run)
+
+    Lifecycle(m.ctx, spies(m, steps), lock=SpyLock(steps)).start("flashnext-abl", "velogb10")
+
+    assert steps.count("check_key") == 1
+    assert steps.index("check_options polystrata") < steps.index("set_model_args") < steps.index("check_key")
+    assert steps.index("check_key") + 1 == steps.index("make_dirs") < steps.index("stop_all")
+    assert ("lock" in steps) == ("ensure_key" in steps) == (not dry_run)
+
+
 @pytest.mark.parametrize(("model", "engine"), [("cybertiel", "llamacpp"), ("flashnext-abl", "velogb10")])
 def test_missing_fails_before_stop_all(model: str, engine: str, steps: list[str], tmp_path: Path) -> None:
     m = machine()

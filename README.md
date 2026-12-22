@@ -221,7 +221,7 @@ The examples below call `spark-llm`: `uv run spark-llm` in the checkout, or the 
 | `spark-llm aider run [N]` | `aider-polyglot.sh --run [N]` | run on the running model: all 225 exercises, or N of them |
 | `spark-llm aider toolchains` | `aider-polyglot.sh --toolchains` | run every language's tests once without a model |
 | `spark-llm aider stats [DIR]` | `aider-polyglot.sh --stats [DIR]` | Aider's report of a run (default: the latest one) |
-| `spark-llm cleanup [LEVEL]` | `--cleanup [LEVEL]` | `stop` stops every server; `containers` also removes the containers and images; `weights` also deletes the weights; `all` removes the state folder. Without LEVEL, it asks |
+| `spark-llm cleanup [LEVEL]` | `--cleanup [LEVEL]` | `stop` stops every server; `containers` also removes the containers and images ([which ones](docs/from-the-bash-tool.md#what-cleanup-containers-removes)); `weights` also deletes the weights; `all` removes the state folder. Without LEVEL, it asks |
 | `spark-llm pins check` | none | for every pin, whether upstream has something newer ([Pins](docs/pins.md)) |
 
 Install, start and every benchmark run take a lock, `.bench.lock` in the state folder, so two of them never overlap. One that finds the lock held says who holds it and waits (with `--no-wait`, it fails at once). `stop`, `status`, `list`, `cleanup`, Cybench's summary, Aider's stats and every dry run never take it, so a server can always be stopped.

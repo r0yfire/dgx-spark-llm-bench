@@ -2,13 +2,14 @@
 (spark-llm.sh thinking_off 1651, speed 1653-1675).
 
 What it measures is speedtest.py's, which sits beside this file, the oracle's byte for byte: its prompts, its streaming
-client, its arithmetic and its reasoning rule (design, Anti-goals). It runs as the oracle runs it, `python3
-speedtest.py ...` with the oracle's arguments, on the first python3 on PATH outside the package's own environment
-(core.pythons: speedtest.py builds its prompts from that interpreter's standard library), against the server .active
-names, with the thinking switch of the model it serves (its model file's thinking_off). It holds the benchmark lock
-whenever the state folder is there, from before .active is read: the one read of .active is under the lock, so a
-start cannot replace that server between it and the measurement, and the lock never makes the folder (new: the oracle
-has no lock; differences.toml, bench-lock, which also covers the lock file of a run that then finds no model)."""
+client, its arithmetic and its reasoning rule, so the numbers are the oracle's to compare. It runs as the oracle
+runs it, `python3 speedtest.py ...` with the oracle's arguments, on the first python3 on PATH outside the package's
+own environment (core.pythons: speedtest.py builds its prompts from that interpreter's standard library), against the
+server .active names, with the thinking switch of the model it serves (its model file's thinking_off). It holds the
+benchmark lock whenever the state folder is there, from before .active is read: the one read of .active is under the
+lock, so a start cannot replace that server between it and the measurement, and the lock never makes the folder (new:
+the oracle has no lock; differences.toml, bench-lock, which also covers the lock file of a run that then finds no
+model)."""
 
 import os
 from collections.abc import Sequence

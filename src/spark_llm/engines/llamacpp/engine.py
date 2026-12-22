@@ -1,5 +1,5 @@
 """llama.cpp's server in Docker (spark-llm.sh: set_model_args 1285-1293, missing_for 1306-1309, install 294,
-llama_start 1507-1519, wait_ready 1435, write_active 1577-1579; engine map 1.9).
+llama_start 1507-1519, wait_ready 1435, write_active 1577-1579).
 
 The key file is mounted read-only and read with --api-key-file, so the key is in no argv. A build's options carry
 what the model adds: its server arguments, the words the start says about its drafting, and a separate draft model

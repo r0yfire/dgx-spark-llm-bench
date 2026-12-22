@@ -1,4 +1,4 @@
-"""What more than one benchmark plugin spells the oracle's way, in one place (checkpoint 5, F9; review of Task 23, F4):
+"""What more than one benchmark plugin spells the oracle's way, in one place:
 the time stamp of a results folder, the time limit of the /models probe a run makes first, `>>` onto a run's file,
 and the checkout's own scripts, which the oracle's messages name as `$0`."""
 

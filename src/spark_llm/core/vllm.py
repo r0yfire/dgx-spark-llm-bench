@@ -96,7 +96,7 @@ def pythonpath_env(image_pythonpath: str) -> str:
 
 def key_gate_flags(ctx: Ctx, image_pythonpath: str) -> str:
     """The key gate as one string of Docker flags, for a recipe script that splits its Docker flags on white space
-    (vf_start's DOCKER_EXTRA 1145, vm_recipe's docker_args 1197; engine map S9): the middleware's read-only mount, the
+    (vf_start's DOCKER_EXTRA 1145, vm_recipe's docker_args 1197): the middleware's read-only mount, the
     key by name only (copied from the script's environment) and PYTHONPATH with the image's own behind ours, in that
     order: `-v $BASE/vllm-auth:/opt/spark-llm-auth:ro -e VLLM_API_KEY -e PYTHONPATH=/opt/spark-llm-auth${pp:+:$pp}`."""
     return f"-v {auth_volume(ctx)} -e {KEY_VARIABLE} -e {pythonpath_env(image_pythonpath)}"
@@ -113,11 +113,11 @@ def write_auth_module(ctx: Ctx) -> None:
 class VllmEngine(Engine):
     """A vLLM engine (vllm, vllm-flash, vllm-myllmbox): its container loads the key-checking middleware, which every
     real start of one (re)writes before anything is stopped (spark-llm.sh 1546: `vllm|vllm-flash|vllm-myllmbox)
-    vllm_auth_module`; checkpoint 4, F4)."""
+    vllm_auth_module`)."""
 
     def prepare(self, build: Build, prepared: Prepared) -> Prepared:
         """A real start's step before stop_all: (re)write the key-checking middleware the container mounts, and
-        nothing else (a recipe copy or a config fix comes after stop_all, in the launch: G14)."""
+        nothing else (a recipe copy or a config fix comes after stop_all, in the launch, as in the oracle)."""
         write_auth_module(self.ctx)
         return prepared
 
@@ -171,10 +171,10 @@ def config_fix(ctx: Ctx, build: Build) -> Path | None:
     nothing else changed (`json.dump(..., indent=2)`), and is mounted over the original, which stays as downloaded.
     Before the download (no config.json) it is None and nothing is touched; with no correction needed an earlier copy is
     removed. Under --dry-run it writes and removes nothing but still returns the path, which the printed docker run
-    mounts (spark-llm.sh 1046: the oracle passes $DRY to it; engine map G1). A config.json it cannot open or parse
+    mounts (spark-llm.sh 1046: the oracle passes $DRY to it). A config.json it cannot open or parse
     fails with `cannot read <path>: <reason>`, where the oracle's python3 prints a traceback (both status 1; listed:
     differences.toml, config-fix-unreadable). Its one caller is the vllm engine's launch (engines/vllm; vllm_start
-    1489): the plan keeps it here, beside the other vLLM pieces."""
+    1489): it is kept here, beside the other vLLM pieces."""
     source = ctx.paths.models / build.folder / "config.json"
     fixed = ctx.paths.home / "vllm-config" / f"{build.model}-config.json"
     dry = ctx.settings.dry_run

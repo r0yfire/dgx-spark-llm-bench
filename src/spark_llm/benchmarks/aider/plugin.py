@@ -347,7 +347,7 @@ class Aider(Benchmark):
     def _put_model_settings(self, folder: Path, text: str) -> None:
         """`tmp=$(mktemp); model_settings ... "$tmp"; ...; mv "$tmp" "$d/model-settings.yml"`: the settings written
         whole into a new file of the run folder, mode 600 from the start (mktemp's, which mv keeps), then renamed over
-        the name. A link at the name is replaced, as mv replaces it, never written through (checkpoint 5, F10)."""
+        the name. A link at the name is replaced, as mv replaces it, never written through."""
         files, new = self.ctx.files, folder / NEW_MODEL_SETTINGS
         files.remove(new)  # whatever an interrupted run left there, a link included: the file written is a new one
         files.write_text(new, text, mode=0o600)

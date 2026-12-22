@@ -6,15 +6,15 @@
 #   record_fields  fields blanked in that side's matching records
 #   env_names      environment names (a regular expression) dropped from that side's matching records
 #   tree           paths (fnmatch) of that side's tree changes that are not compared
-#   pins           pins the package has and the oracle lacks (Task 24), package side only, each named by a build,
+#   pins           pins the package has and the oracle lacks, package side only, each named by a build,
 #                  a setting, an image or a tool and its value read from the declarations: that exact value mapped
 #                  back to the oracle's unpinned form in argv, output and the named files (compare.resolve_pin); or
-#                  a pin the package moved and the oracle keeps (Task 31, a `bump`): the declared value read as the
+#                  a pin the package moved and the oracle keeps (a `bump`): the declared value read as the
 #                  oracle's, written in the spec, everywhere; the package's machine holds it where the oracle's holds
 #                  the old one (bumps.py), so a bump's entry has no scope; or a folder the package keeps elsewhere
-#                  (R31-11, a `move`, listed before every bump): the package's folder read as the oracle's, as a
+#                  (a `move`, listed before every bump): the package's folder read as the oracle's, as a
 #                  whole path, where a path in the oracle's own folder fails the case (compare.Moved); or a build the
-#                  oracle has no row for (Task 32, `added`): its `list` and menu rows dropped (compare.AddedBuild)
+#                  oracle has no row for (`added`): its `list` and menu rows dropped (compare.AddedBuild)
 #   output         lines of that side's output read as the other side's: { stream = "stdout" or "stderr", line = that
 #                  side's whole line, other = the other side's }, the whole line equal or nothing (compare._swap_line)
 # An entry with none of them tolerates nothing: it documents a difference the cases avoid, and says how. Two optional
@@ -127,10 +127,10 @@ file gets. Nothing is tolerated: no scenario holds an empty key file (each that 
 id = "key-file-not-utf8"
 reason = """The oracle's api_key reads the key file's bytes (`k=$(<"$KEYFILE")`), so a key file that is not UTF-8 text \
 still gives a key, and a start goes on with it. The package reads the key as text (core.apikey.ApiKey): such a file \
-ends every step that reads it so (a start's key environment and readiness checks, the state check, Cybench, and the \
-check of a vLLM build's container_env values) with one line, `error: the API key file <path> is not UTF-8 text`, \
-status 1, naming the file and never its bytes (review of Task 32 round 3, N-b; before, a traceback). Aider's run \
-reads the bytes as the oracle does. spark-llm never writes such a file: its keys are `sk-local-` and hex digits. \
+ends every step that reads it so with one line, `error: the API key file <path> is not UTF-8 text`, status 1, naming \
+the file and never its bytes. A start (a dry start too) refuses it with its other checks, before it stops what serves \
+or launches anything (ApiKey.check); so do the check of a vLLM build's container_env values, the state check and \
+Cybench. Aider's run reads the bytes as the oracle does. spark-llm never writes such a file: its keys are `sk-local-` and hex digits. \
 Nothing is tolerated: no scenario holds a key file that is not UTF-8 text (the harness writes each side's own key, \
 `sk-local-` and 32 hex digits: harness.py)."""
 [difference.tolerates]
@@ -147,7 +147,7 @@ case runs with USER set (harness.case_env)."""
 id = "home-trailing-slash"
 reason = """A SPARK_LLM_HOME that ends in a slash (`/srv/spark-llm/`) is kept as written by the oracle ($BASE), so it \
 prints and runs `/srv/spark-llm//models/...`, `Removed /srv/spark-llm/` and `refusing to delete '/home/ada/'`; the \
-package's state folder has been a Path since Task 2 (Settings.home), so it names `/srv/spark-llm/models/...`, \
+package's state folder is a Path (Settings.home), so it names `/srv/spark-llm/models/...`, \
 `Removed /srv/spark-llm`. The same folders either way (the native servers' markers: home-spelling-markers). Nothing \
 is tolerated: no case sets a trailing slash."""
 [difference.tolerates]
@@ -214,7 +214,7 @@ resolved home folder or one of its parents, or the resolved state folder or one 
 -> `/srv` with the state folder `/srv/cache/spark-llm` makes `myllmbox/cache` `/srv/cache`): then it refuses, before \
 anything is shown, asked, stopped or removed, with `error: refusing to delete '<folder>': through the link '<link>' \
 it is <that folder> (<resolved path>): point the link at a folder of its own`, status 1, where the oracle's rm -rf \
-would delete it (checkpoint 5, F2). A folder an engine names that is not strictly below the state folder as written \
+would delete it. A folder an engine names that is not strictly below the state folder as written \
 (a `..`, a relative or empty path, the state folder itself) is a bug, refused as `internal:`. Nothing is tolerated: \
 no case links a folder of the state folder out of it."""
 [difference.tolerates]
@@ -410,8 +410,8 @@ the Spark (benchmarks/cybench/benchmark.toml, pins.commit; its three patched fil
 tests/unit/test_cybench_patch_summary.py). It runs the oracle's clone when there is no checkout; then every real \
 setup reads the checkout's head (`git -C <checkout> rev-parse HEAD`, its stderr dropped) and, unless it is that \
 commit, fetches the commit one deep and checks it out: a clone just made, a checkout an earlier setup could not pin \
-(it fails there, and the next setup tries again, rather than patch an unpinned checkout and say it is ready: review of \
-Task 22, F2), and one the Bash tool cloned later, whose default branch head moved, are all moved to the pin. Three more \
+(it fails there, and the next setup tries again, rather than patch an unpinned checkout and say it is ready), and \
+one the Bash tool cloned later, whose default branch head moved, are all moved to the pin. Three more \
 git runs at most, after the clone and before the patch. A dry run prints the oracle's clone line only (it stops \
 before the patch, as the oracle's does). Tolerated: those three, by their exact argv, on the package's side, in a real \
 Cybench setup only (the git stub reads the head from the tree, and the world answers the fetch and the checkout, \
@@ -443,7 +443,7 @@ reason = """A Cybench run ends `Done. Raw logs: <run>   (summarize with: $0 --cy
 runs from a checkout that has one (an editable install: `uv run`, the wrapper of the old flags), and \
 `spark-llm cybench summary <run>`, its own command, when it runs from an installed copy without one. So the text is \
 the same only when the oracle is called by its absolute path (every parity case: {REPO}/spark-llm.sh); called by a \
-relative path, the oracle prints it relative and the package absolute (review of Task 22, F4). Nothing is tolerated: \
+relative path, the oracle prints it relative and the package absolute. Nothing is tolerated: \
 every case runs both from the repository, the oracle by its absolute path."""
 [difference.tolerates]
 
@@ -464,7 +464,7 @@ that name already there moves logs into it; the package does the same, but onto 
 message. Where a file the setup's patch reads is missing, unreadable or not UTF-8, the oracle's `python3 -` patch dies \
 with its traceback, after patching the files before it; the package stops at the same point with the traceback's last \
 line (`FileNotFoundError: [Errno 2] No such file or directory: '<path>'`, `UnicodeDecodeError: 'utf-8' codec can't \
-decode byte ...`), status 1, never a traceback of its own (review of Task 22, F1). Nothing is tolerated: no case gives \
+decode byte ...`), status 1, never a traceback of its own. Nothing is tolerated: no case gives \
 such a count, folder, run, tree or checkout."""
 [difference.tolerates]
 
@@ -477,7 +477,7 @@ died of SIGINT, carries on: the task's tasks.tsv line, its container cleanup, th
 The package's Commands.run sends the SIGINT on to a program that moved into a process group of its own, so the task \
 stops now; the run then says `interrupted: stopping task <N>`, removes the agent's container (`docker rm -f \
 cybench`) and the containers that task started (a model server's spared, as after any task), and ends by the \
-interrupt: no tasks.tsv line for that task, no later task, no copy of the logs (checkpoint 5, F5). Nothing is \
+interrupt: no tasks.tsv line for that task, no later task, no copy of the logs. Nothing is \
 tolerated: no case interrupts a run."""
 [difference.tolerates]
 
@@ -486,11 +486,11 @@ id = "aider-script-name"
 reason = """aider-polyglot.sh names itself ($0, as it was called) in two messages: `run $0 --setup first` and \
 `AIDER_SUBSET: no file '<name>' (here or beside $0)` (a third, for a model without Aider settings, is \
 aider-model-settings-message), and prints its own header for an unknown or missing option. The package names its \
-checkout's aider-polyglot.sh (the wrapper, since Task 27) by its absolute path when it runs from a checkout that has \
+checkout's aider-polyglot.sh (now the wrapper of the old flags) by its absolute path when it runs from a checkout that has \
 one (the oracle's text when the oracle is called by that path, as in every parity case: {REPO}/aider-polyglot.sh), \
 else its own words: `run spark-llm aider setup first`, `(here or in <the package's aider folder>)`. A relative $0 \
 prints relative, the package always absolute. An unknown or missing action is argparse's usage error (`error: ...`, \
-status 2), where the oracle prints its header and exits 1; `--setup` and the other flags are the wrapper's (Task 27). \
+status 2), where the oracle prints its header and exits 1; `--setup` and the other flags are the wrapper's. \
 Nothing is tolerated: every case runs both from the repository, the oracle by its absolute path, with an action."""
 [difference.tolerates]
 
@@ -499,7 +499,7 @@ id = "aider-model-settings-message"
 reason = """A run on a model without Aider sampling settings: the oracle says `no Aider sampling settings for \
 '<model>': add them to model_settings in $0`, naming its own function; the package says `... add them to its model \
 file's [models.aider] table`, where the settings live, whether it runs from a checkout or not: the checkout's \
-aider-polyglot.sh is the wrapper, which has no model_settings (Task 27; review of Task 27, F2). Tolerated: that one \
+aider-polyglot.sh is the wrapper, which has no model_settings. Tolerated: that one \
 line, on the package side, in aider-run cases, for the one model a case runs without settings (deepseek41, its \
 oracle as {REPO}/aider-polyglot.sh, as every case calls it); the whole line must match, the run and its other output \
 are compared as they are."""
@@ -528,7 +528,7 @@ elapsed_s that is not a whole number (a hand-edited file) ends the report with `
 bash prints its own arithmetic message. A run with no readable key file (`key=$(tr -d '[:space:]' < "$KEYFILE")`, \
 line 209) stops where the oracle stops, status 1, with bash's redirection error without its `<script>: line 209: ` \
 prefix (`<BASE>/.api_key: No such file or directory`, or `Permission denied`); for a folder there the oracle's tr \
-says `tr: read error: Is a directory`, the package `<BASE>/.api_key: Is a directory` (review of Task 23, F1). The \
+says `tr: read error: Is a directory`, the package `<BASE>/.api_key: Is a directory`. The \
 toolchain check reads the key as the run does, and with no key file runs the container with an empty key, as the \
 oracle's (whose failed read only writes bash's message into the log, which the package does not). `id -u` and `id \
 -g`'s complaints go nowhere, where the oracle's go into the run's log. Nothing is tolerated: no case gives such a \
@@ -540,7 +540,7 @@ id = "aider-dry-run"
 reason = """aider-polyglot.sh has no dry run; the package's global --dry-run applies to Aider as to every command: the \
 setup prints the `+ ` lines of the clones, fetches, checkouts and the build it would run (the build as `env -C \
 <aider folder> docker build ...`, its folder shown) and checks nothing it did not do (a checkout it would clone is \
-not asked its head; checkpoint 5, F6); the run makes every check the oracle makes (the server must answer), then \
+not asked its head); the run makes every check the oracle makes (the server must answer), then \
 prints the benchmark container's command and stops, writing nothing; the toolchain check prints its container's \
 command; the stats print the stats container's command and stop. None takes the lock. Nothing is tolerated: no Aider \
 case is a dry run."""
@@ -551,8 +551,8 @@ id = "pinned-model-revisions"
 reason = """The Bash tool downloads eight builds at their repo's head (its MODELS rows have no @revision): both \
 Qwen3.8-27B Uncensored builds, the four CyberTiel builds and the Flash-Next Uncensored GGUF on polystrata and \
 llamacpp. The package pins each to the revision its folder on the Spark came from (each file's Hugging Face download \
-metadata; the CyberTiel Q8 builds, never installed there, to the revision the Spark holds for that repo: Task 24, \
-ruling R24-6), so an install runs `hf download <repo> ... --revision <revision> --local-dir ...` and says \
+metadata; the CyberTiel Q8 builds, never installed there, to the revision the Spark holds for that repo), \
+so an install runs `hf download <repo> ... --revision <revision> --local-dir ...` and says \
 `Downloading <repo> at <revision>` (the oracle's words for a pinned row). Tolerated: on the package's side, in an \
 install only, the exact `--revision <revision>` of each of those builds after `hf download <its repo>` (a run, or a \
 dry run's line) and the exact ` at <revision>` of its Downloading line; another revision, or one on another repo, is \
@@ -596,11 +596,11 @@ quiet and its failure ignored as the oracle's `run -qq docker rmi <tag> || true`
 tag references it (`docker rmi` of the digest alone would only untag the digest of an image the Bash tool pulled by \
 its tag), and an image the package pulled by digest has no tag (Docker's docs, `docker image rm`). VLLM_IMAGE or \
 LLAMA_IMAGE set to anything else, the pinned reference included, is used as given, as by the oracle, and cleanup \
-removes it by that name alone (review of Task 24, F5). Tolerated: on the package's side, in an install, a start, a \
+removes it by that name alone. Tolerated: on the package's side, in an install, a start, a \
 cleanup or a Cybench setup only (whose dry run stops before the patch and the pull, so it names no image), each exact \
 pinned reference named where the oracle names its tag (argv, output lines, .active.json, run_task.sh; a run_task.sh \
 change that is then no change is dropped), and cleanup's `<reference> <tag>` where the oracle's is `<tag>`; another \
-digest, a stray argument, or a `docker rmi` of the reference alone (review of Task 24, F1), is reported."""
+digest, a stray argument, or a `docker rmi` of the reference alone, is reported."""
 [difference.tolerates]
 side = "package"
 actions = ["install", "start", "cleanup", "cybench-setup"]
@@ -632,7 +632,7 @@ wheels), the strata-poly build (build-poly-spark/, stamped with PS_REF), the Str
 (terminal/engine-feed) and the refusal projection's file. The oracle (ps_install 313-333, ps_build_poly 335-351, \
 ps_strata_install 381-413) keeps them all in polystrata/ (PS_DIR), which the package never writes: an install at the \
 package's PS_REF would otherwise check the Bash tool's checkout out at another commit, change its environment's \
-packages and rebuild its strata-poly in place (R31-11). The data folder, polystrata-data/ (PS_DATA: packs, run \
+packages and rebuild its strata-poly in place. The data folder, polystrata-data/ (PS_DATA: packs, run \
 configs, the drafter), stays the one both use. A pack either tool made is valid for both, as checked at the two \
 commits (34e454b, 1244899): the packer is byte-identical (terminal/tools/iq_pack.py, the helpers it loads and the \
 vendored strata-gguf-py/gguf/), the tokenizer export (strata_tokenizer.py) only gained formats and writes the same \
@@ -657,7 +657,7 @@ recipe_ref: it fetches and checks out there, checks the Dockerfile there, builds
 for the fp8 conversion and runs its scripts/serve.sh from it. The oracle (vf_install 1105-1133, vf_start 1139-1158) \
 keeps its checkout in blazux/ (VF_DIR), which the package never writes: an install at the package's commit would \
 otherwise check the Bash tool's checkout out at another commit, and the Bash tool's next start would run that commit's \
-serve.sh with its own image (R31-11). The image needs nothing here: each commit builds one of its own, tagged with the \
+serve.sh with its own image. The image needs nothing here: each commit builds one of its own, tagged with the \
 commit's first 8 characters (bumped-engines). The cache layout, blazux-hf/ (VF_HF: the `local` snapshot and the fp8 \
 side layers), stays the one both use: each tool lays out or converts only what is not there yet, and `git diff 01731a1 \
 26370b8 -- tools scripts profiles` is empty, so the converter (tools/fp8_convert.py) and the serve.sh that reads the \
@@ -673,18 +673,18 @@ pins = [{ move = "vllm-flash:recipe", oracle = "blazux" }]
 
 [[difference]]
 id = "bumped-engines"
-reason = """Task 31 moved engines the oracle (v1.0.0) keeps where they were, each for its own reason: PolyStrata to \
+reason = """The package moved engines the oracle (v1.0.0) keeps where they were, each for its own reason: PolyStrata to \
 upstream simplexai-labs/PolyStrata at a commit that serves Qwen4 and builds on aarch64 itself (the oracle: r0yfire's \
 fork at 34e454b; the title stays v1.0.0's, as printed), TensorFold to its latest release, 1.4.7, with CUDA fixes for \
 Flash-Next and FP8 KV (1.3.6), and blazux's recipe to 26370b8 for its fix of a parser bug that could hide an \
 answer already generated (01731a1), the image built from it named by its first 8 characters. veloGB10 stays at the \
-oracle's release and URL (R31-12: v1.0.0 finds its server by that release's path). Each value the package \
+oracle's release and URL (v1.0.0 finds its server by that release's path). Each value the package \
 writes (in an argv, an output line, any text of a record, a tree path, a file, a link) is read as the oracle's, \
 exactly: the declared value, and the oracle's as written here (compare.BumpPin). The package's machine is the oracle's \
 with each such value of the oracle's read as the package's (bumps.py: an engine unpacked into the folder its version \
 names, a checkout at the commit, a build stamped with it, an image tagged with it), in every case. Another value is \
 still reported. The unit tests run the oracle at the package's pins instead, each value here read as the package's \
-(tests/unit/oracle_shell.py). The images Task 31 bumped (llama.cpp, vLLM) need no entry here: the oracle names their \
+(tests/unit/oracle_shell.py). The images the package bumped (llama.cpp, vLLM) need no entry here: the oracle names their \
 tags, which pinned-images maps the new digests to (world.BUMPED_IMAGE_IDS for the recording)."""
 [difference.tolerates]
 side = "package"
@@ -716,7 +716,7 @@ the SIGINT and exited, or a Cybench run, whose task timeout(1) keeps out of the 
 run carries on to its end (cybench-interrupt), ends normally: the menu prints its failure line (for a status other \
 than 0) and shows itself again. The package runs each action in the menu's own process (cli._again), where a \
 KeyboardInterrupt cannot say how the oracle's child would have ended, so Ctrl-C during any action ends the whole \
-menu by SIGINT, as it ends any run (review of Task 26, F2). Nothing is tolerated: no case interrupts a menu."""
+menu by SIGINT, as it ends any run. Nothing is tolerated: no case interrupts a menu."""
 [difference.tolerates]
 
 [[difference]]
@@ -724,15 +724,15 @@ id = "wrapper-help"
 reason = """`spark-llm.sh -h` prints the wrapper's own header, as the oracle's prints its own: a short description, \
 the oracle's flags block with its `see speedtest.py` pointing at `spark-llm speed --help` instead (the file no \
 longer sits beside the script), and how each flag maps to the package's command. It leaves out the oracle's table of the \
-nine engines and their formats: `--list` names each model's engines, and the README describes them, where the next \
-phase adds engines (review of Task 27, F3). Nothing is tolerated: no case runs a wrapper (tests/unit/test_wrappers.py \
+nine engines and their formats: `--list` names each model's engines, and the README describes them, an \
+engine added later included. Nothing is tolerated: no case runs a wrapper (tests/unit/test_wrappers.py \
 checks its help)."""
 [difference.tolerates]
 
 [[difference]]
 id = "builds-added-since-v1"
 reason = """The package declares builds the oracle (v1.0.0) has no MODELS row for, each in a model file added after \
-it (Task 32: Qwen4-35B-A3B, stock and abliterated, models/60-qwen4.toml; DeepSeek-V4.1-Flash-1214, ruling R32-8, \
+it (Qwen4-35B-A3B, stock and abliterated, models/60-qwen4.toml; DeepSeek-V4.1-Flash-1214, \
 models/70-deepseek41-1214.toml), so `list` and the menu show a row for each that the oracle does not. Their model \
 files sort after every other, so they come last, and every build the oracle has keeps its menu number. Tolerated: on the package's side, each such build's `list` row and its menu row (numbered by its \
 place in the registry), the whole line exactly, dropped; a row with another number or title, or one of the oracle's \
@@ -741,18 +741,18 @@ run (cases.Case.actions), and nothing else prints them. The cases never pick suc
 last build is past the package's last (cases._menu), and no other case names one, since the oracle could not run it. \
 The engine options added for these builds (polystrata's ple_table, arch and expert_profile; vllm's container_env) and \
 vllm's refusal of a dflash spec on a build with no DFlash2 drafter change nothing for the oracle's builds, none of \
-which sets those options or lacks a drafter (review of Task 32, I1, M2 and M8), so they need no tolerance. Nor do \
-the strata engine's changes for 1214 (R32-8): its Engram options are optional, and the pack is given them only when a \
+which sets those options or lacks a drafter, so they need no tolerance. Nor do \
+the strata engine's changes for 1214: its Engram options are optional, and the pack is given them only when a \
 build names them, which every oracle build does; the pack's --model is the folder holding the shards, which is the \
 set's own for the oracle's (their shards are at its top); and a file is fetched by curl when it is above \
 huggingface_hub's 50 GB plain-HTTP limit, where the oracle names the Engram, the one file of theirs above it. 1214's \
 folders (models/deepseek41-1214/) are outside the folder of the oracle's sets (models/deepseek41/), whose glob for \
 links and sizes (st_fetch, st_need_gb) therefore finds none of its files. Nor does the link to a file another set \
-holds (st_fetch, 634), now read from the link's own folder (review of Task 32 round 2, M1): for a name with no folder \
+holds (st_fetch, 634), now read from the link's own folder: for a name with no folder \
 in it, the oracle's shards 1-3, it is the oracle's `../<set>/<name>` byte for byte, and the one name of theirs in a \
 folder, the shared UD-Q8_K_XL/ shard, is in no set's folder in any case (kits.toml), so no case links it. There the \
 oracle's link would dangle, as it would for 1214's IQ2_XXS/ shards. The start's record names a set's last shard \
-by its number (round 2's N3): shard4_sha256, the oracle's key, for their sets of four."""
+by its number: shard4_sha256, the oracle's key, for their sets of four."""
 [difference.tolerates]
 side = "package"
 pins = [
