@@ -11,16 +11,18 @@ from pathlib import Path
 import pytest
 
 from spark_llm import app, cli
+from spark_llm.core import gguf as gguf_module
 from spark_llm.core import serving
 from spark_llm.core.engine import Launch, Prepared
 from spark_llm.core.lifecycle import Lifecycle
 from spark_llm.core.lock import HELD_VARIABLE
 from spark_llm.engines.llamacpp.engine import LlamaCpp
 from spark_llm.errors import EngineExited, SparkLlmError
+from spark_llm.registry import Registry
 from spark_llm.schema import Build
 from spark_llm.settings import Settings
 from tests.fakes import ConsoleLine
-from tests.unit.half_drafter import Lock
+from tests.unit.half_drafter import Lock, declarations
 from tests.unit.machine import Machine, machine, registry
 from tests.unit.oracle_shell import call, is_oracle_build, oracle_calls
 
@@ -445,3 +447,230 @@ def test_an_added_build_serves_its_first_shard_with_its_mtp_head(build: Build, t
         install_weights(short, tmp_path / "short", build.folder, names[:1])
         short.commands.answer(["docker", "image", "inspect", IMAGE])
         assert engine(short).missing(build) == [f"GGUF shard {Path(names[1]).name}"]
+
+
+# ---------------------------------------------------------------- the image projector (LLAMA_VISION)
+
+PROJECTOR = "mmproj-F16.gguf"
+PROJECTOR_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+PROJECTOR_REVISION = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"  # its main on 2026-12-30
+VISION = [registry().resolve(model, "llamacpp") for model in ("qwen4-abl", "qwen4-abl-mix31g")]
+VISION_IDS = [build.model for build in VISION]
+VISION_ARGS = ["--mmproj", "/models/mmproj-F16.gguf", "--image-min-tokens", "1024"]  # llama.cpp's Qwen-VL minimum
+
+
+def vision_start(build: Build, tmp_path: Path, env: dict[str, str], names: list[str]) -> Machine:
+    """A dry-run start of `build` with `env`, its folder holding `names`."""
+    m = home_machine(tmp_path, env, dry_run=True)
+    install_weights(m, tmp_path, build.folder, names)
+    m.commands.answer(["docker", "info"])
+    m.commands.answer(["docker", "image", "inspect", IMAGE], repeat=True)
+    m.commands.answer(["docker", "ps", "-a", "--format", "{{.Names}}"])
+    m.commands.answer(["docker", "ps", "-a", "--filter", "label=spark-llm=1", "--format", "{{.Names}}"])
+    app.lifecycle(m.ctx).start(build.model, "llamacpp")
+    return m
+
+
+def test_only_the_abliterated_qwen4_builds_have_a_projector() -> None:
+    have = [build for build in registry().builds() if "mmproj" in build.options or "mmproj_repo" in build.options]
+    assert [(build.model, build.engine) for build in have] == [(b.model, "llamacpp") for b in VISION]
+    for build in VISION:
+        assert (build.options["mmproj"], build.options["mmproj_repo"]) == (PROJECTOR, "QWEN4_MMPROJ_REPO")
+        assert build.options["mmproj_args"] == ["--image-min-tokens", "1024"]
+    setting = registry().setting("QWEN4_MMPROJ_REPO")
+    assert (setting.default, setting.revision) == (PROJECTOR_REPO, PROJECTOR_REVISION)
+    assert registry().setting("LLAMA_VISION").default == "off"
+
+
+@pytest.mark.parametrize("build", VISION, ids=VISION_IDS)
+def test_vision_is_off_by_default(build: Build, tmp_path: Path) -> None:
+    gguf = ADDED_SERVES[(build.model, "llamacpp")][0]
+    m = vision_start(build, tmp_path, {}, gguf)
+
+    assert engine(m).missing(build) == []
+    assert engine(m).model_args(build) == [*MTP_2, *SAMPLING]
+    said = rendered(m.console.lines)
+    assert "on llama.cpp (MTP, 262144 ctx)" in said
+    assert "--mmproj" not in said
+
+
+@pytest.mark.parametrize("build", VISION, ids=VISION_IDS)
+def test_vision_on_serves_the_projector(build: Build, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A collation that ignores case, as the Spark's en_US.UTF-8 does: mmproj-F16.gguf then sorts before the GGUF, so
+    # only first_gguf's exclusion of mmproj* keeps the model the file served (the tests' C collation sorts it first).
+    monkeypatch.setattr(gguf_module, "collation_key", str.casefold)
+    gguf = ADDED_SERVES[(build.model, "llamacpp")][0]
+    m = vision_start(build, tmp_path, {"LLAMA_VISION": "on"}, [*gguf, PROJECTOR])
+
+    assert engine(m).missing(build) == []
+    assert engine(m).model_args(build) == [*MTP_2, *SAMPLING, *VISION_ARGS]
+    said = rendered(m.console.lines)
+    assert f"Starting {build.title} ({gguf[0]}) on llama.cpp (MTP, vision, 262144 ctx)" in said
+    assert f" -m /models/{gguf[0]} --alias {build.served} " in said  # the model, never the projector beside it
+    assert f"{' '.join([*SAMPLING, *VISION_ARGS])} --host 0.0.0.0 --port 8000" in said
+
+
+def test_llama_extra_comes_after_the_projector_flags(tmp_path: Path) -> None:
+    """llama.cpp keeps the last value of a flag, so LLAMA_EXTRA can change the build's image token minimum."""
+    build = VISION[0]
+    gguf = ADDED_SERVES[(build.model, "llamacpp")][0]
+    m = vision_start(
+        build, tmp_path, {"LLAMA_VISION": "on", "LLAMA_EXTRA": "--image-min-tokens 256"}, [*gguf, PROJECTOR]
+    )
+
+    said = rendered(m.console.lines)
+    file_flag = "--api-key-file /run/secrets/spark-llm-api-key"
+    assert f"{' '.join(VISION_ARGS)} --host 0.0.0.0 --port 8000 {file_flag} --image-min-tokens 256" in said
+
+
+def test_vision_on_without_the_projector_names_it_missing(tmp_path: Path) -> None:
+    build = VISION[0]
+    m = home_machine(tmp_path, {"LLAMA_VISION": "on"})
+    install_weights(m, tmp_path, build.folder, ADDED_SERVES[(build.model, "llamacpp")][0])
+    m.commands.answer(["docker", "image", "inspect", IMAGE], repeat=True)
+    folder = tmp_path / "spark-llm" / "models" / build.folder
+
+    assert engine(m).missing(build) == [f"vision projector ({folder}/mmproj-F16.gguf)"]
+    m.commands.answer(["docker", "info"])
+    with pytest.raises(SparkLlmError, match="vision projector"):
+        app.lifecycle(m.ctx).start(build.model, "llamacpp")
+    assert m.commands.runs == []  # refused before anything was stopped
+
+
+@pytest.mark.parametrize("build", BUILDS, ids=IDS)
+def test_vision_on_leaves_a_build_without_a_projector_unchanged(build: Build, tmp_path: Path) -> None:
+    plain, vision = home_machine(tmp_path / "plain"), home_machine(tmp_path / "vision", {"LLAMA_VISION": "on"})
+    for m, root in ((plain, tmp_path / "plain"), (vision, tmp_path / "vision")):
+        install_weights(m, root, build.folder)
+        m.commands.answer(["docker", "image", "inspect", IMAGE], repeat=True)
+    vision.commands.answer(["docker", "image", "inspect", "-f", "{{.Id}}", IMAGE], "sha256:feed\n")
+
+    assert engine(vision).model_args(build) == engine(plain).model_args(build)
+    assert engine(vision).missing(build) == []
+    assert engine(vision).extra_downloads(build) == []
+    assert "llama_vision" not in engine(vision).run_config(build, Prepared(context="262144"), Launch())
+
+
+@pytest.mark.parametrize("value", ["ON", "yes"])
+def test_llama_vision_takes_only_on_or_off(value: str, tmp_path: Path) -> None:
+    build = VISION[0]
+    m = home_machine(tmp_path, {"LLAMA_VISION": value})
+    install_weights(m, tmp_path, build.folder, [*ADDED_SERVES[(build.model, "llamacpp")][0], PROJECTOR])
+    m.commands.answer(["docker", "info"])
+    m.commands.answer(["docker", "image", "inspect", IMAGE], repeat=True)
+
+    with pytest.raises(SparkLlmError) as raised:
+        app.lifecycle(m.ctx).start(build.model, "llamacpp")
+    assert str(raised.value) == f"LLAMA_VISION must be on or off, not '{value}'"
+    assert m.commands.runs == []
+
+
+def test_an_empty_llama_vision_is_the_default(tmp_path: Path) -> None:
+    build = VISION[0]
+    m = vision_start(build, tmp_path, {"LLAMA_VISION": ""}, ADDED_SERVES[(build.model, "llamacpp")][0])
+    assert "(MTP, 262144 ctx)" in rendered(m.console.lines)
+
+
+@pytest.mark.parametrize("env", [{}, {"LLAMA_VISION": "on"}], ids=["vision-off", "vision-on"])
+def test_install_downloads_the_projector_from_its_pin(env: dict[str, str], tmp_path: Path) -> None:
+    build = VISION[0]
+    m = home_machine(tmp_path, {"PATH": "/usr/bin", **env}, dry_run=True)
+    m.files.add_file(Path("/usr/bin/python3"), mode=0o755)  # the python3 the Hugging Face CLI's venv is made by
+    base = tmp_path / "spark-llm"
+    m.files.add_dir(base)
+    m.commands.answer(["docker", "info"])
+    m.commands.answer(["df", "-BG", "--output=avail", str(base)], "Avail\n 900G\n")
+
+    app.lifecycle(m.ctx).install(build.model, "llamacpp")
+
+    hf, folder = base / "venv" / "bin" / "hf", base / "models" / build.folder
+    lines = rendered(m.console.lines).split("\n")  # a dry run prints each command it would run, `+ ` first
+    weights = lines.index(f"+ {hf} download {build.repo} --include {build.include[0]} --revision {build.revision} "
+                          f"--local-dir {folder}")  # fmt: skip
+    said = lines.index(f"\033[1mDownloading the vision projector ({PROJECTOR_REPO})\033[0m")
+    projector = lines.index(f"+ {hf} download {PROJECTOR_REPO} {PROJECTOR} --revision {PROJECTOR_REVISION} "
+                            f"--local-dir {folder}")  # fmt: skip
+    assert weights < said == projector - 1
+    assert sum(line.startswith(f"+ {hf} download") for line in lines) == 2
+
+
+def test_another_projector_repo_is_downloaded_as_given() -> None:
+    build = VISION[0]
+    m = machine({"QWEN4_MMPROJ_REPO": "example/Projector"})
+
+    [extra] = engine(m).extra_downloads(build)
+
+    assert (extra.label, extra.repo, extra.revision, extra.files) == (
+        "vision projector",
+        "example/Projector",
+        None,
+        (PROJECTOR,),
+    )
+    assert extra.local_dir == m.ctx.paths.models / build.folder
+
+
+@pytest.mark.parametrize("dropped", ["mmproj", "mmproj_repo"])
+def test_half_a_projector_is_refused(dropped: str) -> None:
+    build = VISION[0]
+    half = build.model_copy(update={"options": {k: v for k, v in build.options.items() if k != dropped}})
+    kept = "mmproj_repo" if dropped == "mmproj" else "mmproj"
+    message = (
+        f"the llamacpp build of qwen4-abl has the option {kept} but not {dropped}: an image projector needs its "
+        "file (mmproj) and the setting that names its repo (mmproj_repo)"
+    )
+    for env in ({}, {"LLAMA_VISION": "on"}):
+        llama = engine(machine(env))
+        for read in (llama.model_args, llama.missing, llama.extra_downloads, llama.need_gb, llama.context):
+            with pytest.raises(SparkLlmError) as raised:
+                read(half)
+            assert str(raised.value) == message
+
+
+PROJECTOR_LINES = {"mmproj": 'mmproj = "mmproj-F16.gguf"\n', "mmproj_repo": 'mmproj_repo = "QWEN4_MMPROJ_REPO"\n'}
+
+
+@pytest.mark.parametrize("action", ["install", "start", "dry-install", "dry-start"])
+@pytest.mark.parametrize("dropped", ["mmproj", "mmproj_repo"])
+def test_half_a_projector_is_refused_before_anything_happens(dropped: str, action: str, tmp_path: Path) -> None:
+    """A model file that declares half a projector loads (nothing in the schema ties the two options), and an install
+    or a start of the build refuses it at its first step: nothing is asked, run, said or locked."""
+    build = VISION[0]
+    m = home_machine(tmp_path, {"LLAMA_VISION": "on"}, dry_run=action.startswith("dry"))
+    install_weights(m, tmp_path, build.folder, [*ADDED_SERVES[(build.model, "llamacpp")][0], PROJECTOR])
+    root = declarations(tmp_path)
+    marker = f'folder = "{build.folder}"\n'
+    path = next(path for path in sorted((root / "models").glob("*.toml")) if marker in path.read_text())
+    text = path.read_text()
+    at = text.index(PROJECTOR_LINES[dropped], text.index(marker))  # the next one is in the build's own options
+    path.write_text(text[:at] + text[at + len(PROJECTOR_LINES[dropped]) :])
+    object.__setattr__(m.ctx, "registry", Registry.load(root))
+    lock = Lock()
+    flow = Lifecycle(m.ctx, app.engines(m.ctx), lock=lock)
+
+    with pytest.raises(SparkLlmError) as raised:
+        getattr(flow, action.removeprefix("dry-"))(build.model, "llamacpp")
+
+    kept = "mmproj_repo" if dropped == "mmproj" else "mmproj"
+    assert str(raised.value).startswith(f"the llamacpp build of qwen4-abl has the option {kept} but not {dropped}:")
+    assert (m.commands.calls, m.console.lines, m.processes.launches, lock.taken) == ([], [], [], 0)
+
+
+def test_llama_vision_is_checked_on_llama_cpp_starts_only() -> None:
+    llama = engine(machine({"LLAMA_VISION": "yes"}))
+    for other in (build for build in registry().builds() if build.engine != "llamacpp"):
+        llama.check_settings(other)  # another engine's start: not this engine's setting to refuse
+    with pytest.raises(SparkLlmError, match=r"^LLAMA_VISION must be on or off, not 'yes'$"):
+        llama.check_settings(BUILDS[0])  # a llama.cpp build without a projector still refuses it
+
+
+@pytest.mark.parametrize(
+    ("env", "value"), [({}, "off"), ({"LLAMA_VISION": "off"}, "off"), ({"LLAMA_VISION": "on"}, "on")]
+)
+def test_the_active_state_records_llama_vision(env: dict[str, str], value: str, tmp_path: Path) -> None:
+    build = VISION[0]
+    m = home_machine(tmp_path, env)
+    m.commands.answer(["docker", "image", "inspect", "-f", "{{.Id}}", IMAGE], "sha256:feed\n")
+
+    config = engine(m).run_config(build, Prepared(context="262144"), Launch(container="llm-qwen4-abl"))
+
+    assert config["llama_vision"] == value

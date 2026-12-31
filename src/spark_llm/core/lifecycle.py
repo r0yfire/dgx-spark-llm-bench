@@ -92,7 +92,7 @@ class Lifecycle:
         engine.download(build)
         for extra in engine.extra_downloads(build):
             ctx.console.say(f"Downloading the {extra.label} ({extra.repo})")
-            downloads.hf_fetch(extra.repo, extra.local_dir, revision=extra.revision)
+            downloads.hf_fetch(extra.repo, extra.local_dir, files=extra.files, revision=extra.revision)
         engine.install(build)
         ctx.console.say(f"Installed {build.model} ({build.engine})")
 

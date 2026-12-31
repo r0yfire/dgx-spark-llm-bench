@@ -1,6 +1,6 @@
 """The `steps` fixture: the package's shared steps of the Lifecycle replaced by ones that record their oracle names."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -47,7 +47,9 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
         def ensure_hf_cli(self) -> None:
             events.append("hf_cli")
 
-        def hf_fetch(self, repo: str, local_dir: Path, *, revision: str | None = None) -> None:
+        def hf_fetch(
+            self, repo: str, local_dir: Path, *, files: Sequence[str] = (), revision: str | None = None
+        ) -> None:
             events.append("extra")
 
     def wait_ready(ctx: object, **kwargs: object) -> None:
