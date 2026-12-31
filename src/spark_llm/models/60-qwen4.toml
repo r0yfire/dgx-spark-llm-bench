@@ -14,6 +14,17 @@
 # build is its default engine, and llama.cpp stays first for both models: it has the fastest decode (the README's
 # rule). vLLM has the shortest agent loop and the fastest prefill for the stock model.
 
+# The image projector of the two abliterated builds. Qwen4-35B-A3B reads images, but OrcaRouter's GGUFs are text-only
+# (their card: "These are text-only builds"; vision not measured), so they are given Unsloth's projector of the stock
+# model (mmproj-F16.gguf, 899,283,200 bytes): abliteration changed the language weights, not the vision tower, and the
+# projector's output width (2048) is the model's. An install downloads it into the build's folder from this repo, at
+# this revision (its main on 2026-12-30); another repo is downloaded as given. llama.cpp reads it with LLAMA_VISION=on
+# only (the builds' options mmproj and mmproj_repo).
+[[env]]
+name = "QWEN4_MMPROJ_REPO"
+default = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+
 [[models]]
 id = "qwen4"
 aliases = ["qwen4-q4"]
@@ -149,6 +160,13 @@ served = "Qwen4-35B-A3B-abliterated"
 server_args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--temp", "1.0", "--top-p", "0.95", "--top-k",
                "20", "--min-p", "0.0"]
 drafting = "MTP"
+# Unsloth's image projector of the stock model, read with LLAMA_VISION=on (QWEN4_MMPROJ_REPO, above). At least 1024
+# tokens an image: llama.cpp warns that Qwen-VL models need them, and on the Spark (2026-12-31) a short line of text in
+# a 1024x256 image, given its default 256 tokens, lost a brace, and was read right with 1024 (no more memory; a small
+# image's prompt took 0.9 s instead of 0.3 s). LLAMA_EXTRA comes after these flags, so it can set another minimum.
+mmproj = "mmproj-F16.gguf"
+mmproj_repo = "QWEN4_MMPROJ_REPO"
+mmproj_args = ["--image-min-tokens", "1024"]
 
 [[models]]
 id = "qwen4-abl-mix31g"
@@ -177,3 +195,6 @@ served = "Qwen4-35B-A3B-abliterated"
 server_args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--temp", "1.0", "--top-p", "0.95", "--top-k",
                "20", "--min-p", "0.0"]
 drafting = "MTP"
+mmproj = "mmproj-F16.gguf"
+mmproj_repo = "QWEN4_MMPROJ_REPO"
+mmproj_args = ["--image-min-tokens", "1024"]

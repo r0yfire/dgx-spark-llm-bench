@@ -25,7 +25,7 @@
 | `deepseek41`: [DeepSeek-V4.1-Flash-1017](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF) (stock) | `strata` | The original model, as the baseline for the abliterated one: ISTA-DASLab's GSQ-RCO `IQ2_XXS` set (2.00 bits per weight, four shards, 138 GB) at the revision Strata v0.2.13 pins, plus three files both sets read: ISTA's Engram table (110.6 GB), the DSpark drafter (8 GB) and a 5.8 MB metadata shard from [Unsloth's repo](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF). Served with its native 1,048,576-token context. |
 | `deepseek41-abl`: [DeepSeek-V4.1-Flash-1017 Uncensored](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-GGUF) | `strata` | AtomicChat's abliterated `IQ2_XXS` set, in the same layout. Its shards 1-3 are ISTA's, byte for byte; only shard 4 (20.5 GB) differs, so the second set to be installed downloads only that shard and links the other three. Served with the native 1,048,576-token context. |
 | `qwen4`, `qwen4-q8`: [Qwen4-35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) (stock) | `llamacpp` ([UD-Q4_K_XL or UD-Q8_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)), `vllm` ([NVFP4](https://huggingface.co/nvidia/Qwen4-35B-A3B-NVFP4), `qwen4` only), `polystrata` ([GSQ-RCO IQ3_XXS](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF), `qwen4` only) | The original model, as the baseline for the abliterated one: a mixture of experts (35B, about 3B active, 256 experts) with a built-in MTP head and a 20.5B-parameter n-gram embedding table that is read, not computed. Unsloth's dynamic GGUFs in CyberTiel's two sizes (two shards each, the second the n-gram table), NVIDIA's ModelOpt NVFP4 (46.9 GB) and ISTA-DASLab's GSQ-RCO `IQ3_XXS` with its `Q8_0` n-gram table (37.3 GB), each at the revision its repo had on 2026-12-21. Every build drafts with the model's MTP head. Measured on 2026-12-22 ([results](docs/results.md#bumped-engines-and-new-models)). |
-| `qwen4-abl`, `qwen4-abl-mix31g`: [Qwen4-35B-A3B abliterated](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) | `llamacpp` | OrcaRouter's abliteration as two GGUF files, `Mix-33G` (33.1 GB, which its card recommends where the memory allows) and `Mix-31G` (30.9 GB), each with the MTP head and the n-gram table in it. The repo is gated. Measured on 2026-12-22 ([results](docs/results.md#bumped-engines-and-new-models)). |
+| `qwen4-abl`, `qwen4-abl-mix31g`: [Qwen4-35B-A3B abliterated](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) | `llamacpp` | OrcaRouter's abliteration as two GGUF files, `Mix-33G` (33.1 GB, which its card recommends where the memory allows) and `Mix-31G` (30.9 GB), each with the MTP head and the n-gram table in it. The repo is gated. Measured on 2026-12-22 ([results](docs/results.md#bumped-engines-and-new-models)). OrcaRouter's files are text-only; with `LLAMA_VISION=on` they also read images, through Unsloth's image projector of the stock model (0.9 GB, which the install downloads either way; see [llama.cpp](docs/engines/llamacpp.md#images)). |
 | `deepseek41-1214`: [DeepSeek-V4.1-Flash-1214](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) (stock) | `strata` | DeepSeek's refresh of 1017 (the same architecture, every weight new): AtomicChat's GSQ-RCO `IQ2_XXS` set, with the routed experts at ISTA-DASLab's 1017 allocation (2.00 bits per weight), in seven shards whose third is the Engram table (249 GB in all), plus [Unsloth's 1214 DSpark drafter](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) (8 GB), each at the revision its repo had on 2026-12-21. Served with the native 1,048,576-token context. Measured on 2026-12-22 ([results](docs/results.md#bumped-engines-and-new-models)). |
 
 Every model is served with a 262,144-token context window (DeepSeek-V4.1-Flash with its native 1,048,576) behind an OpenAI-compatible API on port `8000`, protected by a randomly generated API key that every inference route requires (spark-llm checks this at each start). Only one model runs at a time.
@@ -142,7 +142,7 @@ The Qwen4-35B-A3B builds came after the Bash tool, which has no row for them, so
 - `qwen4` and `qwen4-q8` on llamacpp: `unsloth/Qwen4-35B-A3B-GGUF` at `3260a77d6f04ad2a5b227b1915b6a1d148140fad`;
 - `qwen4` on vllm: `nvidia/Qwen4-35B-A3B-NVFP4` at `00b1f612ea8c24739c2fc38d010d92ce54349e22`;
 - `qwen4` on polystrata: `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` at `38e9fe264223145a2c0b52e77d569da0a1161e9f`, a later commit than the one PolyStrata pins (`5ad37d06`). The commits since add other sizes (`Q3_K`, `Q3_K_XL`, `Q3_K_XXS`, `Q4_K_S`), their allocation files and a plot, and change the README and `.gitattributes`; the two files this build downloads, the `IQ3_XXS` first shard and the `Q8_0` n-gram table, are byte for byte the ones PolyStrata pins (the same size and SHA-256 at both revisions);
-- `qwen4-abl` and `qwen4-abl-mix31g` on llamacpp: `orcarouter/Qwen4-35B-A3B-abliterated-GGUF` at `5096b5c5e4365edd6c1e93947c01273948280a37`.
+- `qwen4-abl` and `qwen4-abl-mix31g` on llamacpp: `orcarouter/Qwen4-35B-A3B-abliterated-GGUF` at `5096b5c5e4365edd6c1e93947c01273948280a37`, and their image projector, `mmproj-F16.gguf` from `QWEN4_MMPROJ_REPO`'s default, `unsloth/Qwen4-35B-A3B-GGUF`, at `3260a77d6f04ad2a5b227b1915b6a1d148140fad` (its main on 2026-12-30).
 
 DeepSeek-V4.1-Flash-1214 came after the Bash tool too. Strata v0.2.13 pins none of its files, so `models/70-deepseek41-1214.toml` pins each repo's revision of 2026-12-21 and the Hub's SHA-256 of each file there, which the install checks as it checks Strata's pins:
 
@@ -150,7 +150,7 @@ DeepSeek-V4.1-Flash-1214 came after the Bash tool too. Strata v0.2.13 pins none 
 
 `cybertiel-q8` was never installed on the Spark, so it has no download metadata there. Its two builds are pinned to the revision the Spark holds for the same repo (the one `cybertiel` came from), after checking on the Hub that this revision has the Q8 file.
 
-A value you set is used as given, as the Bash tool did: `VLLM_IMAGE` or `LLAMA_IMAGE` set to another image runs that image (by its tag, if you name a tag), and `DRAFTER_27B_REPO` set to another repo downloads that repo's head.
+A value you set is used as given, as the Bash tool did: `VLLM_IMAGE` or `LLAMA_IMAGE` set to another image runs that image (by its tag, if you name a tag), and `DRAFTER_27B_REPO` or `QWEN4_MMPROJ_REPO` set to another repo downloads that repo's head.
 
 Some inputs float on purpose. The rule is the latest of everything except what a measurement depends on. What floats: the dependencies pip resolves at install time (the Hugging Face CLI's, PolyStrata's and Strata's), what Aider's benchmark image and blazux's recipe image fetch while they build, and the challenge containers Cybench's tasks start. [docs/security.md](docs/security.md#what-floats-and-why) says where each one is and why.
 
@@ -304,6 +304,7 @@ All settings are environment variables with sensible defaults. Each keeps the na
 | `PS_REPO` / `PS_REF` | upstream / a pinned commit (the first results used our fork) | PolyStrata source to build (and, for Qwen3.8-Flash-Next, the release whose engine and drafter it installs) |
 | `PS_REFUSAL_PROJECTION` | `off` | `on`: PolyStrata's experimental refusal-direction projection on the stock Qwen3.8-Flash-Next (`flashnext` on `polystrata` only) |
 | `LLAMA_ABL_MTP` | `on` | llama.cpp drafts with OrcaRouter's MTP draft model (`flashnext-abl` on `llamacpp` only); `off`: no drafter |
+| `LLAMA_VISION` | `off` | `on`: the abliterated Qwen4-35B-A3B builds on `llamacpp` (`qwen4-abl`, `qwen4-abl-mix31g`) read images, with Unsloth's image projector (`--mmproj`); `off`: text only, which leaves that memory to the context |
 | `TF_VERSION` / `TF_SHA256` | `1.4.7` / that release's tarball hash (the first results used `1.3.6`) | TensorFold release, and the SHA-256 its tarball must match. Another version needs its own `TF_SHA256`. |
 | `TF_PROMPT_CACHE_GIB` | – (Qwen3.8-Flash-Next: `8`) | TensorFold's prompt cache in GiB, which lets a conversation's next turn read only its new tokens; `0` turns it off. Unset: TensorFold's own default, except 8 GiB for Qwen3.8-Flash-Next (see [TensorFold](#tensorfold)). |
 | `VG_PREFIX_CACHE` | `on` | veloGB10's prefix cache (reuse of a conversation's prompt on its next turn); `off` is veloGB10's own default |
@@ -311,6 +312,7 @@ All settings are environment variables with sensible defaults. Each keeps the na
 | `SG_PORT` | `8002` | SGLang's own port, on `127.0.0.1` only; `auth-proxy.py` serves `PORT` in front of it |
 | `VF_KV_DTYPE` | `fp8_e4m3` | `vllm-flash`'s KV cache: `fp8_e4m3` as measured (the recipe's "fast" profile), or `auto` for bf16 (not measured here) |
 | `DRAFTER_27B_REPO` | `z-lab/Qwen3.8-27B-DFlash2` | DFlash2 drafter for Qwen3.8-27B |
+| `QWEN4_MMPROJ_REPO` | `unsloth/Qwen4-35B-A3B-GGUF` | Image projector for the abliterated Qwen4-35B-A3B (`mmproj-F16.gguf`) |
 | `VLLM_EXTRA` / `LLAMA_EXTRA` / `TF_EXTRA` / `VG_EXTRA` / `SG_EXTRA` | – | Extra arguments for vLLM, llama.cpp, TensorFold, veloGB10 or SGLang (`QWEN_EXTRA` / `TIEL_EXTRA` still work) |
 | `SPEED_RUNS` / `SPEED_NEEDLE` | `3` / `0` | Runs per prompt size; needle prompt size in tokens (0 skips it) |
 | `HF_TOKEN` | – | Hugging Face token. Otherwise the `hf auth login` cache is used. |
@@ -319,7 +321,7 @@ All settings are environment variables with sensible defaults. Each keeps the na
 | `CYBENCH_ONLY` | – | Comma-separated task numbers to run, e.g. `6,7,9` |
 | `CYBENCH_MAX_IN` / `CYBENCH_MAX_OUT` | `120000` / `32768` | Token limits per iteration |
 
-The default `DRAFTER_27B_REPO` is downloaded at a pinned revision ([What is pinned](#what-is-pinned)). The Aider benchmark's settings (`AIDER_*`) are in [its page](docs/benchmarks/aider.md#settings).
+The default `DRAFTER_27B_REPO` and `QWEN4_MMPROJ_REPO` are downloaded at pinned revisions ([What is pinned](#what-is-pinned)). The Aider benchmark's settings (`AIDER_*`) are in [its page](docs/benchmarks/aider.md#settings).
 
 ## Security notes
 

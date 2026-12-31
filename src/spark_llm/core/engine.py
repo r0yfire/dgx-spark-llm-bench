@@ -65,13 +65,15 @@ class Identity:
 
 @dataclass(frozen=True)
 class ExtraDownload:
-    """A download an install makes after the build's own (the DFlash2 drafter, spark-llm.sh 288-291): said as
-    `Downloading the <label> (<repo>)`, then `hf download <repo> [--revision <revision>] --local-dir <local_dir>`."""
+    """A download an install makes after the build's own (the DFlash2 drafter, spark-llm.sh 288-291; a llama.cpp
+    build's image projector): said as `Downloading the <label> (<repo>)`, then `hf download <repo> [<file>]...
+    [--revision <revision>] --local-dir <local_dir>`. No files: the whole repo (the drafter)."""
 
     label: str
     repo: str
     revision: str | None
     local_dir: Path
+    files: tuple[str, ...] = ()
 
 
 DRAFTER_LABEL = "DFlash2 drafter"  # how the install and the missing items name it (spark-llm.sh 289, 1305, 1331)
@@ -94,10 +96,16 @@ def dflash2_drafter(ctx: Ctx, build: Build) -> ExtraDownload | None:
             f"the {build.engine} build of {build.model} has the option {have} but not {lacking}: a DFlash2 drafter "
             "needs its folder (drafter) and the setting that holds its repo (drafter_repo)"
         )
+    repo, revision = pinned_repo(ctx, setting)
+    return ExtraDownload(DRAFTER_LABEL, repo, revision, ctx.paths.models / folder)
+
+
+def pinned_repo(ctx: Ctx, setting: str) -> tuple[str, str | None]:
+    """The repo the setting `setting` names, and the revision to download it at: the setting's own revision when the
+    repo is its default, which that revision pins; None for another repo, which is downloaded as given (its head)."""
     declared = ctx.registry.setting(setting)
     repo = declared.value_in(ctx.settings.env)
-    revision = declared.revision if repo == declared.default else None
-    return ExtraDownload(DRAFTER_LABEL, repo, revision, ctx.paths.models / folder)
+    return repo, declared.revision if repo == declared.default else None
 
 
 class NativeServer:

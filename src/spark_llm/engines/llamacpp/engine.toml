@@ -25,6 +25,16 @@ default = "on"
 choices = ["on", "off"]
 message = "LLAMA_ABL_MTP must be on or off, not '{LLAMA_ABL_MTP}'"
 
+[[env]]
+# on: the builds with an image projector (the option mmproj) read images, given it with --mmproj; off: they serve text
+# only, as every other build does. Off by default: the projector and its buffers take memory a long context can use
+# instead. An install downloads the projector either way. Checked on llama.cpp starts only: other engines never read it.
+name = "LLAMA_VISION"
+default = "off"
+checked = "engine_start"
+choices = ["on", "off"]
+message = "LLAMA_VISION must be on or off, not '{LLAMA_VISION}'"
+
 [[options]]
 name = "server_args"  # set_model_args: the flags the model adds to the server's command line
 type = "list"
@@ -41,4 +51,16 @@ type = "str"
 
 [[options]]
 name = "draft_args"  # the flags after -md /models/<draft_model>
+type = "list"
+
+[[options]]
+name = "mmproj"  # an image projector in the model's folder, passed as --mmproj /models/<file> (LLAMA_VISION=on)
+type = "str"
+
+[[options]]
+name = "mmproj_repo"  # the setting that names the projector's repo, whose revision pins that setting's default repo
+type = "setting"
+
+[[options]]
+name = "mmproj_args"  # the flags after --mmproj /models/<mmproj>
 type = "list"
